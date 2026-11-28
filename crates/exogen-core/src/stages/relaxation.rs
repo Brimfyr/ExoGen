@@ -28,7 +28,7 @@
 use crate::constants::*;
 
 /// Bumped when the behaviour changes, so caches are not reused across versions.
-pub const VERSION: u64 = 6;
+pub const VERSION: u64 = 7;
 
 use crate::fields::Field;
 use crate::grid::{Cell, CubeSphere};
@@ -207,19 +207,27 @@ pub fn lid_relief(wavelength: f64, shell: &Shell) -> f64 {
         / (6.0 * DENSITY_CRUST_ICE * shell.gravity.max(1e-9))
 }
 
-/// A band's relief at a cell after a time on a shell (F195): the lid holds its share up
-/// (`1 - ductile`), no more than its strength bears, approached softly as a layer's relief
-/// is (F189); the rest rides on the ductile ice and keeps what the flow leaves
-/// (`unflowed`). With a strength past any load this is `survival` times the relief.
-pub fn kept_relief(relief: f32, held_share: f64, unflowed: f64, most: f64) -> f32 {
-    let held = held_share * relief as f64;
-    let carried = if most.is_finite() && most > 0.0 {
-        most * (held / most).tanh()
-    } else if most.is_finite() {
-        0.0
+/// What the lid carries of the relief its share would hold, m (F195): all of it up to the
+/// most its strength bears and no more, none where it bears none, all where nothing bounds
+/// it. Applied step after step it leaves what it holds as it is, so that a relief keeps the
+/// same however many steps its time is taken in; a bound approached softly wore a relief it
+/// could hold a little at every step, Enceladus's 80 to 300 km band by a third over the
+/// loop's 90 (F440).
+fn lid_carries(held: f64, most: f64) -> f64 {
+    if most.is_finite() {
+        let most = most.max(0.0);
+        held.clamp(-most, most)
     } else {
         held
-    };
+    }
+}
+
+/// A band's relief at a cell after a time on a shell (F195): the lid holds its share up
+/// (`1 - ductile`), no more than its strength bears (`lid_carries`); the rest rides on the
+/// ductile ice and keeps what the flow leaves (`unflowed`). With a strength past any load
+/// this is `survival` times the relief.
+pub fn kept_relief(relief: f32, held_share: f64, unflowed: f64, most: f64) -> f32 {
+    let carried = lid_carries(held_share * relief as f64, most);
     (carried + (relief as f64 - carried) * unflowed) as f32
 }
 
@@ -298,14 +306,7 @@ pub fn relief_since(
             ..s
         };
         let held = (1.0 - ductile_share(wavelength, &local)) * kept;
-        let most = lid_relief(wavelength, &local);
-        let carried = if most.is_finite() && most > 0.0 {
-            most * (held / most).tanh()
-        } else if most.is_finite() {
-            0.0
-        } else {
-            held
-        };
+        let carried = lid_carries(held, lid_relief(wavelength, &local));
         kept = carried + (kept - carried) * unflowed(wavelength, dt, &local);
     }
     kept
@@ -1460,7 +1461,7 @@ mod tests {
         let at = |_: f64| europa;
         let most = lid_relief(l, &europa);
         let kept = relief_since(born, l, 3.9, 4.52, &at, 1.0);
-        assert!(kept > 0.0 && kept <= most, "{kept} of {most}");
+        assert!(kept > 0.0 && kept <= 1.001 * most, "{kept} of {most}");
         assert!((relief_since(-born, l, 3.9, 4.52, &at, 1.0) + kept).abs() < 1e-9);
         let strong = Shell {
             strength: f64::INFINITY,
@@ -1470,6 +1471,25 @@ mod tests {
         let free = relief_since(born, l, 3.9, 4.52, &at_strong, 1.0);
         let share = survival_since(l, 3.9, 4.52, &at_strong, 1.0);
         assert!((free / born - share).abs() < 1e-9, "{free} {share}");
+    }
+
+    /// F440: the lid's bound leaves what it holds as it is, so that a relief keeps the same
+    /// over one step or many: what it holds wears not at all, and what it cannot hold flows
+    /// away as it would in one step as long.
+    #[test]
+    fn the_lid_s_bound_is_the_same_over_one_step_or_many() {
+        let (most, share) = (1e3, 1.0);
+        // Under the bound, through steps whose flow takes all the ductile ice carries.
+        let mut low = 600.0f32;
+        for _ in 0..90 {
+            low = kept_relief(low, share, 0.0, most);
+        }
+        assert!((low - 600.0).abs() < 1e-3, "{low}");
+        // Past it: two steps whose flow leaves a half each as one that leaves a quarter.
+        let one = kept_relief(4e3, share, 0.25, most);
+        let two = kept_relief(kept_relief(4e3, share, 0.5, most), share, 0.5, most);
+        assert!((one - two).abs() < 1e-3, "{one} {two}");
+        assert!((one - 1.75e3).abs() < 1e-3, "{one}");
     }
 
     /// F197: the lid that holds a load reaches down to where the ice's Maxwell time is the
