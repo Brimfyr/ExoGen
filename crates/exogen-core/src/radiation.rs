@@ -738,6 +738,33 @@ impl Column {
         (self.epsilon * e / (p - e)).min(held)
     }
 
+    /// Each condensing gas's share at `levels` under `temps` of what the air its convection
+    /// lifts from its ground holds of it (F441), by level from the ground up: what saturation
+    /// at the level allows, and no more than at any level under it, the coldest level its
+    /// air has risen through holding the air above it (the cold trap), as the parcel its
+    /// adiabat lifts holds it (M95); its name with its shares. Titan's methane: 5.65 percent
+    /// from its ground to some 7 km, falling to its tropopause's 1.48 percent and kept above
+    /// it (Niemann et al. 2010).
+    fn held_shares(&self, levels: &[f64], temps: &[f64]) -> Vec<(&'static str, Vec<f64>)> {
+        self.condensables
+            .iter()
+            .map(|&(v, held)| {
+                let mut least = 1.0f64;
+                let shares = levels
+                    .iter()
+                    .zip(temps)
+                    .map(|(&p, &t)| {
+                        let e = vapour_pressure(v, t).min(0.5 * p);
+                        let r = self.gas_constant / v.r_specific * e / (p - e);
+                        least = least.min(r / held.max(1e-300));
+                        least
+                    })
+                    .collect();
+                (v.name, shares)
+            })
+            .collect()
+    }
+
     /// The air's adiabat over ground at `t` K (M69): its levels' shares of the surface
     /// pressure, from the ground up, and their temperatures along the adiabat its convection
     /// lifts its surface air on.
@@ -1556,6 +1583,15 @@ impl Column {
                 * mean
                 * (p1 - p0);
         }
+        // Each condensing gas's share of what the air lifted from its ground holds, at each
+        // layer, where its cold trap holds it (F441): its lines' and its pairs' paths by it.
+        let trapped = self.held_shares(levels, temps);
+        let held_at = |gas: &str, k: usize| -> f64 {
+            trapped
+                .iter()
+                .find(|(g, _)| *g == gas)
+                .map_or(1.0, |(_, s)| 0.5 * (s[k] + s[(k + 1).min(n - 1)]))
+        };
         // The vapour's share of saturation, its column against the saturated column's
         // (M55): the saturated vapour's mass above a level eps / g of its profile's.
         let saturation = column * self.gravity / self.epsilon;
@@ -1613,7 +1649,7 @@ impl Column {
                         })
                         .collect(),
                     band: self.co2_mass * (band[k] - band[k + 1]),
-                    methane: self.ch4_mass * (band[k] - band[k + 1]),
+                    methane: self.ch4_mass * (band[k] - band[k + 1]) * held_at("CH4", k),
                     grey: grey[k] - grey[k + 1]
                         + CO2_CONTINUUM * self.co2_volume * self.co2_volume * pressed[k],
                     haze: haze[k] - haze[k + 1],
@@ -1623,8 +1659,10 @@ impl Column {
                         .pairs
                         .iter()
                         .map(|&(q, x)| {
-                            let (j, w) = collision_tables().pairs[q].bracket(warm);
-                            (q, j, w, x * pressed[k])
+                            let pair = &collision_tables().pairs[q];
+                            let (j, w) = pair.bracket(warm);
+                            let held = held_at(&pair.gases.0, k) * held_at(&pair.gases.1, k);
+                            (q, j, w, x * pressed[k] * held)
                         })
                         .collect(),
                 }
@@ -1633,7 +1671,7 @@ impl Column {
         let top = [
             self.co2_mass * band[n - 1],
             grey[n - 1],
-            self.ch4_mass * band[n - 1],
+            self.ch4_mass * band[n - 1] * held_at("CH4", n - 1),
             haze[n - 1],
         ];
         (layers, top)
@@ -1807,12 +1845,34 @@ impl Column {
         (slopes, halves)
     }
 
+    /// Methane's sunlight's depth above each of `levels` under `temps`, over its depth to the
+    /// ground (F443): its bands absorb as strong lines, each line's depth the square root of
+    /// the path through it (Goody and Yung 1989), the root of the share of its path above the
+    /// level, as its cold trap holds it (F441); a column without methane its air's.
+    fn methane_laid(&self, levels: &[f64], temps: &[f64]) -> Vec<f64> {
+        let n = levels.len();
+        let trapped = self.held_shares(levels, temps);
+        let shares = trapped
+            .iter()
+            .find(|(g, _)| *g == "CH4")
+            .map_or_else(|| vec![1.0; n], |(_, s)| s.clone());
+        let mut path = vec![shares[n - 1] * levels[n - 1]; n];
+        for k in (0..n - 1).rev() {
+            path[k] = path[k + 1] + 0.5 * (shares[k] + shares[k + 1]) * (levels[k] - levels[k + 1]);
+        }
+        let whole = path[0].max(1e-300);
+        path.iter()
+            .map(|&u| (u / whole).powf(METHANE_SUNLIGHT_SHAPE))
+            .collect()
+    }
+
     /// The sunlight each layer over the datum's ground at `t` K under `temps` absorbs, W/m², and
     /// what the ground absorbs (M65): what the planet absorbs laid down through the air over
     /// the lit hemisphere's sun heights, each by the light it brings, as the climate's split
     /// reads it, each layer taking what its absorbing depth takes of it:
     /// the haze's by its measured shape, (p / p_s)^HAZE_ABSORBING_SHAPE of its depth above a
-    /// level; methane's and the clouds' by the air's mass; water vapour's band by the vapour
+    /// level, under its base by its extinction's (F442); methane's by the root of its path
+    /// above the level (F443); the clouds' by the air's mass; water vapour's band by the vapour
     /// above it, each kilogram by its pressure over WATER_SUNLIGHT_PRESSURE (Lacis and Hansen
     /// 1974's scaled amount), as the cycle's split reads them.
     fn sun_layers(&self, t: f64, temps: &[f64]) -> (Vec<f64>, f64) {
@@ -1836,9 +1896,10 @@ impl Column {
         } else {
             0.0
         };
-        // The haze absorbs above its base, where its extinction from the top reaches
+        // The haze absorbs most above its base, where its extinction from the top reaches
         // HAZE_ABSORBING_BASE, its extinction HAZE_EXTINCTION for each unit of its index by
-        // HAZE_SHAPE; of its absorbing depth, (p / p_base)^HAZE_ABSORBING_SHAPE above p.
+        // HAZE_SHAPE; of its absorbing depth, (p / p_base)^HAZE_ABSORBING_SHAPE above p, and
+        // under its base on as its extinction grows, (p / p_base)^HAZE_SHAPE (F442).
         let span = self.deck_span(temps[0]);
         let index = light.haze / HAZE_SUNLIGHT;
         let base = if index > 0.0 {
@@ -1849,13 +1910,23 @@ impl Column {
         } else {
             self.pressure
         };
+        let haze_above = |p: f64| -> f64 {
+            let x = p / base;
+            light.haze
+                * if x <= 1.0 {
+                    x.powf(HAZE_ABSORBING_SHAPE)
+                } else {
+                    x.powf(HAZE_SHAPE)
+                }
+        };
+        let laid = self.methane_laid(&levels, temps);
         let depth = |k: usize, mu: f64| -> f64 {
             let path = magnification(mu);
             let x = (levels[k] / self.pressure).min(1.0);
-            let haze = light.haze * (levels[k] / base).min(1.0).powf(HAZE_ABSORBING_SHAPE);
             let upper = span.map(|(base, top)| (base.min(top * SULFURIC_SUN_SPAN), top));
-            let grey = haze
-                + (light.methane + clouds) * x
+            let grey = haze_above(levels[k])
+                + light.methane * laid[k]
+                + clouds * x
                 + Self::deck_above(upper, self.deck.1, levels[k]);
             let wet = if held > 0.0 {
                 let u = column * scaled[k] / WATER_SUNLIGHT_PRESSURE / 10.0;
@@ -1876,7 +1947,7 @@ impl Column {
             let ozone = -(1.0 - ozone_sunlight(magnification(mu) * self.ozone_above(levels[k])))
                 .max(1e-12)
                 .ln();
-            light.haze * (levels[k] / base).min(1.0).powf(HAZE_ABSORBING_SHAPE) / mu + ozone
+            haze_above(levels[k]) / mu + ozone
         };
         let (mut layers, mut hazed, mut ground, mut weights) =
             (vec![0.0; n - 1], vec![0.0; n - 1], 0.0, 0.0);
@@ -3087,6 +3158,15 @@ pub fn over(r: f64, beneath: f64) -> f64 {
     r + (1.0 - r) * (1.0 - r) * beneath / (1.0 - r * beneath).max(1e-300)
 }
 
+/// The haze's absorbing depth to the ground over its depth at its absorbing base, of a haze of
+/// `index` (F442): its base where its extinction from the top reaches HAZE_ABSORBING_BASE,
+/// its absorbing depth growing under it as its extinction does, (p / p_base)^HAZE_SHAPE, to
+/// HAZE_EXTINCTION index / HAZE_ABSORBING_BASE at the ground; one where its base stands at
+/// the ground. Titan's 1.87.
+pub fn haze_reach(index: f64) -> f64 {
+    (HAZE_EXTINCTION * index / HAZE_ABSORBING_BASE).max(1.0)
+}
+
 /// The haze a methane atmosphere makes under its star's ultraviolet, the haze's index (F293):
 /// methane's share of the molecules, the star's XUV against the Sun's at Earth, and the
 /// pressure in bar up to two.
@@ -4121,6 +4201,180 @@ mod tests {
             ("Titan's streams", &titan),
             ("a clear air's streams", &clear),
         ]);
+    }
+
+    /// Huygens's measured profile (HASI, PDS: height km, temperature K) on a column's levels, by
+    /// the heights its own temperatures give them (M65).
+    fn huygens_on(column: &Column) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        let data: &[(f64, f64)] = &[
+            (0.0, 93.65),
+            (1.0, 92.4),
+            (5.0, 88.2),
+            (10.0, 83.9),
+            (20.0, 77.2),
+            (30.0, 72.3),
+            (40.0, 70.5),
+            (44.0, 70.43),
+            (60.0, 75.8),
+            (80.0, 125.8),
+            (100.0, 142.0),
+            (150.0, 168.5),
+            (200.0, 179.7),
+        ];
+        let measured_at = |h: f64| -> f64 {
+            let k = data
+                .iter()
+                .position(|&(hh, _)| hh >= h)
+                .unwrap_or(data.len() - 1);
+            if k == 0 {
+                return data[0].1;
+            }
+            let ((h0, t0), (h1, t1)) = (data[k - 1], data[k]);
+            if h >= h1 {
+                return t1;
+            }
+            t0 + (h - h0) / (h1 - h0) * (t1 - t0)
+        };
+        let levels = column.levels(1.0);
+        let n = levels.len();
+        let (mut z, mut temps) = (vec![0.0; n], vec![data[0].1; n]);
+        for k in 1..n {
+            let guess = measured_at(z[k - 1] / 1e3);
+            z[k] = z[k - 1]
+                + column.gas_constant * guess / column.gravity * (levels[k - 1] / levels[k]).ln();
+            temps[k] = measured_at(z[k] / 1e3);
+        }
+        (levels, z, temps)
+    }
+
+    /// Titan's column under the sunlight its Bond albedo leaves it (M65).
+    fn titan_s_lit_column() -> (Column, f64, f64) {
+        let g = graph("Titan");
+        let eb = crate::climate::EnergyBalance::from_graph(&g);
+        let (column, absorbed) = column_of(&g, eb.albedo);
+        let incident = g.f64("orbit.insolation") / 4.0;
+        let column = column.with_sunlight(Sunlight {
+            incident,
+            absorbed,
+            haze: eb.haze,
+            methane: eb.methane,
+        });
+        (column, absorbed, incident)
+    }
+
+    /// F441: a condensing gas holds at each level of its column what saturation there allows of
+    /// what the air lifted from its ground holds, and no more than at any level under it: Titan's
+    /// methane its ground's share through its lowest air, falling from its condensation level
+    /// and kept above its coldest level, its lines' and its pairs' paths by it. Under Huygens's
+    /// measured profile Titan's column lets out the 2.834 W/m² Titan is measured to emit (Li et
+    /// al. 2011) within 2 percent, where its methane mixed to its top let out 2.734; and over its
+    /// own profile its ground stands within 1.5 K of Huygens's 93.65 K (Fulchignoni et al.
+    /// 2005), where it stood at 97.3 (F441 to F443 with it).
+    #[test]
+    fn a_condensing_gas_holds_no_more_than_its_cold_trap_leaves() {
+        let (column, absorbed, _) = titan_s_lit_column();
+        let levels = column.levels(1.0);
+        let temps = column.own_temps(93.65, &levels);
+        let trapped = column.held_shares(&levels, &temps);
+        let (_, shares) = trapped
+            .iter()
+            .find(|(gas, _)| *gas == "CH4")
+            .expect("Titan's methane condenses");
+        assert!((shares[0] - 1.0).abs() < 1e-12, "{}", shares[0]);
+        assert!(
+            shares.windows(2).all(|w| w[1] <= w[0]),
+            "a share rose with height"
+        );
+        let (v, held) = column.condensables[0];
+        let coldest = (0..levels.len())
+            .min_by(|&a, &b| temps[a].total_cmp(&temps[b]))
+            .unwrap();
+        let e = vapour_pressure(v, temps[coldest]).min(0.5 * levels[coldest]);
+        let saturated = column.gas_constant / v.r_specific * e / (levels[coldest] - e) / held;
+        assert!(
+            shares[coldest] <= saturated * (1.0 + 1e-12)
+                && shares[coldest..].iter().all(|&s| s <= shares[coldest]),
+            "{} over {saturated}",
+            shares[coldest]
+        );
+        assert!(shares[coldest] < 0.5, "{}", shares[coldest]);
+        let (_, _, measured) = huygens_on(&column);
+        let (_, _, olr, _) = column.fluxes_over(93.65, &measured);
+        assert!(
+            (olr / 2.834 - 1.0).abs() < 0.02,
+            "Huygens's profile lets out {olr:.3}"
+        );
+        let ground = column.surface_temperature(absorbed);
+        assert!(
+            (ground - 93.65).abs() < 1.5,
+            "Titan's column's ground {ground:.2} K"
+        );
+    }
+
+    /// F442, F443: Titan's sunlight laid through its column under Huygens's measured profile as
+    /// its probe's radiometers and its infrared measure it: its ground a tenth of the light
+    /// incident on Titan (McKay et al. 1989: 10.3 percent; 11 at the Huygens site, Tomasko et
+    /// al. 2008), above 80 km some 40 percent (Tomasko: 40 at the site), and from 40 to 80 km
+    /// 0.3 to 0.5 W/m², what the air there radiates (CIRS's cooling there, 0.33 to 0.45 by its
+    /// radiative times, Strobel et al. 2010, the sunlight's heating within half of it at every
+    /// level, Tomasko et al. 2008), where its haze's light ended at its base and methane's lay
+    /// by the air's mass, 0.18.
+    #[test]
+    fn titan_s_sunlight_is_laid_as_measured() {
+        let (column, absorbed, incident) = titan_s_lit_column();
+        let (_, z, measured) = huygens_on(&column);
+        let (sun, ground) = column.sun_layers(93.65, &measured);
+        let within = |lo: f64, hi: f64| -> f64 {
+            (0..sun.len())
+                .filter(|&k| {
+                    let h = 0.5 * (z[k] + z[k + 1]);
+                    h >= lo * 1e3 && h < hi * 1e3
+                })
+                .map(|k| sun[k])
+                .sum()
+        };
+        let high = within(80.0, 1e9) / incident;
+        let tropopause = within(40.0, 80.0);
+        println!(
+            "Titan's sunlight: ground {:.3} of the incident, above 80 km {high:.3}, 40 to 80 km {tropopause:.3} W/m2, the air {:.3} of {absorbed:.3} W/m2",
+            ground / incident,
+            sun.iter().sum::<f64>()
+        );
+        assert!((0.09..0.115).contains(&(ground / incident)), "{ground}");
+        assert!((0.36..0.45).contains(&high), "{high}");
+        assert!((0.3..0.5).contains(&tropopause), "{tropopause}");
+        assert!((sun.iter().sum::<f64>() + ground - absorbed).abs() < 1e-6 * absorbed);
+    }
+
+    /// F443: methane's bands take the light as strong lines (Goody and Yung 1989): over the
+    /// level above which half its path through Titan's column lies, as its cold trap holds
+    /// it, its sunlight's depth stands at the root of a half of its whole, 0.71, where a grey
+    /// gas's would stand at half.
+    #[test]
+    fn methane_takes_its_light_as_strong_lines() {
+        let (column, _, _) = titan_s_lit_column();
+        let (levels, _, temps) = huygens_on(&column);
+        let laid = column.methane_laid(&levels, &temps);
+        let trapped = column.held_shares(&levels, &temps);
+        let shares = &trapped
+            .iter()
+            .find(|(g, _)| *g == "CH4")
+            .expect("methane")
+            .1;
+        let n = levels.len();
+        let mut path = vec![shares[n - 1] * levels[n - 1]; n];
+        for k in (0..n - 1).rev() {
+            path[k] = path[k + 1] + 0.5 * (shares[k] + shares[k + 1]) * (levels[k] - levels[k + 1]);
+        }
+        let k = (1..n)
+            .find(|&k| path[k] <= 0.5 * path[0])
+            .expect("a level over half");
+        let (below, above) = (path[k - 1] / path[0], path[k] / path[0]);
+        let s = (below - 0.5) / (below - above);
+        let half = laid[k - 1] + s * (laid[k] - laid[k - 1]);
+        println!("methane's depth over half its path {half:.3} of its whole");
+        assert!((laid[0] - 1.0).abs() < 1e-12, "{}", laid[0]);
+        assert!((half - 0.5f64.sqrt()).abs() < 0.02, "{half}");
     }
 
     /// M55: Earth's outgoing radiation over its zonal means' temperatures, against the zonal

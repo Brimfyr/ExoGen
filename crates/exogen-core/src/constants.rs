@@ -2383,7 +2383,10 @@ pub const CH4_BAND: [(f64, f64); 32] = [
 /// HAZE_ABSORBING_BASE, Titan's at 80 km, the share above p (p / p_base)^HAZE_ABSORBING_SHAPE:
 /// of the incident light some 40 percent is absorbed above 80 km at Huygens's site, half of it
 /// above 150 km (Tomasko et al. 2008, heat balance: 20 above 150 km, 20 between 150 and 80),
-/// where the haze takes some 42 percent in all.
+/// where the haze takes some 42 percent in all. F442: under its base it absorbs on as its
+/// extinction grows, (p / p_base)^HAZE_SHAPE, to HAZE_EXTINCTION index / HAZE_ABSORBING_BASE of
+/// its depth at its base at the ground (`radiation::haze_reach`), the climate's split taking its
+/// whole depth, where it took none under its base.
 pub const HAZE_EXTINCTION: f64 = 210.0;
 pub const HAZE_SHAPE: f64 = 0.14;
 pub const HAZE_ABSORBING_BASE: f64 = 4.4;
@@ -2391,7 +2394,10 @@ pub const HAZE_ABSORBING_SHAPE: f64 = 0.355;
 /// M65: the methane haze's thermal depth over its column for each unit of its index, at
 /// HAZE_INFRARED_REFERENCE cm^-1, in proportion to the wavenumber below the mid-infrared: set so
 /// that Huygens's measured profile through Titan's column lets out the 2.72 W/m² Titan absorbs
-/// (2.734), a depth of 0.0078 over Titan's (index 0.0391), within the order of magnitude its
+/// (2.734); with its methane held by its cold trap (F441) the same profile lets out 2.819,
+/// within 1 percent of the 2.834 Titan is measured to emit (Li et al. 2011): kept, its anchor
+/// that measure (between 0.20 and 0.70 Titan's column's ground moves by 0.1 K); a depth of
+/// 0.0078 over Titan's (index 0.0391), within the order of magnitude its
 /// aerosol's extinction gives, some 0.02 (its extinction at 62.5 um a seventieth of its
 /// extinction at 1.583 um, Anderson and Samuelson 2011, whose depth is some 1.45, Tomasko et
 /// al. 2008).
@@ -2524,10 +2530,19 @@ pub const HAZE_SUNLIGHT: f64 = 8.128;
 /// the adiabat from its ground (known: Titan's is radiative above some kilometres, warmer
 /// aloft, letting out more).
 /// M58: methane's grey depth in its star's light per kg/m² of it over the ground, absorbing
-/// under the haze in the air the cycle carries: set so that 10 percent of Titan's light
-/// reaches its ground (Horst 2017; 11 percent, Tomasko et al. 2005) as the cycle's split
-/// reads it at its Bond albedo over the lit hemisphere, its methane 3,113 kg/m².
-pub const METHANE_SUNLIGHT: f64 = 2.872e-4;
+/// under the haze in the air the cycle carries: set so that Titan's ground absorbs a tenth of
+/// the light incident on Titan (Horst 2017; McKay et al. 1989's 10.3 percent; 11 percent at
+/// the Huygens site, Tomasko et al. 2008; 0.35 of 3.6 W/m², Robinson and Catling 2012) as the
+/// cycle's split reads it at its Bond albedo over the lit hemisphere
+/// (`calibrate_methane_sunlight`), its methane 3,109 kg/m², under its haze's whole depth
+/// (F442). It was 2.872e-4 to M112, a tenth of the light Titan absorbs, 7.4 percent of the
+/// incident, the haze's light taken above its base alone.
+pub const METHANE_SUNLIGHT: f64 = 6.114e-5;
+/// F443: methane's bands take the light as strong lines, each line's absorption growing as the
+/// square root of the path through it (the strong-line limit of the random band model, Goody
+/// and Yung 1989): their depth above a level the root of the share of methane's path above it,
+/// the light's methane band strong high and weak deep.
+pub const METHANE_SUNLIGHT_SHAPE: f64 = 0.5;
 /// M58: the magnification of the vertical path for the light the ground reflects up through
 /// its air, diffuse (Lacis and Hansen 1974).
 pub const SUNLIGHT_UP_PATH: f64 = 1.66;
@@ -3072,8 +3087,13 @@ pub const WINDOW_LEAST_OPENING: f64 = 1e-4;
 /// M59: the most times the ground a frost leaves bare within a step re-linearises its implicit
 /// step about its own end, and the change in its surface's temperature, K, under which it has
 /// settled: Newton's steps on its radiation, which from the frost's point, its slope small,
-/// overshot by some 80 K once.
+/// overshot by some 80 K once. F444: every ground's step alike, what it shed through the step
+/// within the kelvin's share of its shedding's slope of what it sheds at its end.
 pub const BARE_STEP_NEWTON: (usize, f64) = (16, 1e-3);
+/// F444: the step, K, over which a surface's shedding is differenced for its own slope, its
+/// surface layer's stability with it: a hundredth of a kelvin, under the kelvins a step moves
+/// a ground and over the shedding's rounding.
+pub const SETTLE_SLOPE_STEP: f64 = 0.01;
 /// F244: the sea ice that hides the sea's colour, kg/m²: some 5 cm, a floe's marginal ice.
 pub const SEA_ICE_COVER_MASS: f64 = 50.0;
 /// F244: the albedo of melting sea ice, its snow wet and its ponds open (the Arctic's
