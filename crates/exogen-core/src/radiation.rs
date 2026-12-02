@@ -2802,32 +2802,247 @@ impl Outgoing {
         self
     }
 
+    #[inline]
+    fn locate(&self, t: f64) -> (usize, f64) {
+        let n = self.share.len();
+        let x = ((t.max(1e-9).ln() - self.from) / self.step).clamp(0.0, (n - 1) as f64);
+        let k = (x.floor() as usize).min(n - 2);
+        (k, x - k as f64)
+    }
+
     /// What the column's air lets out to space of its own over its ground standing `cold` K
     /// under its air at `t` K, W/m² (M71).
     pub fn air_up_over(&self, t: f64, cold: f64) -> f64 {
-        let change = self.read_cold(0, t) * cold.max(0.0);
-        (self.share(t) - self.window(t) + change).max(0.0) * SIGMA_SB * t.powi(4)
+        let n = self.share.len();
+        let (share, window, slope) = if n == 1 {
+            (
+                self.share[0],
+                self.window[0],
+                if cold > 0.0 && self.cold.len() == 1 {
+                    self.cold[0][0]
+                } else {
+                    0.0
+                },
+            )
+        } else {
+            let (k, f) = self.locate(t);
+            let share = self.share[k] + f * (self.share[k + 1] - self.share[k]);
+            let window = self.window[k] + f * (self.window[k + 1] - self.window[k]);
+            let slope = if cold > 0.0 && self.cold.len() == n {
+                self.cold[k][0] + f * (self.cold[k + 1][0] - self.cold[k][0])
+            } else {
+                0.0
+            };
+            (share, window, slope)
+        };
+        let change = if cold > 0.0 { slope * cold } else { 0.0 };
+        (share - window + change).max(0.0) * SIGMA_SB * t.powi(4)
     }
 
     /// The share of its ground's own radiation reaching space through the column, its ground
     /// standing `cold` K under its air at `t` K (M71).
     pub fn window_over(&self, t: f64, cold: f64) -> f64 {
-        (self.window(t) + self.read_cold(1, t) * cold.max(0.0)).clamp(0.0, 1.0)
+        let n = self.share.len();
+        let (window, slope) = if n == 1 {
+            (
+                self.window[0],
+                if cold > 0.0 && self.cold.len() == 1 {
+                    self.cold[0][1]
+                } else {
+                    0.0
+                },
+            )
+        } else {
+            let (k, f) = self.locate(t);
+            let window = self.window[k] + f * (self.window[k + 1] - self.window[k]);
+            let slope = if cold > 0.0 && self.cold.len() == n {
+                self.cold[k][1] + f * (self.cold[k + 1][1] - self.cold[k][1])
+            } else {
+                0.0
+            };
+            (window, slope)
+        };
+        let change = if cold > 0.0 { slope * cold } else { 0.0 };
+        (window + change).clamp(0.0, 1.0)
     }
 
     /// What the column's air sends down to its ground standing `cold` K under its air at `t` K,
     /// W/m² (M71): the less, its lowest air the colder.
     pub fn down_over(&self, t: f64, cold: f64) -> f64 {
-        let share = self.read(&self.down, t) + self.read_cold(2, t) * cold.max(0.0);
-        share.max(0.0) * SIGMA_SB * t.powi(4)
+        let n = self.share.len();
+        let (base, slope) = if n == 1 {
+            (
+                self.down[0],
+                if cold > 0.0 && self.cold.len() == 1 {
+                    self.cold[0][2]
+                } else {
+                    0.0
+                },
+            )
+        } else {
+            let (k, f) = self.locate(t);
+            let base = self.down[k] + f * (self.down[k + 1] - self.down[k]);
+            let slope = if cold > 0.0 && self.cold.len() == n {
+                self.cold[k][2] + f * (self.cold[k + 1][2] - self.cold[k][2])
+            } else {
+                0.0
+            };
+            (base, slope)
+        };
+        let change = if cold > 0.0 { slope * cold } else { 0.0 };
+        (base + change).max(0.0) * SIGMA_SB * t.powi(4)
     }
 
-    fn read_cold(&self, i: usize, t: f64) -> f64 {
-        if self.cold.len() != self.share.len() {
-            return 0.0;
-        }
-        let values: Vec<f64> = self.cold.iter().map(|c| c[i]).collect();
-        self.read(&values, t)
+    /// The downward share, its inversion slope and `t^4` at `t` K, read once for repeated
+    /// `down_from` calls at different `cold` gaps (M114).
+    #[inline]
+    pub fn down_coeffs(&self, t: f64) -> (f64, f64, f64) {
+        let n = self.share.len();
+        let (base, slope) = if n == 1 {
+            (
+                self.down[0],
+                if self.cold.len() == 1 {
+                    self.cold[0][2]
+                } else {
+                    0.0
+                },
+            )
+        } else {
+            let (k, f) = self.locate(t);
+            let base = self.down[k] + f * (self.down[k + 1] - self.down[k]);
+            let slope = if self.cold.len() == n {
+                self.cold[k][2] + f * (self.cold[k + 1][2] - self.cold[k][2])
+            } else {
+                0.0
+            };
+            (base, slope)
+        };
+        (base, slope, t.powi(4))
+    }
+
+    /// Evaluates `down_over` from coefficients pre-read by `down_coeffs(t)` (M114).
+    #[inline]
+    pub fn down_from((base, slope, t4): (f64, f64, f64), cold: f64) -> f64 {
+        let change = if cold > 0.0 { slope * cold } else { 0.0 };
+        (base + change).max(0.0) * SIGMA_SB * t4
+    }
+
+    /// `(air_up_over(t, cold), window_over(t, cold), down_over(t, cold))` in one table lookup
+    /// (M114).
+    #[inline]
+    pub fn streams_over(&self, t: f64, cold: f64) -> (f64, f64, f64) {
+        let n = self.share.len();
+        let has_cold = cold > 0.0 && self.cold.len() == n;
+        let (share, window, down, c0, c1, c2) = if n == 1 {
+            let (c0, c1, c2) = if has_cold {
+                (self.cold[0][0], self.cold[0][1], self.cold[0][2])
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            (self.share[0], self.window[0], self.down[0], c0, c1, c2)
+        } else {
+            let (k, f) = self.locate(t);
+            let share = self.share[k] + f * (self.share[k + 1] - self.share[k]);
+            let window = self.window[k] + f * (self.window[k + 1] - self.window[k]);
+            let down = self.down[k] + f * (self.down[k + 1] - self.down[k]);
+            let (c0, c1, c2) = if has_cold {
+                let a = self.cold[k];
+                let b = self.cold[k + 1];
+                (
+                    a[0] + f * (b[0] - a[0]),
+                    a[1] + f * (b[1] - a[1]),
+                    a[2] + f * (b[2] - a[2]),
+                )
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            (share, window, down, c0, c1, c2)
+        };
+        let (d0, d1, d2) = if cold > 0.0 {
+            (c0 * cold, c1 * cold, c2 * cold)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        let t4 = t.powi(4);
+        (
+            (share - window + d0).max(0.0) * SIGMA_SB * t4,
+            (window + d1).clamp(0.0, 1.0),
+            (down + d2).max(0.0) * SIGMA_SB * t4,
+        )
+    }
+
+    /// `(air_up_over(t, cold), down_over(t, cold))` in one table lookup (M114).
+    #[inline]
+    pub fn air_up_and_down_over(&self, t: f64, cold: f64) -> (f64, f64) {
+        let n = self.share.len();
+        let has_cold = cold > 0.0 && self.cold.len() == n;
+        let (share, window, down, c0, c2) = if n == 1 {
+            let (c0, c2) = if has_cold {
+                (self.cold[0][0], self.cold[0][2])
+            } else {
+                (0.0, 0.0)
+            };
+            (self.share[0], self.window[0], self.down[0], c0, c2)
+        } else {
+            let (k, f) = self.locate(t);
+            let share = self.share[k] + f * (self.share[k + 1] - self.share[k]);
+            let window = self.window[k] + f * (self.window[k + 1] - self.window[k]);
+            let down = self.down[k] + f * (self.down[k + 1] - self.down[k]);
+            let (c0, c2) = if has_cold {
+                let a = self.cold[k];
+                let b = self.cold[k + 1];
+                (a[0] + f * (b[0] - a[0]), a[2] + f * (b[2] - a[2]))
+            } else {
+                (0.0, 0.0)
+            };
+            (share, window, down, c0, c2)
+        };
+        let (d0, d2) = if cold > 0.0 {
+            (c0 * cold, c2 * cold)
+        } else {
+            (0.0, 0.0)
+        };
+        let t4 = t.powi(4);
+        (
+            (share - window + d0).max(0.0) * SIGMA_SB * t4,
+            (down + d2).max(0.0) * SIGMA_SB * t4,
+        )
+    }
+
+    /// `(air_up_over(t, cold), window_over(t, cold))` in one table lookup (M114).
+    #[inline]
+    pub fn air_up_and_window_over(&self, t: f64, cold: f64) -> (f64, f64) {
+        let n = self.share.len();
+        let has_cold = cold > 0.0 && self.cold.len() == n;
+        let (share, window, c0, c1) = if n == 1 {
+            let (c0, c1) = if has_cold {
+                (self.cold[0][0], self.cold[0][1])
+            } else {
+                (0.0, 0.0)
+            };
+            (self.share[0], self.window[0], c0, c1)
+        } else {
+            let (k, f) = self.locate(t);
+            let share = self.share[k] + f * (self.share[k + 1] - self.share[k]);
+            let window = self.window[k] + f * (self.window[k + 1] - self.window[k]);
+            let (c0, c1) = if has_cold {
+                let a = self.cold[k];
+                let b = self.cold[k + 1];
+                (a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]))
+            } else {
+                (0.0, 0.0)
+            };
+            (share, window, c0, c1)
+        };
+        let (d0, d1) = if cold > 0.0 {
+            (c0 * cold, c1 * cold)
+        } else {
+            (0.0, 0.0)
+        };
+        (
+            (share - window + d0).max(0.0) * SIGMA_SB * t.powi(4),
+            (window + d1).clamp(0.0, 1.0),
+        )
     }
 
     /// The entries, (temperature, share).
@@ -2937,14 +3152,25 @@ impl Heights {
     /// The share at `t` K over ground at `ratio` of the surface pressure, held at the
     /// table's edges past them.
     pub fn share(&self, t: f64, ratio: f64) -> f64 {
+        self.share_at(t, self.locate_ratio(ratio))
+    }
+
+    /// Pre-reads the pressure-ratio index and fraction for a fixed `ratio` (M114).
+    #[inline]
+    pub fn locate_ratio(&self, ratio: f64) -> (usize, f64) {
+        let nr = self.count.1;
+        let x = ((ratio.max(1e-300).ln() - self.from.1) / self.step.1).clamp(0.0, (nr - 1) as f64);
+        let j = (x.floor() as usize).min(nr.saturating_sub(2));
+        (j, x - j as f64)
+    }
+
+    /// As `share(t, ratio)` using `(j, fj)` pre-read by `locate_ratio(ratio)` (M114).
+    #[inline]
+    pub fn share_at(&self, t: f64, (j, fj): (usize, f64)) -> f64 {
         let (nt, nr) = self.count;
-        let at = |x: f64, from: f64, step: f64, n: usize| {
-            let x = ((x - from) / step).clamp(0.0, (n - 1) as f64);
-            let k = (x.floor() as usize).min(n.saturating_sub(2));
-            (k, x - k as f64)
-        };
-        let (k, fk) = at(t.max(1e-9).ln(), self.from.0, self.step.0, nt);
-        let (j, fj) = at(ratio.max(1e-300).ln(), self.from.1, self.step.1, nr);
+        let x = ((t.max(1e-9).ln() - self.from.0) / self.step.0).clamp(0.0, (nt - 1) as f64);
+        let k = (x.floor() as usize).min(nt.saturating_sub(2));
+        let fk = x - k as f64;
         let v = |k: usize, j: usize| self.share[k.min(nt - 1) * nr + j.min(nr - 1)];
         let low = v(k, j) + fj * (v(k, j + 1) - v(k, j));
         let high = v(k + 1, j) + fj * (v(k + 1, j + 1) - v(k + 1, j));
@@ -5016,5 +5242,66 @@ mod tests {
         assert!(kept > 0);
         assert_eq!(b.olr(90.0), found);
         assert_eq!(store.lock().map_or(0, |n| n.len()), kept);
+    }
+
+    /// M114: single-lookup stream readers and pre-read downward coefficients match the
+    /// per-stream readers bit-for-bit across table bounds and inversion depths.
+    #[test]
+    fn outgoing_stream_readers_match_bit_for_bit() {
+        let mut table = Outgoing::from_points(&[
+            (100.0, 0.72),
+            (200.0, 0.61),
+            (300.0, 0.48),
+            (400.0, 0.35),
+        ])
+        .with_streams(
+            &[(100.0, 0.45), (200.0, 0.30), (300.0, 0.14), (400.0, 0.05)],
+            &[(100.0, 0.50), (200.0, 0.68), (300.0, 0.84), (400.0, 0.94)],
+        );
+        table.cold = vec![
+            [-0.0021, 0.0008, -0.0055],
+            [-0.0017, 0.0005, -0.0049],
+            [-0.0013, 0.0003, -0.0041],
+            [-0.0009, 0.0001, -0.0032],
+        ];
+        let tables = [table, Outgoing::none()];
+        for out in &tables {
+            for &t in &[50.0, 100.0, 173.25, 255.7, 300.0, 389.4, 500.0] {
+                let coeffs = out.down_coeffs(t);
+                for &cold in &[-5.0, 0.0, 0.25, 8.5, 40.0] {
+                    let up = out.air_up_over(t, cold);
+                    let win = out.window_over(t, cold);
+                    let dn = out.down_over(t, cold);
+                    // Reference via per-vector read (the pre-M114 definition).
+                    let ref_cold = |i: usize| {
+                        let col: Vec<f64> = out.cold.iter().map(|c| c[i]).collect();
+                        out.read(&col, t) * cold.max(0.0)
+                    };
+                    let ref_up =
+                        (out.share(t) - out.window(t) + ref_cold(0)).max(0.0) * SIGMA_SB * t.powi(4);
+                    let ref_win = (out.window(t) + ref_cold(1)).clamp(0.0, 1.0);
+                    let ref_dn =
+                        (out.read(&out.down, t) + ref_cold(2)).max(0.0) * SIGMA_SB * t.powi(4);
+                    assert_eq!(up.to_bits(), ref_up.to_bits(), "air_up t={t} cold={cold}");
+                    assert_eq!(win.to_bits(), ref_win.to_bits(), "window t={t} cold={cold}");
+                    assert_eq!(dn.to_bits(), ref_dn.to_bits(), "down t={t} cold={cold}");
+                    assert_eq!(
+                        Outgoing::down_from(coeffs, cold).to_bits(),
+                        dn.to_bits(),
+                        "down_from t={t} cold={cold}"
+                    );
+                    let (s_up, s_win, s_dn) = out.streams_over(t, cold);
+                    assert_eq!(s_up.to_bits(), up.to_bits());
+                    assert_eq!(s_win.to_bits(), win.to_bits());
+                    assert_eq!(s_dn.to_bits(), dn.to_bits());
+                    let (ad_up, ad_dn) = out.air_up_and_down_over(t, cold);
+                    assert_eq!(ad_up.to_bits(), up.to_bits());
+                    assert_eq!(ad_dn.to_bits(), dn.to_bits());
+                    let (aw_up, aw_win) = out.air_up_and_window_over(t, cold);
+                    assert_eq!(aw_up.to_bits(), up.to_bits());
+                    assert_eq!(aw_win.to_bits(), win.to_bits());
+                }
+            }
+        }
     }
 }

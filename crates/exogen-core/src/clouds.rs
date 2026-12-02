@@ -305,6 +305,13 @@ pub struct Sky {
     /// The share of the surface pressure the tropopause stands at over each of the profile's
     /// grounds (`tropopause_on`, M97).
     pub tropopauses: std::sync::Arc<Vec<f64>>,
+    /// Logarithms of `tropopauses`, precomputed alongside them (M114).
+    tropopauses_ln: std::sync::Arc<Vec<f64>>,
+    /// `ln(shares[k] / shares[k - 1])` for `self.profile`, precomputed alongside it (M114).
+    profile_step_ln: std::sync::Arc<Vec<f64>>,
+    /// Precomputed profile / heights / inversion indices for the four fixed cloud pressure
+    /// levels (`CLOUD_TOPS` and `CLOUD_BASES`) (M114).
+    fixed_levels: [FixedLevel; 4],
     /// Its clear air's column and the grounds' temperatures its tables span, K, from which
     /// its tables are made again over a year's own cell's air (M73).
     pub column: std::sync::Arc<Column>,
@@ -362,9 +369,13 @@ impl Sky {
         let (first, step) = (low.max(CLOUD_PROFILE.0), CLOUD_PROFILE.2);
         let count = ((high.min(CLOUD_PROFILE.1) - first) / step).ceil().max(1.0) as usize + 1;
         let shares = column.own_shares(first).0;
-        let temps = (0..count)
-            .map(|i| column.own_shares(first + step * i as f64).1)
-            .collect();
+        let temps = {
+            use rayon::prelude::*;
+            (0..count)
+                .into_par_iter()
+                .map(|i| column.own_shares(first + step * i as f64).1)
+                .collect()
+        };
         let dry = column.clone().with_vapour_share(VAPOUR_DRY);
         let library = crate::stages::materials::Library::from_graph(graph);
         let luminance = |c: [f32; 3]| (c[0] + c[1] + c[2]) as f64 / 3.0;
@@ -408,6 +419,9 @@ impl Sky {
             rayleigh_by: std::sync::Arc::new(rayleigh_by),
             profile,
             tropopauses: std::sync::Arc::new(Vec::new()),
+            tropopauses_ln: std::sync::Arc::new(Vec::new()),
+            profile_step_ln: std::sync::Arc::new(Vec::new()),
+            fixed_levels: [FixedLevel::default(); 4],
             column: std::sync::Arc::new(column),
             span: (low, high),
             spin: (
@@ -421,11 +435,42 @@ impl Sky {
     /// The sky with the tropopause found over each of its profile's grounds.
     fn with_tropopauses(mut self) -> Self {
         let (_, _, shares, temps) = &*self.profile;
-        let tops = temps
+        let tops: Vec<f64> = temps
             .iter()
             .map(|row| self.tropopause_on(shares, row, 0.0))
             .collect();
+        let tops_ln: Vec<f64> = tops.iter().map(|&t| t.max(1e-300).ln()).collect();
+        let mut step_ln = vec![0.0; shares.len()];
+        for k in 1..shares.len() {
+            step_ln[k] = (shares[k] / shares[k - 1]).ln();
+        }
+        let (mid_top, low_top) = CLOUD_TOPS;
+        let (mid_base, anvil_base) = CLOUD_BASES;
+        let fixed = [mid_top, low_top, mid_base, anvil_base].map(|ratio| {
+            let (k, u) = if shares.len() >= 2 {
+                let r = ratio.clamp(shares[shares.len() - 1], 1.0);
+                let k = shares
+                    .partition_point(|&s| s >= r)
+                    .clamp(1, shares.len() - 1);
+                let u = ((r / shares[k - 1]).ln() / step_ln[k]).clamp(0.0, 1.0);
+                (k, u)
+            } else {
+                (0, 0.0)
+            };
+            let (depth, _) = INVERSION;
+            let z = -self.scale_height * ratio.clamp(1e-300, 1.0).ln();
+            FixedLevel {
+                ratio,
+                k,
+                u,
+                inv_exp: (-z / depth).exp(),
+                height: self.heights.locate_ratio(ratio),
+            }
+        });
         self.tropopauses = std::sync::Arc::new(tops);
+        self.tropopauses_ln = std::sync::Arc::new(tops_ln);
+        self.profile_step_ln = std::sync::Arc::new(step_ln);
+        self.fixed_levels = fixed;
         self
     }
 
@@ -440,9 +485,13 @@ impl Sky {
         let (low, high) = self.span;
         let (first, step, _, old) = &*self.profile;
         let shares = column.own_shares(*first).0;
-        let temps = (0..old.len())
-            .map(|i| column.own_shares(first + step * i as f64).1)
-            .collect();
+        let temps = {
+            use rayon::prelude::*;
+            (0..old.len())
+                .into_par_iter()
+                .map(|i| column.own_shares(first + step * i as f64).1)
+                .collect()
+        };
         let mut sky = self.clone();
         sky.clear = std::sync::Arc::new(Outgoing::of(&column, low, high));
         sky.clear_dry = std::sync::Arc::new(Outgoing::of(&dry, low, high));
@@ -471,67 +520,74 @@ impl Sky {
         table[i] + w * (table[i + 1] - table[i])
     }
 
-    /// The clear air's reading `pick` at `t` K over a ground `cold` K under it (M71), over a
-    /// column holding `vapour` of its law's water, between its law's table and its drier one in the share's logarithm (M69).
-    fn clear_over(
+    /// The clear air's `(air_up_over, window_over)` at `t` K over a ground `cold` K under it
+    /// (M71), with `dry_x` = `ln(vapour) / ln(VAPOUR_DRY)` when vapour differs from 1 (M69).
+    #[inline]
+    fn clear_up_and_window_over(
         &self,
-        pick: fn(&Outgoing, f64, f64) -> f64,
-        (t, cold): (f64, f64),
-        vapour: f64,
-    ) -> f64 {
-        let law = pick(&self.clear, t, cold);
-        if (vapour - 1.0).abs() <= 1e-12 {
-            return law;
+        t: f64,
+        cold: f64,
+        dry_x: Option<f64>,
+    ) -> (f64, f64) {
+        let (law_up, law_win) = self.clear.air_up_and_window_over(t, cold);
+        match dry_x {
+            Some(x) => {
+                let (dry_up, dry_win) = self.clear_dry.air_up_and_window_over(t, cold);
+                (
+                    law_up + x * (dry_up - law_up),
+                    law_win + x * (dry_win - law_win),
+                )
+            }
+            None => (law_up, law_win),
         }
-        let x = vapour.max(1e-6).ln() / VAPOUR_DRY.ln();
-        law + x * (pick(&self.clear_dry, t, cold) - law)
     }
 
-    /// The air's temperature at `ratio` of the surface pressure over air at `air` K, its
-    /// ground `cold` K under it (M71): its lowest air cooled toward the ground by exp(-z / d)
-    /// of the gap (INVERSION), as the column's.
-    fn at_over(&self, air: f64, cold: f64, ratio: f64) -> f64 {
-        let (depth, _) = INVERSION;
-        let z = -self.scale_height * ratio.clamp(1e-300, 1.0).ln();
-        self.at(air, ratio) - cold.max(0.0) * (-z / depth).exp()
+    /// The clear air's `window_over` at `t` K over a ground `cold` K under it (M71), with
+    /// `dry_x` = `ln(vapour) / ln(VAPOUR_DRY)` when vapour differs from 1 (M69).
+    #[inline]
+    fn clear_window_over(&self, t: f64, cold: f64, dry_x: Option<f64>) -> f64 {
+        let law = self.clear.window_over(t, cold);
+        match dry_x {
+            Some(x) => law + x * (self.clear_dry.window_over(t, cold) - law),
+            None => law,
+        }
+    }
+
+    /// Pre-reads the tropopause and ground-temperature interpolation weights at `air` K so
+    /// multiple pressure levels in one call (`infrared`, `deck`) share them (M114).
+    #[inline]
+    fn air_lookup(&self, air: f64) -> AirLookup<'_> {
+        let top = self.tropopause_ratio(air);
+        let (first, step, shares, temps) = &*self.profile;
+        if temps.is_empty() || shares.len() < 2 {
+            return AirLookup {
+                sky: self,
+                air,
+                top,
+                i: 0,
+                w: 0.0,
+                shift: 0.0,
+                valid: false,
+            };
+        }
+        let x = ((air - first) / step).clamp(0.0, (temps.len() - 1) as f64);
+        let i = (x.floor() as usize).min(temps.len().saturating_sub(2));
+        let w = (x - i as f64).clamp(0.0, 1.0);
+        AirLookup {
+            sky: self,
+            air,
+            top,
+            i,
+            w,
+            shift: air - (first + step * x),
+            valid: true,
+        }
     }
 
     /// The air's temperature at `ratio` of the surface pressure over air at `air` K at the
     /// ground: down its own profile to its tropopause, and held there above it (M97).
     pub(crate) fn at(&self, air: f64, ratio: f64) -> f64 {
-        let top = self.tropopause_ratio(air);
-        self.own_air(air, ratio.max(top))
-    }
-
-    /// The air's own profile at `ratio` of the surface pressure over air at `air` K at the
-    /// ground (M69, M97): its column's, read between the grounds' temperatures and its levels in
-    /// the pressure's logarithm, held at the ends; down the lapse rate where the profile holds
-    /// none.
-    fn own_air(&self, air: f64, ratio: f64) -> f64 {
-        self.own_air_on(&self.profile, air, ratio)
-    }
-
-    /// `profile`'s air at `ratio` of the surface pressure over air at `air` K at the ground,
-    /// as `own_air` reads the sky's.
-    fn own_air_on(&self, profile: &Profile, air: f64, ratio: f64) -> f64 {
-        let (first, step, shares, temps) = profile;
-        if temps.is_empty() || shares.len() < 2 {
-            let z = -self.scale_height * ratio.max(1e-9).ln();
-            return air - self.lapse * z;
-        }
-        let x = ((air - first) / step).clamp(0.0, (temps.len() - 1) as f64);
-        let i = (x.floor() as usize).min(temps.len().saturating_sub(2));
-        let w = (x - i as f64).clamp(0.0, 1.0);
-        let r = ratio.clamp(shares[shares.len() - 1], 1.0);
-        let k = shares
-            .partition_point(|&s| s >= r)
-            .clamp(1, shares.len() - 1);
-        let u = ((r / shares[k - 1]).ln() / (shares[k] / shares[k - 1]).ln()).clamp(0.0, 1.0);
-        let read = |row: &Vec<f64>| row[k - 1] + u * (row[k] - row[k - 1]);
-        let lower = read(&temps[i]);
-        let upper = temps.get(i + 1).map_or(lower, read);
-        // Shifted by the ground's own temperature where it stands past the table.
-        lower + w * (upper - lower) + (air - (first + step * x))
+        self.air_lookup(air).at(ratio)
     }
 
     /// The share of the surface pressure the tropopause stands at over air at `air` K.
@@ -545,7 +601,7 @@ impl Sky {
         if tops.len() >= 2 && x >= 0.0 && x <= (tops.len() - 1) as f64 {
             let i = (x.floor() as usize).min(tops.len() - 2);
             let w = x - i as f64;
-            let (a, b) = (tops[i].max(1e-300).ln(), tops[i + 1].max(1e-300).ln());
+            let (a, b) = (self.tropopauses_ln[i], self.tropopauses_ln[i + 1]);
             return (a + w * (b - a)).exp();
         }
         if temps.is_empty() {
@@ -733,13 +789,14 @@ impl Sky {
     /// optical depth by its water's path over its drops' size (Stephens 1978), its drops'
     /// asymmetry, its emissivity, and the light it absorbs (CLOUD_ABSORPTION).
     pub fn deck(&self, kinds: &Kinds, air: f64, sea: f64) -> Deck {
-        let top = self.tropopause_ratio(air);
+        let lookup = self.air_lookup(air);
+        let top = lookup.top;
         let base = self.base_ratio(air);
         // Each kind's water, kg/m²: the towers' a share of what their ascent condenses from
         // their base to the tropopause, the decks' the adiabatic water of their depth at their
         // level (CLOUD_DEPTH), the anvils' their stated depth's.
         let mass = self.pressure * (base - top).max(0.0) / self.gravity;
-        let at_base = self.mixing(self.at(air, base), base * self.pressure);
+        let at_base = self.mixing(lookup.at(base), base * self.pressure);
         let tower_path = CLOUD_TOWER_SHARE * at_base * mass;
         let (mid_top, low_top) = CLOUD_TOPS;
         let (mid_base, _) = CLOUD_BASES;
@@ -748,13 +805,13 @@ impl Sky {
         // base.
         let low_base = base.max(low_top);
         let deck_path = |ratio: f64, depth: f64| {
-            let t = self.at(air, ratio);
+            let t = lookup.at(ratio);
             0.5 * CLOUD_ADIABATIC * self.condensing(t, ratio * self.pressure) * depth * depth
         };
         let (low_depth, layer_depth) = CLOUD_DEPTH;
         let optics = Optics::over(self, sea);
         let (cold, warm) = CLOUD_PHASE;
-        let liquid_at = |ratio: f64| ((self.at(air, ratio) - cold) / (warm - cold)).clamp(0.0, 1.0);
+        let liquid_at = |ratio: f64| ((lookup.at(ratio) - cold) / (warm - cold)).clamp(0.0, 1.0);
         // The anvils' thin cirrus and their medium-thick cloud (M67).
         let (thin, medium) = (
             optics.isccp(CLOUD_ANVIL_DEPTH, 0.0),
@@ -935,53 +992,180 @@ impl Sky {
     /// clouds less without, W/m². Over a ground under its air, the black body of `emitted`
     /// the colder (M71), the clear air and the clouds' tops and bases along its inversion.
     pub fn infrared(&self, deck: &Deck, air: f64, emitted: f64, vapour: f64) -> (f64, f64) {
+        let ground = (emitted > 0.0).then(|| (emitted / SIGMA_SB).powf(0.25));
+        let dry_x = ((vapour - 1.0).abs() > 1e-12).then(|| vapour.max(1e-6).ln() / VAPOUR_DRY.ln());
+        self.infrared_with(deck, air, emitted, ground, dry_x)
+    }
+
+    /// As `infrared`, reusing a caller's precomputed black-body `ground` temperature (when
+    /// `emitted > 0`) and `dry_x = ln(vapour) / ln(VAPOUR_DRY)` (M114).
+    pub(crate) fn infrared_with(
+        &self,
+        deck: &Deck,
+        air: f64,
+        emitted: f64,
+        ground: Option<f64>,
+        dry_x: Option<f64>,
+    ) -> (f64, f64) {
         let sigma = |t: f64| SIGMA_SB * t.powi(4);
         let [c_tower, c_anvil, c_layer, c_low] = deck.cover.map(|c| c as f64);
         let [e_tower, e_anvil, e_layer, e_low] = deck.emissivity.map(|e| e as f64);
         if c_tower + c_anvil + c_layer + c_low <= 0.0 {
             return (0.0, 0.0);
         }
-        let top = self.tropopause_ratio(air);
-        let base = self.base_ratio(air);
-        let ground = if emitted > 0.0 {
-            (emitted / SIGMA_SB).powf(0.25)
-        } else {
-            air
-        };
-        let cold = (air - ground).max(0.0);
-        let at = |ratio: f64| self.at_over(air, cold, ratio);
+        let lookup = self.air_lookup(air);
+        let top = lookup.top;
+        let cold = ground.map_or(0.0, |g| (air - g).max(0.0));
+        let at = |ratio: f64| lookup.at_over(cold, ratio);
         let out_from = |ratio: f64| {
             let t = at(ratio);
             sigma(t) * self.heights.share(t, ratio)
         };
-        let window = self.clear_over(Outgoing::window_over, (air, cold), vapour);
-        let clear = self.clear_over(Outgoing::air_up_over, (air, cold), vapour) + window * emitted;
-        let (mid_top, low_top) = CLOUD_TOPS;
-        let (mid_base, anvil_base) = CLOUD_BASES;
+        let out_fixed = |lvl: FixedLevel| {
+            let t = lookup.at_fixed_over(cold, lvl);
+            sigma(t) * self.heights.share_at(t, lvl.height)
+        };
+        let (air_up, window) = self.clear_up_and_window_over(air, cold, dry_x);
+        let clear = air_up + window * emitted;
+        let [mid_top_lvl, low_top_lvl, mid_base_lvl, anvil_base_lvl] = self.fixed_levels;
+        let anvil_base = anvil_base_lvl.ratio;
         // The towers let out from the tropopause, the anvils from the middle of their layer in
         // the pressure's logarithm (M67): their tops stand under the cold tropopause, near
         // 220 K over Earth's tropics (Hartmann and Larson 2002), and a thin cloud lets out from
         // within it; their thin cirrus from the tropopause (M69), as ISCCP-H's thin high cloud's
         // tops stand at some 167 hPa and 211 K over the tropical oceans and its medium high
         // cloud's at 255 hPa and 231 K (the research notes).
-        let anvil_level = (top * anvil_base.max(top)).sqrt();
         let thin = deck.thin.clamp(0.0, 1.0) as f64;
-        let anvil_out = thin * out_from(top) + (1.0 - thin) * out_from(anvil_level);
         let (tower, anvil) = (c_tower * e_tower, c_anvil * e_anvil);
         let (mid, low) = (c_layer * e_layer, c_low * e_low);
-        let olr = tower * out_from(top)
-            + (1.0 - tower)
-                * (anvil * anvil_out
-                    + (1.0 - anvil)
-                        * (mid * out_from(mid_top)
-                            + (1.0 - mid) * (low * out_from(low_top) + (1.0 - low) * clear)));
-        let near = 1.0 - (1.0 - low) * (1.0 - c_tower * e_tower);
-        let down = window
-            * (near * sigma(at(base))
-                + (1.0 - near)
-                    * (mid * sigma(at(mid_base))
-                        + (1.0 - mid) * c_anvil * e_anvil * sigma(at(anvil_base))));
+        let need_top = tower != 0.0 || (1.0 - tower != 0.0 && anvil != 0.0 && thin != 0.0);
+        let out_top = if need_top { out_from(top) } else { 0.0 };
+        let olr_below_tower = if 1.0 - tower != 0.0 {
+            let anvil_term = if anvil != 0.0 {
+                let thin_term = if thin != 0.0 { thin * out_top } else { 0.0 };
+                let thick_term = if 1.0 - thin != 0.0 {
+                    let anvil_level = (top * anvil_base.max(top)).sqrt();
+                    (1.0 - thin) * out_from(anvil_level)
+                } else {
+                    0.0
+                };
+                anvil * (thin_term + thick_term)
+            } else {
+                0.0
+            };
+            let below_anvil = if 1.0 - anvil != 0.0 {
+                let mid_term = if mid != 0.0 {
+                    mid * out_fixed(mid_top_lvl)
+                } else {
+                    0.0
+                };
+                let below_mid = if 1.0 - mid != 0.0 {
+                    let low_term = if low != 0.0 {
+                        low * out_fixed(low_top_lvl)
+                    } else {
+                        0.0
+                    };
+                    (1.0 - mid) * (low_term + (1.0 - low) * clear)
+                } else {
+                    0.0
+                };
+                (1.0 - anvil) * (mid_term + below_mid)
+            } else {
+                0.0
+            };
+            (1.0 - tower) * (anvil_term + below_anvil)
+        } else {
+            0.0
+        };
+        let olr = (if tower != 0.0 { tower * out_top } else { 0.0 }) + olr_below_tower;
+        let near = 1.0 - (1.0 - low) * (1.0 - tower);
+        let near_term = if near != 0.0 {
+            near * sigma(at(self.base_ratio(air)))
+        } else {
+            0.0
+        };
+        let above_near = if 1.0 - near != 0.0 {
+            let mid_term = if mid != 0.0 {
+                mid * sigma(lookup.at_fixed_over(cold, mid_base_lvl))
+            } else {
+                0.0
+            };
+            let anvil_term = if 1.0 - mid != 0.0 && c_anvil != 0.0 && e_anvil != 0.0 {
+                (1.0 - mid) * c_anvil * e_anvil * sigma(lookup.at_fixed_over(cold, anvil_base_lvl))
+            } else {
+                0.0
+            };
+            (1.0 - near) * (mid_term + anvil_term)
+        } else {
+            0.0
+        };
+        let down = window * (near_term + above_near);
         (olr - clear, down)
+    }
+
+    /// Only the downward infrared a deck sends to the ground, W/m² (the second component of
+    /// `infrared`), skipping the outgoing top-of-atmosphere calculation (M114).
+    pub fn infrared_down(&self, deck: &Deck, air: f64, emitted: f64, vapour: f64) -> f64 {
+        let sigma = |t: f64| SIGMA_SB * t.powi(4);
+        let [c_tower, c_anvil, c_layer, c_low] = deck.cover.map(|c| c as f64);
+        let [e_tower, e_anvil, e_layer, e_low] = deck.emissivity.map(|e| e as f64);
+        if c_tower + c_anvil + c_layer + c_low <= 0.0 {
+            return 0.0;
+        }
+        let ground = if emitted > 0.0 {
+            (emitted / SIGMA_SB).powf(0.25)
+        } else {
+            air
+        };
+        let cold = (air - ground).max(0.0);
+        let dry_x = ((vapour - 1.0).abs() > 1e-12).then(|| vapour.max(1e-6).ln() / VAPOUR_DRY.ln());
+        let window = self.clear_window_over(air, cold, dry_x);
+        let lookup = self.air_lookup(air);
+        let [_, _, mid_base_lvl, anvil_base_lvl] = self.fixed_levels;
+        let (mid, low) = (c_layer * e_layer, c_low * e_low);
+        let near = 1.0 - (1.0 - low) * (1.0 - c_tower * e_tower);
+        let near_term = if near != 0.0 {
+            near * sigma(lookup.at_over(cold, self.base_ratio(air)))
+        } else {
+            0.0
+        };
+        let above_near = if 1.0 - near != 0.0 {
+            let mid_term = if mid != 0.0 {
+                mid * sigma(lookup.at_fixed_over(cold, mid_base_lvl))
+            } else {
+                0.0
+            };
+            let anvil_term = if 1.0 - mid != 0.0 && c_anvil != 0.0 && e_anvil != 0.0 {
+                (1.0 - mid) * c_anvil * e_anvil * sigma(lookup.at_fixed_over(cold, anvil_base_lvl))
+            } else {
+                0.0
+            };
+            (1.0 - near) * (mid_term + anvil_term)
+        } else {
+            0.0
+        };
+        window * (near_term + above_near)
+    }
+
+    /// What a pre-built `deck` changes at a place (M66, M114), avoiding rebuilding `deck`
+    /// when callers keep both the deck and its effects.
+    pub fn deck_effects(
+        &self,
+        deck: &Deck,
+        (air, vapour): (f64, f64),
+        ground: f64,
+        albedo: f64,
+    ) -> Effects {
+        let reflected = deck.reflectance(2.0 / 3.0);
+        let a = albedo.clamp(0.0, 1.0);
+        let over = crate::radiation::over;
+        let planet = over(self.rayleigh, over(reflected, a));
+        let (olr, down) = self.infrared(deck, air, SIGMA_SB * ground.powi(4), vapour);
+        Effects {
+            albedo: planet - over(self.rayleigh, a),
+            olr,
+            down,
+        }
     }
 
     /// What clouds of `kinds` change at a place (M66), the air over it at `air` K, its ground
@@ -997,15 +1181,81 @@ impl Sky {
         (albedo, sea): (f64, f64),
     ) -> Effects {
         let deck = self.deck(kinds, air, sea);
-        let reflected = deck.reflectance(2.0 / 3.0);
-        let a = albedo.clamp(0.0, 1.0);
-        let over = crate::radiation::over;
-        let planet = over(self.rayleigh, over(reflected, a));
-        let (olr, down) = self.infrared(&deck, air, SIGMA_SB * ground.powi(4), vapour);
-        Effects {
-            albedo: planet - over(self.rayleigh, a),
-            olr,
-            down,
+        self.deck_effects(&deck, (air, vapour), ground, albedo)
+    }
+}
+
+/// Precomputed profile, heights and inversion coefficients for one fixed cloud pressure level
+/// (M114).
+#[derive(Clone, Copy, Debug, Default)]
+struct FixedLevel {
+    ratio: f64,
+    k: usize,
+    u: f64,
+    inv_exp: f64,
+    height: (usize, f64),
+}
+
+/// Pre-read tropopause and temperature interpolation weights for `Sky` at a fixed `air` K (M114).
+#[derive(Clone, Copy)]
+struct AirLookup<'a> {
+    sky: &'a Sky,
+    air: f64,
+    top: f64,
+    i: usize,
+    w: f64,
+    shift: f64,
+    valid: bool,
+}
+
+impl AirLookup<'_> {
+    #[inline]
+    fn at(&self, ratio: f64) -> f64 {
+        let ratio = ratio.max(self.top);
+        if !self.valid {
+            let z = -self.sky.scale_height * ratio.max(1e-9).ln();
+            return self.air - self.sky.lapse * z;
+        }
+        let (_, _, shares, temps) = &*self.sky.profile;
+        let r = ratio.clamp(shares[shares.len() - 1], 1.0);
+        let k = shares
+            .partition_point(|&s| s >= r)
+            .clamp(1, shares.len() - 1);
+        let u = ((r / shares[k - 1]).ln() / self.sky.profile_step_ln[k]).clamp(0.0, 1.0);
+        let read = |row: &Vec<f64>| row[k - 1] + u * (row[k] - row[k - 1]);
+        let lower = read(&temps[self.i]);
+        let upper = temps.get(self.i + 1).map_or(lower, read);
+        lower + self.w * (upper - lower) + self.shift
+    }
+
+    #[inline]
+    fn at_over(&self, cold: f64, ratio: f64) -> f64 {
+        let t = self.at(ratio);
+        if cold > 0.0 {
+            let (depth, _) = INVERSION;
+            let z = -self.sky.scale_height * ratio.clamp(1e-300, 1.0).ln();
+            t - cold * (-z / depth).exp()
+        } else {
+            t
+        }
+    }
+
+    #[inline]
+    fn at_fixed_over(&self, cold: f64, lvl: FixedLevel) -> f64 {
+        let t = if self.valid && lvl.ratio >= self.top {
+            let (_, _, _, temps) = &*self.sky.profile;
+            let (k, u) = (lvl.k, lvl.u);
+            let read = |row: &Vec<f64>| row[k - 1] + u * (row[k] - row[k - 1]);
+            let lower = read(&temps[self.i]);
+            let upper = temps.get(self.i + 1).map_or(lower, read);
+            lower + self.w * (upper - lower) + self.shift
+        } else {
+            self.at(lvl.ratio)
+        };
+        if cold > 0.0 {
+            t - cold * lvl.inv_exp
+        } else {
+            t
         }
     }
 }
@@ -1892,5 +2142,198 @@ mod tests {
         let moon = crate::presets::preset("Moon").unwrap().to_graph().0;
         let airless = crate::climate::EnergyBalance::from_graph(&moon);
         assert!(Sky::from_graph(&moon, &airless).is_none());
+    }
+
+    /// M114: `infrared_down`, `infrared_with`, `deck_effects` and the cached tropopause /
+    /// profile lookups match direct per-call evaluation bit-for-bit across empty, partial and
+    /// full decks, with and without inversions and dry columns.
+    #[test]
+    fn sky_infrared_down_and_cached_lookup_match_bit_for_bit() {
+        let empty = std::collections::BTreeMap::new();
+        let column = Column::new(&empty, 1e5, 9.81, 0.0, 210.0);
+        let shares = vec![1.0, 0.7, 0.4, 0.2, 0.1];
+        let temps = vec![
+            vec![220.0, 215.0, 210.0, 210.0, 210.0],
+            vec![260.0, 240.0, 220.0, 210.0, 210.0],
+            vec![300.0, 275.0, 245.0, 215.0, 210.0],
+        ];
+        let clear = Outgoing::from_points(&[(200.0, 0.7), (260.0, 0.6), (320.0, 0.5)])
+            .with_streams(
+                &[(200.0, 0.35), (260.0, 0.25), (320.0, 0.15)],
+                &[(200.0, 0.60), (260.0, 0.72), (320.0, 0.85)],
+            );
+        let clear_dry = Outgoing::from_points(&[(200.0, 0.8), (260.0, 0.72), (320.0, 0.64)])
+            .with_streams(
+                &[(200.0, 0.50), (260.0, 0.40), (320.0, 0.30)],
+                &[(200.0, 0.45), (260.0, 0.58), (320.0, 0.70)],
+            );
+        let sky = Sky {
+            clear: std::sync::Arc::new(clear),
+            clear_dry: std::sync::Arc::new(clear_dry),
+            brightening: 1.0,
+            heights: Heights::of(&column, 200.0, 320.0),
+            lapse: 0.0065,
+            scale_height: 8500.0,
+            skin: 210.0,
+            pressure: 1e5,
+            gravity: 9.81,
+            gas_constant: 287.0,
+            heat_capacity: 1004.0,
+            water: volatile("H2O").unwrap(),
+            ground: 0.2,
+            rayleigh: 0.05,
+            rayleigh_by: std::sync::Arc::new(vec![0.05; 8]),
+            profile: std::sync::Arc::new((220.0, 40.0, shares, temps)),
+            tropopauses: std::sync::Arc::new(Vec::new()),
+            tropopauses_ln: std::sync::Arc::new(Vec::new()),
+            profile_step_ln: std::sync::Arc::new(Vec::new()),
+            fixed_levels: [FixedLevel::default(); 4],
+            column: std::sync::Arc::new(column),
+            span: (200.0, 320.0),
+            spin: (7.292e-5, 6.371e6),
+        }
+        .with_tropopauses();
+        let decks = [
+            Deck::default(),
+            Deck {
+                cover: [0.0, 0.0, 0.0, 0.6],
+                scaled: [0.0, 0.0, 0.0, 1.5],
+                depth: [0.0, 0.0, 0.0, 2.5],
+                emissivity: [0.0, 0.0, 0.0, 0.92],
+                absorbs: 0.03,
+                above: 0.2,
+                thin: 0.0,
+            },
+            Deck {
+                cover: [0.15, 0.45, 0.30, 0.25],
+                scaled: [2.0, 0.8, 1.2, 1.4],
+                depth: [3.0, 1.2, 2.0, 2.2],
+                emissivity: [0.99, 0.65, 0.85, 0.90],
+                absorbs: 0.08,
+                above: 0.4,
+                thin: 0.35,
+            },
+            Deck {
+                cover: [1.0, 0.5, 0.5, 1.0],
+                scaled: [4.0, 1.0, 1.0, 2.0],
+                depth: [5.0, 1.5, 1.5, 3.0],
+                emissivity: [1.0, 1.0, 1.0, 1.0],
+                absorbs: 0.10,
+                above: 0.5,
+                thin: 1.0,
+            },
+        ];
+        for deck in &decks {
+            for &air in &[210.0, 245.0, 288.0, 315.0] {
+                for &ground in &[0.0_f64, 230.0, 288.0, 305.0] {
+                    let emitted = if ground > 0.0 {
+                        SIGMA_SB * ground.powi(4)
+                    } else {
+                        0.0
+                    };
+                    for &vapour in &[0.25, 1.0, 1.8] {
+                        let (olr, down) = sky.infrared(deck, air, emitted, vapour);
+                        let down_only = sky.infrared_down(deck, air, emitted, vapour);
+                        assert_eq!(
+                            down_only.to_bits(),
+                            down.to_bits(),
+                            "air={air} ground={ground} vapour={vapour}"
+                        );
+                        let g_ir = (emitted > 0.0).then(|| (emitted / SIGMA_SB).powf(0.25));
+                        let dx = ((vapour - 1.0).abs() > 1e-12)
+                            .then(|| vapour.max(1e-6).ln() / VAPOUR_DRY.ln());
+                        let (olr2, down2) = sky.infrared_with(deck, air, emitted, g_ir, dx);
+                        assert_eq!(olr2.to_bits(), olr.to_bits());
+                        assert_eq!(down2.to_bits(), down.to_bits());
+                        // Direct uncached reference matching the pre-M114 definition.
+                        let (ref_olr, ref_down) = {
+                            let sigma = |t: f64| SIGMA_SB * t.powi(4);
+                            let [ct, ca, cl, cw] = deck.cover.map(|c| c as f64);
+                            let [et, ea, el, ew] = deck.emissivity.map(|e| e as f64);
+                            if ct + ca + cl + cw <= 0.0 {
+                                (0.0, 0.0)
+                            } else {
+                                let top = sky.tropopause_ratio(air);
+                                let base = sky.base_ratio(air);
+                                let g = if emitted > 0.0 {
+                                    (emitted / SIGMA_SB).powf(0.25)
+                                } else {
+                                    air
+                                };
+                                let cold = (air - g).max(0.0);
+                                let at = |ratio: f64| {
+                                    let z = -sky.scale_height * ratio.clamp(1e-300, 1.0).ln();
+                                    sky.at(air, ratio) - cold.max(0.0) * (-z / INVERSION.0).exp()
+                                };
+                                let out_from = |ratio: f64| {
+                                    let t = at(ratio);
+                                    sigma(t) * sky.heights.share(t, ratio)
+                                };
+                                let clear_over = |pick: fn(&Outgoing, f64, f64) -> f64| {
+                                    let law = pick(&sky.clear, air, cold);
+                                    if (vapour - 1.0).abs() <= 1e-12 {
+                                        law
+                                    } else {
+                                        let x = vapour.max(1e-6).ln() / VAPOUR_DRY.ln();
+                                        law + x * (pick(&sky.clear_dry, air, cold) - law)
+                                    }
+                                };
+                                let win = clear_over(Outgoing::window_over);
+                                let clr = clear_over(Outgoing::air_up_over) + win * emitted;
+                                let (mid_top, low_top) = CLOUD_TOPS;
+                                let (mid_base, anvil_base) = CLOUD_BASES;
+                                let anvil_level = (top * anvil_base.max(top)).sqrt();
+                                let thin = deck.thin.clamp(0.0, 1.0) as f64;
+                                let anvil_out =
+                                    thin * out_from(top) + (1.0 - thin) * out_from(anvil_level);
+                                let (tower, anvil) = (ct * et, ca * ea);
+                                let (mid, low) = (cl * el, cw * ew);
+                                let o = tower * out_from(top)
+                                    + (1.0 - tower)
+                                        * (anvil * anvil_out
+                                            + (1.0 - anvil)
+                                                * (mid * out_from(mid_top)
+                                                    + (1.0 - mid)
+                                                        * (low * out_from(low_top)
+                                                            + (1.0 - low) * clr)));
+                                let near = 1.0 - (1.0 - low) * (1.0 - ct * et);
+                                let d = win
+                                    * (near * sigma(at(base))
+                                        + (1.0 - near)
+                                            * (mid * sigma(at(mid_base))
+                                                + (1.0 - mid)
+                                                    * ca
+                                                    * ea
+                                                    * sigma(at(anvil_base))));
+                                (o - clr, d)
+                            }
+                        };
+                        assert_eq!(
+                            olr.to_bits(),
+                            ref_olr.to_bits(),
+                            "olr air={air} ground={ground} vapour={vapour}"
+                        );
+                        assert_eq!(
+                            down.to_bits(),
+                            ref_down.to_bits(),
+                            "down air={air} ground={ground} vapour={vapour}"
+                        );
+                    }
+                }
+            }
+        }
+        let kinds = Kinds {
+            tower: 0.1,
+            anvil: 0.3,
+            medium: 0.4,
+            layer: 0.25,
+            low: 0.35,
+            ..Kinds::default()
+        };
+        let deck = sky.deck(&kinds, 285.0, 0.8);
+        assert_eq!(
+            sky.deck_effects(&deck, (285.0, 0.6), 282.0, 0.12),
+            sky.effects(&kinds, (285.0, 0.6), 282.0, (0.12, 0.8))
+        );
     }
 }

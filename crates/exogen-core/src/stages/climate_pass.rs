@@ -1,0 +1,1123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Brimfyr
+
+//! Climate, caps, hydrology and downscaling passes for the finishing stage and the coarse loop's
+//! rivers (M114: extracted from `stages/mod.rs` and unified with `stages/loop_rivers.rs`).
+
+use crate::constants::*;
+use crate::fields::{Field, LayerSet};
+use crate::grid::CubeSphere;
+use crate::params::ParamGraph;
+
+use super::{caps, hydrosphere_fill, ice, loop_rivers, materials, stress};
+
+/// A body's coupled climate year over `layers` standing at liquid level `level`, m:
+/// the energy balance, its steady solution, ground column, ocean, sea share on the climate grid,
+/// moisture air, water-cloud sky, the coupled cycle (under its own clouds when `with_own_clouds`),
+/// its coupling, and the cloud-pass means.
+pub(crate) struct CoupledYear {
+    pub balance: crate::climate::EnergyBalance,
+    pub climate: crate::climate::Climate,
+    pub ground: crate::climate::Ground,
+    pub ocean: Option<crate::climate::Ocean>,
+    pub share: Option<Field<f32>>,
+    pub water_air: Option<crate::moisture::Air>,
+    pub sky: Option<crate::clouds::Sky>,
+    pub cycle: crate::climate::Cycle,
+    pub coupling: Option<crate::climate::Coupling>,
+    pub cloud_years: Vec<f64>,
+}
+
+/// Height of each cell above liquid level `level`, m (clamped at 0 where a sea stands).
+pub(crate) fn above_level(grid: CubeSphere, height: &Field<f32>, level: f64) -> Field<f32> {
+    Field::from_fn(grid, |c, _| {
+        let h = height.get(c);
+        if level.is_finite() {
+            (h - level as f32).max(0.0)
+        } else {
+            h
+        }
+    })
+}
+
+/// The sea's share of each cell of the climate's grid where `has_ocean` and `level` is finite.
+pub(crate) fn sea_share(
+    grid: CubeSphere,
+    layers: &LayerSet,
+    has_ocean: bool,
+    level: f64,
+) -> Option<Field<f32>> {
+    (has_ocean && level.is_finite()).then(|| {
+        let wet = Field::from_fn(grid, |c, _| {
+            if layers.liquid.get(c) > 0.0 { 1.0 } else { 0.0 }
+        });
+        crate::climate::coarsen(&wet, CubeSphere::new(CLIMATE_FACE_SIZE))
+    })
+}
+
+/// Run the coupled climate year on `layers` at liquid `level`, m (F235, F236, F245, F269, F434,
+/// F435, and optionally M88 own clouds): shared by both the finishing pass (`with_own_clouds =
+/// true`, `require_air = false`) and the loop's rivers (`with_own_clouds = false`,
+/// `require_air = true`). Returns `None` only when `require_air` is set and the body has no
+/// working liquid in its air.
+pub(crate) fn coupled_year(
+    graph: &ParamGraph,
+    (grid, body_radius): (CubeSphere, f64),
+    layers: &LayerSet,
+    level: f64,
+    with_own_clouds: bool,
+    require_air: bool,
+) -> Option<CoupledYear> {
+    let balance = crate::climate::EnergyBalance::from_graph(graph);
+    let ocean = crate::climate::Ocean::from_graph(graph);
+    let water_share = if ocean.is_some() {
+        OCEAN_TRANSPORT_SHARE
+    } else {
+        0.0
+    };
+    let water_air = crate::moisture::Air::from_graph(graph, balance.transport, water_share);
+    if require_air && water_air.is_none() {
+        return None;
+    }
+    let climate = balance.solve(CubeSphere::new(CLIMATE_FACE_SIZE));
+    let ground = crate::climate::Ground::from_graph(graph);
+    let share = sea_share(grid, layers, ocean.is_some(), level);
+    let cycle = balance.cycle(&climate, &ground, ocean.as_ref().zip(share.as_ref()), None);
+    let sky = if with_own_clouds {
+        crate::clouds::Sky::from_graph(graph, &balance)
+    } else {
+        None
+    };
+    let coarse_grid = climate.temperature.grid();
+    let over_sea = {
+        let above = above_level(grid, &layers.height(), level);
+        loop_rivers::place_heights(&cycle, &above, coarse_grid)
+    };
+    let drains = water_air
+        .as_ref()
+        .map(|air| loop_rivers::drains_of(graph, (grid, body_radius), air, layers, &cycle, level));
+    let coupling = {
+        let first = water_air
+            .as_ref()
+            .and_then(|air| cycle.moisture_over(air, &over_sea, drains.as_ref()));
+        cycle.coupling(first.as_ref())
+    };
+    let cycle = match &coupling {
+        Some(c) => {
+            let sea = ocean.as_ref().zip(share.as_ref());
+            balance.cycle_with(&climate, &ground, sea, None, Some(c))
+        }
+        None => cycle,
+    };
+    let (cycle, coupling, cloud_years) = if with_own_clouds {
+        match (coupling, sky.as_ref(), water_air.as_ref()) {
+            (Some(stated), Some(sky), Some(air)) => {
+                let sea = ocean.as_ref().zip(share.as_ref());
+                let own = balance.cycle_under_own_clouds(
+                    (&climate, &ground),
+                    (sea, None),
+                    cycle,
+                    (sky, air, &over_sea, drains.as_ref()),
+                );
+                (own.cycle, Some(own.coupling.unwrap_or(stated)), own.means)
+            }
+            (coupling, _, _) => (cycle, coupling, Vec::new()),
+        }
+    } else {
+        (cycle, coupling, Vec::new())
+    };
+    Some(CoupledYear {
+        balance,
+        climate,
+        ground,
+        ocean,
+        share,
+        water_air,
+        sky,
+        cycle,
+        coupling,
+        cloud_years,
+    })
+}
+
+/// Output of the finishing pass's initial climate, cold-traps, caps and sea-settling stage.
+pub(crate) struct ClimateAndCaps {
+    pub balance: crate::climate::EnergyBalance,
+    pub climate: crate::climate::Climate,
+    pub ground: crate::climate::Ground,
+    pub ocean: Option<crate::climate::Ocean>,
+    pub water_air: Option<crate::moisture::Air>,
+    pub sky: Option<crate::clouds::Sky>,
+    pub cycle: crate::climate::Cycle,
+    pub coupling: Option<crate::climate::Coupling>,
+    pub cloud_years: Vec<f64>,
+    pub year: crate::climate::YearMean,
+    pub downscale: crate::climate::Downscale,
+    pub traps: crate::climate::Traps,
+    pub laid: Vec<caps::Cap>,
+    pub sea_level: f64,
+    pub ocean_fraction: f64,
+}
+
+/// The finishing pass's first climate pass, cold traps, caps and sea settling (F235, F236, F240,
+/// F241, F258, F259, F288, F427, M88).
+pub(crate) fn run_climate_and_caps(
+    graph: &ParamGraph,
+    (grid, body_radius): (CubeSphere, f64),
+    layers: &mut LayerSet,
+) -> ClimateAndCaps {
+    // The year's climate on its own coarse grid (F235), which reads the graph alone,
+    // through its days and seasons (F236); where each ice of the inventory would last on the
+    // ground and the sea the inventory makes (F240); the caps the ices lay there (F241), and
+    // the sea their liquid leaves.
+    let (full_sea, _) = hydrosphere_fill(graph, layers, 0.0);
+    let CoupledYear {
+        balance,
+        climate,
+        ground,
+        ocean,
+        share,
+        water_air,
+        sky,
+        cycle,
+        coupling,
+        cloud_years,
+    } = coupled_year(graph, (grid, body_radius), layers, full_sea, true, false)
+        .expect("require_air is false");
+
+    // The ground's year-mean temperature at its own albedo where its slope faces, which the
+    // ice's lag and frost read (F256).
+    let year = crate::climate::YearMean::new(&balance, &climate);
+    let downscale = crate::climate::Downscale::from_graph(graph);
+    let above = above_level(grid, &layers.height(), full_sea);
+    let heights = crate::climate::coarsen(&above, climate.temperature.grid());
+    // Water's caps as they show (F289): where the land's snow lies through the year, the snow
+    // that builds them, so that no step in shade runs where the seasons' snow meets them; else
+    // the ice itself.
+    let snows = cycle.cryosphere.as_ref().is_some_and(|c| c.holds_snow());
+    let water = if snows {
+        SNOW_COLOUR
+    } else {
+        materials::end_member("water_ice").map_or([0.80, 0.82, 0.86], |m| m.fresh)
+    };
+    let ices = crate::climate::Ice::of_inventory(graph, water);
+    // The traps' levels reach the finer grid's ground, its lowest and its highest with the
+    // caps the ices lay on it (F427), which the caps read their traps at.
+    let reach = above
+        .as_slice()
+        .iter()
+        .filter(|h| h.is_finite())
+        .fold((f64::MAX, f64::MIN), |(a, b), &h| (a.min(h as f64), b.max(h as f64)));
+    let reach = (reach.0 <= reach.1).then_some((reach.0, reach.1 + TRAP_HEADROOM));
+    let mut traps =
+        balance.traps_reaching(&climate, &ground, &cycle, &ices, &heights, &downscale, reach);
+    // How much warmer each cell's year peaks at its own height and slope than at its place's
+    // (F282): a working liquid's ice stands where its own ground keeps it frozen. Its height
+    // and slope the land's shape the grid resolves (F423), the land cells about it read as
+    // samples of the ground within it, so that where its ice melts follows the terrain and not
+    // the relief at the cells' own scale.
+    let warmer = {
+        let level = if full_sea.is_finite() { 0.0 } else { f64::NAN };
+        let coarse = climate.temperature.grid();
+        let padded = crate::grid::projection::PaddedField::new(&coarse, heights.as_slice());
+        let place = Field::from_fn(grid, |_, d| {
+            crate::grid::projection::sample_bilinear(&coarse, &padded, d)
+        });
+        let land: Vec<f32> = above
+            .as_slice()
+            .iter()
+            .map(|&h| {
+                if h > 0.0 || !full_sea.is_finite() {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let shape = crate::shares::shape_of(&grid, above.as_slice(), &land);
+        let shape = Field::from_fn(grid, |c, _| shape[grid.index(c)]);
+        let own = downscale.apply(&cycle.max, &shape, level);
+        let theirs = downscale.apply(&cycle.max, &place, level);
+        Field::from_fn(grid, |c, _| own.get(c) - theirs.get(c))
+    };
+    // What the caps read of the ground's own climate on the finer grid (F427): its warmth at
+    // its own height and slope, the share of the sunlight a slope faces its temperature keeps,
+    // and the datum the traps' heights stand above.
+    let fine = caps::Fine {
+        warmer: Some(&warmer),
+        facing: Some((&climate.temperature, downscale.exchange)),
+        datum: full_sea,
+    };
+    let bare_ice = layers.ice.clone();
+    let mut laid = caps::lay(graph, layers, &traps, &[], Some(&fine));
+    // The frost's own gas's caps hold its air (F258): the year again with them as the
+    // reservoir its air draws on, over the caps' albedo, and every ice's caps laid again
+    // where its ice keeps under that year.
+    let climate_grid = climate.temperature.grid();
+    let reservoir = balance
+        .frost
+        .and_then(|f| caps::reservoir(&laid, climate_grid, &balance, f.species));
+    let over = (!laid.is_empty()).then(|| caps::on_climate(&laid, climate_grid, &balance));
+    if let Some(reservoir) = &reservoir {
+        let climate = balance.solve_over(climate_grid, over.as_ref());
+        let sea = ocean.as_ref().zip(share.as_ref());
+        let held = balance.cycle_with(&climate, &ground, sea, Some(reservoir), coupling.as_ref());
+        if std::env::var_os("EXOGEN_DEBUG").is_some() {
+            let range = held.pressure_range.unwrap_or((f64::NAN, f64::NAN));
+            eprintln!(
+                "reservoir: the caps hold the air from {:.4e} to {:.4e} Pa through the year, gaining {:.3} kg/m² a year over the body",
+                range.0,
+                range.1,
+                held.reservoir.as_ref().map_or(0.0, |r| r.1)
+            );
+        }
+        traps =
+            balance.traps_reaching(&climate, &ground, &held, &ices, &heights, &downscale, reach);
+        layers.ice.clone_from(&bare_ice);
+        laid = caps::lay(graph, layers, &traps, &[], Some(&fine));
+    }
+    // Each ice that is not the body's working liquid answers the orbit's cycles by how quickly
+    // it moves (F259), and its caps are laid by the traps it answers them by (F427), the levels
+    // of its table reaching the finer grid's ground.
+    let liquid = caps::liquid_species(graph.str("volatiles.working_liquid"));
+    let moving: Vec<crate::climate::Ice> = ices
+        .iter()
+        .filter(|i| !liquid.contains(&i.species))
+        .copied()
+        .collect();
+    let mut turned: Vec<caps::Turned> = Vec::new();
+    if !moving.is_empty() {
+        let clock = std::time::Instant::now();
+        let levels = table_levels(&above, downscale.scale_height);
+        let sea = ocean.as_ref().zip(share.as_ref());
+        let world = (
+            climate_grid,
+            over.as_ref(),
+            &ground,
+            sea,
+            reservoir.as_ref(),
+            coupling.as_ref(),
+        );
+        let cycled = cycled_traps(graph, &balance, world, &moving, &levels, &downscale);
+        let turning = caps::Turning {
+            levels: &levels,
+            scale_height: downscale.scale_height,
+            cycle: graph.f64("orbit.precession_period"),
+            year: graph.f64("orbit.year"),
+            temperature: graph.f64("atmosphere.surface_temperature_mean"),
+            airless: balance.exchange <= 0.0,
+        };
+        let frost = balance.frost.map(|f| f.species);
+        turned = caps::turned(graph, &heights, &cycled, frost, &turning);
+        layers.ice.clone_from(&bare_ice);
+        laid = caps::lay(graph, layers, &traps, &turned, Some(&fine));
+        if std::env::var_os("EXOGEN_DEBUG").is_some() {
+            eprintln!(
+                "turned: {} through the orbit's cycles in {:.1} s",
+                turned
+                    .iter()
+                    .map(|t| t.species)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                clock.elapsed().as_secs_f64()
+            );
+        }
+    }
+    if std::env::var_os("EXOGEN_DEBUG").is_some() {
+        for (ice, _) in &traps.vapour {
+            if let Some((lat, lon, vapour)) = traps.coldest(ice.species) {
+                eprintln!(
+                    "traps: {}'s coldest at {lat:.1}° {lon:.1}°, holding the air's vapour at {vapour:.3e} Pa",
+                    ice.species
+                );
+            }
+        }
+        if let Some((ice, growth)) = &traps.growth {
+            let (most, share) = crate::climate::growth_reach(growth);
+            eprintln!(
+                "traps: {}'s ice grows by at most {most:.1} kg/m² a year, on {:.2}% of the body",
+                ice.species,
+                100.0 * share
+            );
+        }
+    }
+    // The caps and the sea they take from settled together (F288): the sea refilled with what
+    // the caps leave it falls and bares the shelves it covered, where the caps then stand too,
+    // until its level moves by less than CAPS_SEA_SETTLED.
+    let taken = |laid: &[caps::Cap]| laid.iter().map(|c| c.from_sea).sum::<f64>();
+    let (mut sea_level, mut ocean_fraction) = hydrosphere_fill(graph, layers, taken(&laid));
+    for _ in 0..CAPS_SEA_ROUNDS {
+        if !sea_level.is_finite() || taken(&laid) <= 0.0 {
+            break;
+        }
+        layers.ice.clone_from(&bare_ice);
+        laid = caps::lay(graph, layers, &traps, &turned, Some(&fine));
+        let (level, fraction) = hydrosphere_fill(graph, layers, taken(&laid));
+        let moved = (level - sea_level).abs();
+        (sea_level, ocean_fraction) = (level, fraction);
+        if moved.is_nan() || moved <= CAPS_SEA_SETTLED {
+            break;
+        }
+    }
+
+    ClimateAndCaps {
+        balance,
+        climate,
+        ground,
+        ocean,
+        water_air,
+        sky,
+        cycle,
+        coupling,
+        cloud_years,
+        year,
+        downscale,
+        traps,
+        laid,
+        sea_level,
+        ocean_fraction,
+    }
+}
+
+/// Output of the finishing pass's post-caps climate, moisture, clouds, waves, fluvial erosion,
+/// coasts and groundwater rivers/lakes stage.
+pub(crate) struct HydrologyOut {
+    pub height: Field<f32>,
+    pub temperature_range: (f64, f64),
+    pub planetary_albedo: f64,
+    pub under_own_clouds: bool,
+    pub wind: Option<[Field<f32>; 3]>,
+    pub wind_summary: Option<crate::wind::Summary>,
+    pub water: Option<[Field<f32>; 2]>,
+    pub water_vapour: Option<&'static str>,
+    pub water_summary: Option<crate::moisture::Summary>,
+    pub clouds: Option<[Field<f32>; 5]>,
+    pub cloud_summary: Option<crate::climate::CloudSummary>,
+    pub air_profiles: Vec<crate::climate::AirProfile>,
+    pub waves: Option<crate::waves::Waves>,
+    pub erosion: Option<crate::fluvial::Erosion>,
+    pub coast: Option<crate::cliffs::Coast>,
+    pub rivers: Option<crate::rivers::Rivers>,
+    pub ground: Option<crate::ground::Brief>,
+}
+
+/// The finishing pass's post-caps climate, wind, moisture, clouds, waves, fluvial erosion,
+/// coastal cliffs/platforms and groundwater routing (F241, F267–F270, F277–F279, F415, F422,
+/// F428–F430, F434–F436, M88, M92).
+pub(crate) fn run_hydrology(
+    graph: &ParamGraph,
+    (grid, body_radius): (CubeSphere, f64),
+    layers: &mut LayerSet,
+    height: Field<f32>,
+    state: &mut ClimateAndCaps,
+) -> HydrologyOut {
+    let climate_grid = state.climate.temperature.grid();
+    let taken = |laid: &[caps::Cap]| laid.iter().map(|c| c.from_sea).sum::<f64>();
+    if !state.laid.is_empty() {
+        let over = caps::on_climate(&state.laid, climate_grid, &state.balance);
+        let climate = state
+            .balance
+            .solve_over(CubeSphere::new(CLIMATE_FACE_SIZE), Some(&over));
+        let share = sea_share(grid, layers, state.ocean.is_some(), state.sea_level);
+        let sea = state.ocean.as_ref().zip(share.as_ref());
+        // The frost's own gas's caps hold its air (F258).
+        let reservoir = state
+            .balance
+            .frost
+            .and_then(|f| caps::reservoir(&state.laid, climate_grid, &state.balance, f.species));
+        let cycle = state.balance.cycle_with(
+            &climate,
+            &state.ground,
+            sea,
+            reservoir.as_ref(),
+            state.coupling.as_ref(),
+        );
+        state.climate = climate;
+        state.cycle = cycle;
+    }
+    let temperature_range = state.cycle.extremes();
+    let planetary_albedo = state.cycle.albedo;
+    let under_own_clouds = state.cycle.clouded;
+    // The year's wind at the cycle's places, brought to this grid (F267).
+    let wind = state.cycle.wind.as_ref().map(|w| w.fields(grid));
+    let wind_summary = state.cycle.wind.as_ref().map(crate::wind::Wind::summary);
+    // The year's moisture at the cycle's places (F268), each place's ground at its mean
+    // height over the sea, brought to this grid over its relief (F270).
+    let above = state
+        .water_air
+        .map(|_| above_level(grid, &height, state.sea_level));
+    let drains = state.water_air.as_ref().map(|air| {
+        loop_rivers::drains_of(
+            graph,
+            (grid, body_radius),
+            air,
+            layers,
+            &state.cycle,
+            state.sea_level,
+        )
+    });
+    let moisture = state
+        .water_air
+        .zip(above.as_ref())
+        .and_then(|(air, above)| {
+            let heights = loop_rivers::place_heights(&state.cycle, above, climate_grid);
+            state.cycle.moisture_over(&air, &heights, drains.as_ref())
+        });
+    // Over the ground's shape the grid resolves (F422): the cells about each cell read as
+    // samples of the ground within it, as the maps read them (ADR 0008), its slope theirs. Over
+    // each cell's own ground, the relief at the cells' own scale lifted the air cell by cell and
+    // speckled the rain and the snow it feeds, a fifth to a third from pixel to pixel.
+    let water = moisture.as_ref().zip(above.as_ref()).map(|(m, above)| {
+        let shape = crate::shares::over_cells(&grid, above.as_slice());
+        let shape = Field::from_fn(grid, |c, _| shape[grid.index(c)]);
+        m.fields(&shape, graph.f64("body.radius"))
+    });
+    let water_vapour = state
+        .water_air
+        .filter(|_| moisture.is_some())
+        .map(|a| a.vapour.name);
+    // The year's water clouds over its places from its air, wind and moisture (M66, M67), as
+    // its maps show them: the clouds of the year that ran under its own (M88), in its sky over
+    // its own cell's air (M73), as its checks read them (M81).
+    let clouds = state
+        .sky
+        .as_ref()
+        .zip(moisture.as_ref())
+        .and_then(|(sky, m)| {
+            let reach = state.balance.circulation.reach;
+            let over = match state.cycle.cell_air(m, reach) {
+                Some(cell) => sky.aloft(cell),
+                None => sky.clone(),
+            };
+            state.cycle.clouds(&over, m, reach)
+        });
+    let cloud_summary = clouds.as_ref().map(crate::climate::Clouds::summary);
+    let clouds = clouds.map(|c| c.fields(grid));
+    // The air's profile as tables by height (M92, section 4.13): over its mean ground and its
+    // warmest and coldest tenth, in the column its year's radiation read.
+    let air_profiles = {
+        let cell = moisture
+            .as_ref()
+            .and_then(|m| state.cycle.cell_air(m, state.balance.circulation.reach));
+        crate::climate::air_profiles(graph, &state.balance, &state.cycle, cell)
+    };
+    // The land's water over the relief (F277), none shed under the caps' ice; the rivers'
+    // erosion of the ground through today's climate's span (F278), its relief held over the
+    // lithosphere's flexural wavelength; and the rivers and the lakes on the ground they leave.
+    let land_water = moisture
+        .as_ref()
+        .zip(water.as_ref())
+        .zip(state.water_air.as_ref())
+        .map(|((m, w), air)| {
+            let [mut shed, gain] = m.land_water(&w[0]);
+            for (s, &i) in shed.as_mut_slice().iter_mut().zip(layers.ice.as_slice()) {
+                if i > 0.0 {
+                    *s = 0.0;
+                }
+            }
+            let sea: Vec<bool> = layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect();
+            (shed, gain, sea, air.vapour.liquid_density)
+        });
+    // The waves the year's wind raises on the liquid (F428).
+    let waves = state.cycle.wind.as_ref().and_then(|w| {
+        let started = std::time::Instant::now();
+        let sea: Vec<bool> = layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect();
+        let raised = crate::waves::raise(
+            grid,
+            &sea,
+            (
+                body_radius,
+                graph.f64("body.gravity"),
+                graph.f64("rotation.angular_velocity").abs(),
+            ),
+            (w.layout.0, w.layout.1, w.steps),
+            (&w.east, &w.north, &w.speed),
+            &state.cycle.masses[1],
+        );
+        if let (Some(r), true) = (&raised, std::env::var_os("EXOGEN_DEBUG").is_some()) {
+            let s = r.summary();
+            eprintln!(
+                "waves: {:.2} m significant over the liquid in the year's mean; at its coasts {:.2} m exceeded 12 hours a year in the median, {:.2} m at most; {:.1} s",
+                s.mean,
+                s.coast_exceeded_median,
+                s.coast_exceeded_most,
+                started.elapsed().as_secs_f64()
+            );
+        }
+        raised
+    });
+    // The loose cover before the rivers' erosion, against which what it laid is read (F430).
+    let cover_before = waves.as_ref().map(|_| layers.regolith.as_slice().to_vec());
+    let erosion = land_water.as_ref().map(|(shed, gain, sea, density)| {
+        let started = std::time::Instant::now();
+        let hold = stress::StressField::flexural_wavelength(
+            graph.f64("interior.elastic_thickness"),
+            graph.f64("body.gravity"),
+        );
+        // The ground rebounds by the crust's density over the mantle's (Airy's, F15's pair).
+        let (crust, mantle) = if ice::is_ice_surface(graph) {
+            (DENSITY_CRUST_ICE, DENSITY_ICE)
+        } else {
+            (DENSITY_CRUST_ROCK, DENSITY_ROCK)
+        };
+        let water = (shed.as_slice(), gain.as_slice());
+        let liquid = (body_radius, *density, state.sea_level);
+        let lithosphere = (hold, crust, mantle);
+        let carried = waves.as_ref().map(|w| (w, graph.f64("body.gravity")));
+        let moved =
+            crate::fluvial::erode(grid, layers, sea, water, liquid, lithosphere, carried);
+        if std::env::var_os("EXOGEN_DEBUG").is_some() {
+            eprintln!(
+                "fluvial: the rivers cut {:.0} km³ through {:.1} Myr, laying {:.0} in lakes and pits and bringing {:.0} to the sea; begun at {:.3} mm a year over the land; {:.1} s",
+                moved.cut / 1e9,
+                FLUVIAL_SPAN_YR / 1e6,
+                moved.laid / 1e9,
+                moved.to_sea / 1e9,
+                1e3 * moved.rate,
+                started.elapsed().as_secs_f64()
+            );
+            eprintln!(
+                "seafloor: {:.0} km³ laid on the floor from the rivers' mouths, {:.0} carried on from full seas, {:.0} left over the level where none had room; the floor sank under it by {:.0} m at most",
+                moved.floor / 1e9,
+                moved.carried_on / 1e9,
+                moved.over / 1e9,
+                moved.sank
+            );
+            eprintln!(
+                "waves: of {} mouths through the span, {} laid along their coasts by their waves, {:.0} km³ moved from them",
+                moved.mouths,
+                moved.waved,
+                moved.along / 1e9
+            );
+        }
+        moved
+    });
+    // The sea refilled over the floor its rivers' load raised (F415): the liquid it held, over
+    // the ground as it now stands.
+    if erosion.is_some_and(|e| e.floor > 0.0) {
+        let before = state.sea_level;
+        (state.sea_level, state.ocean_fraction) =
+            hydrosphere_fill(graph, layers, taken(&state.laid));
+        if std::env::var_os("EXOGEN_DEBUG").is_some() {
+            eprintln!(
+                "seafloor: the sea's level from {before:.1} m to {:.1} m over the floor its load raised, covering {:.2}% of the body",
+                state.sea_level,
+                100.0 * state.ocean_fraction
+            );
+        }
+    }
+    // The cliffs the waves cut at the liquid's level and the platforms at their feet (F430),
+    // through the span the finish holds the liquid at its level: what the rivers laid before
+    // them through it their beaches, what they cut laid at their feet.
+    let coast = match (&waves, &land_water, &cover_before) {
+        (Some(w), Some((.., density)), Some(before)) if state.sea_level.is_finite() => {
+            let laid: Vec<f32> = layers
+                .regolith
+                .as_slice()
+                .iter()
+                .zip(before)
+                .map(|(&now, &then)| (now - then).max(0.0))
+                .collect();
+            let coast = crate::cliffs::cut(
+                grid,
+                layers,
+                &laid,
+                w,
+                (state.sea_level, body_radius),
+                crate::cliffs::rock_strength(graph.str("materials.bedrock")),
+                (*density, graph.f64("body.gravity")),
+            );
+            if std::env::var_os("EXOGEN_DEBUG").is_some() {
+                let s = coast.summary();
+                let mut covers: Vec<f32> = (0..coast.coastal.len())
+                    .filter(|&k| coast.coastal[k])
+                    .map(|k| layers.regolith.as_slice()[k])
+                    .collect();
+                covers.sort_by(f32::total_cmp);
+                let covered = covers.iter().filter(|&&c| c > 0.0).count();
+                eprintln!(
+                    "cliffs: of {} cells on the coast, {:.1}% under ice or without waves, {:.1}% beaches, {:.1}% standing, {:.1}% cliffs in loose ground, {:.1}% in rock; platforms {:.0} m in the median where cut, {:.0} at most; cliffs {:.1} m, {:.1} at most; {:.3} km³ cut and laid at their feet; {:.1}% of the coast's cells under a loose cover, {:.1} m in its median",
+                    s.cells,
+                    100.0 * s.shares[0],
+                    100.0 * s.shares[1],
+                    100.0 * s.shares[2],
+                    100.0 * s.shares[3],
+                    100.0 * s.shares[4],
+                    s.platform_median,
+                    s.platform_most,
+                    s.cliff_median,
+                    s.cliff_most,
+                    s.cut / 1e9,
+                    100.0 * covered as f64 / covers.len().max(1) as f64,
+                    covers
+                        .iter()
+                        .filter(|&&c| c > 0.0)
+                        .nth(covered / 2)
+                        .copied()
+                        .unwrap_or(0.0)
+                );
+            }
+            Some(coast)
+        }
+        _ => None,
+    };
+    let height = if erosion.is_some() || coast.is_some() {
+        layers.height()
+    } else {
+        height
+    };
+    // The rivers and the lakes with the ground between them (F435): its table on a grid of
+    // GROUND_FACE cells a face's side, each cell's cover of the rivers' sediments over the
+    // body's rock, frozen through where the year's land stands below its liquid's melting
+    // point.
+    let (rivers, ground) = match (land_water.as_ref(), state.water_air.as_ref()) {
+        (Some((shed, gain, _, density)), Some(air)) => {
+            let water = (shed.as_slice(), gain.as_slice());
+            let sea: Vec<bool> = layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect();
+            let coarse = CubeSphere::new(GROUND_FACE.min(grid.face_size()));
+            let cover = crate::climate::coarsen(&layers.regolith, coarse);
+            let land = state.cycle.mean.resample(coarse);
+            let profile = crate::ground::profiles(
+                cover.as_slice(),
+                &|c| land.as_slice()[c] as f64,
+                graph.str("materials.bedrock"),
+                (air.vapour, air.gravity),
+            );
+            let (rivers, table) = crate::ground::route_through(
+                grid,
+                height.as_slice(),
+                &sea,
+                water,
+                (body_radius, *density),
+                (coarse, &profile, state.sea_level),
+            );
+            if std::env::var_os("EXOGEN_DEBUG").is_some() {
+                let b = table.brief;
+                eprintln!(
+                    "ground: {:.0} m³/s soaks in, {:.0} of it from lakes over its table, where the rivers' lakes give it {:.0}; {:.0} seeps out, {:+.0} flows into the lakes and {:.0} into the sea through it; its table at the surface over {:.1}% of the land; {} rounds with the lakes, {} of the active set, {} steps",
+                    b.soaked,
+                    b.leaked,
+                    b.drawn,
+                    b.seeped,
+                    b.to_lakes,
+                    b.to_sea,
+                    100.0 * b.wet,
+                    b.coupled,
+                    table.rounds,
+                    table.steps
+                );
+            }
+            (Some(rivers), Some(table.brief))
+        }
+        _ => (None, None),
+    };
+    if let (Some(r), true) = (&rivers, std::env::var_os("EXOGEN_DEBUG").is_some()) {
+        let s = &r.summary;
+        let (lon, lat) = crate::grid::lon_lat_from_direction(s.mouth);
+        eprintln!(
+            "rivers: the land sheds {:.0} m³/s, the lakes' surfaces {:+.0}, {:.0} reaches the sea; {:.1}% of the land closed, {:.2}% under lakes; the largest river {:.0} m³/s at {:.1}°, {:.1}°",
+            s.runoff,
+            s.lakes_gain,
+            s.to_sea,
+            100.0 * s.closed,
+            100.0 * s.lakes,
+            s.largest,
+            lat.to_degrees(),
+            lon.to_degrees()
+        );
+    }
+    let water_summary = moisture.as_ref().map(crate::moisture::Moisture::summary);
+    if let (Some(w), true) = (&water_summary, std::env::var_os("EXOGEN_DEBUG").is_some()) {
+        eprintln!(
+            "moisture: {} falls at {:.0} kg/m² a year over the body and evaporates at {:.0}; over the land {:.0} falls, {:.0} evaporates and {:.0} runs off; {:.1}% of the land arid, {:.1}% hyper-arid",
+            water_vapour.unwrap_or("?"),
+            w.precipitation,
+            w.evaporation,
+            w.land_precipitation,
+            w.land_evaporation,
+            w.runoff,
+            100.0 * w.arid,
+            100.0 * w.hyper_arid
+        );
+    }
+    if let (Some(w), true) = (&wind_summary, std::env::var_os("EXOGEN_DEBUG").is_some()) {
+        eprintln!(
+            "wind: the year's mean surface wind {:.2} m/s over the body, {:.2} at its fastest place, under a heat engine working at {:.3} W/m²; the thermal equator from {:.1}° to {:.1}°; the trades end at {:.1}° and {:.1}° in the year's mean",
+            w.speed, w.fastest, w.work, w.equator.0, w.equator.1, w.ridges.0, w.ridges.1
+        );
+    }
+    if std::env::var_os("EXOGEN_DEBUG").is_some() {
+        let (steady, ..) = crate::climate::bands(&state.climate.temperature);
+        let (mean, equator, poles) = crate::climate::bands(&state.cycle.mean);
+        eprintln!(
+            "climate: the year's mean surface {mean:.1} K through its days and seasons ({steady:.1} K steady after {} steps), {equator:.1} within 10° of the equator, {poles:.1} beyond 80°; from {:.1} to {:.1} K",
+            state.climate.iterations, temperature_range.0, temperature_range.1
+        );
+    }
+
+    HydrologyOut {
+        height,
+        temperature_range,
+        planetary_albedo,
+        under_own_clouds,
+        wind,
+        wind_summary,
+        water,
+        water_vapour,
+        water_summary,
+        clouds,
+        cloud_summary,
+        air_profiles,
+        waves,
+        erosion,
+        coast,
+        rivers,
+        ground,
+    }
+}
+
+/// Output of the finishing pass's temperature downscaling, shadows, sea ice, cryosphere windows
+/// and snapshot frost stage.
+pub(crate) struct DownscaleOut {
+    pub temperature: Field<f32>,
+    pub temperature_min: Field<f32>,
+    pub temperature_max: Field<f32>,
+    pub shadow_fraction: f64,
+    pub sea_ice: Field<f32>,
+    pub sea_ice_fraction: f64,
+    pub cryosphere: [Field<f32>; 4],
+    pub cryosphere_ice: Field<f32>,
+    pub cryosphere_ices: Vec<crate::climate::SeasonalIce>,
+    pub cryosphere_snapshot: f64,
+    pub frost: Field<f32>,
+}
+
+/// Downscale temperatures, shadows, frost caps' temperatures, sea temperatures/ice, cryosphere
+/// windows and snapshot frost onto `grid` (F237, F239, F243–F248, F253, F258, F423).
+pub(crate) fn run_downscale(
+    graph: &ParamGraph,
+    grid: CubeSphere,
+    layers: &LayerSet,
+    state: &ClimateAndCaps,
+    hydro: &mut HydrologyOut,
+) -> DownscaleOut {
+    let height = &hydro.height;
+    let sea_level = state.sea_level;
+    // The land's shape the grid resolves (F423): at each land cell the mean of the land cells
+    // about it, each read as a sample of the ground within it, and the sea's cells their own.
+    // The climate brought to this grid reads its height and slope, as the rain (F422) and the
+    // caps' melting do, so that the snow's, the frost's and the temperatures' margins follow
+    // the terrain and not the relief at the cells' own scale; the poles' shadows read the
+    // ground itself, whose craters hold them.
+    let shape = {
+        let land: Vec<f32> = layers
+            .liquid
+            .as_slice()
+            .iter()
+            .map(|&l| if l > 0.0 { 0.0 } else { 1.0 })
+            .collect();
+        let shape = crate::shares::shape_of(&grid, height.as_slice(), &land);
+        Field::from_fn(grid, |c, _| shape[grid.index(c)])
+    };
+    // Brought to this grid by each place's height and slope (F237), the poles' shadows in
+    // it (F243), and the frost at the snapshot's season with them, over the ground's colour
+    // (F239).
+    let mut temperature = state.downscale.apply(&state.cycle.mean, &shape, sea_level);
+    let lit = temperature.clone();
+    let shade = crate::climate::Shade::from_graph(graph, &state.balance);
+    let shadow_fraction =
+        state
+            .downscale
+            .shade(&mut temperature, height, &state.climate.absorbed, &shade);
+    // The year's coldest and warmest at each cell (F253), brought to the grid as its mean
+    // is; where the poles' shadows hold a cell, its mean all year.
+    let mut temperature_min = state.downscale.apply(&state.cycle.min, &shape, sea_level);
+    let mut temperature_max = state.downscale.apply(&state.cycle.max, &shape, sea_level);
+    for k in 0..grid.cell_count() {
+        let t = temperature.as_slice()[k];
+        if t < lit.as_slice()[k] {
+            temperature_min.as_mut_slice()[k] = t;
+            temperature_max.as_mut_slice()[k] = t;
+        }
+    }
+    if std::env::var_os("EXOGEN_DEBUG").is_some() && shadow_fraction > 0.0 {
+        let coldest = temperature
+            .as_slice()
+            .iter()
+            .cloned()
+            .fold(f32::MAX, f32::min);
+        eprintln!(
+            "shadows: {:.4}% of the body never sees the star, its coldest {coldest:.1} K",
+            100.0 * shadow_fraction
+        );
+    }
+    // The frost's own gas's caps stand at its frost point at their surface's height through
+    // the year (F258), over as much of each cell as their ice hides: the year's point read
+    // between CAP_POINT_LEVELS heights from their lowest to their highest.
+    if let Some(cap) = state
+        .cycle
+        .frost
+        .and_then(|f| state.laid.iter().find(|c| c.ice.species == f.species))
+    {
+        let surfaces = (0..grid.cell_count())
+            .filter(|&k| cap.cover(k) > 0.0)
+            .map(|k| height.as_slice()[k] as f64)
+            .fold((f64::MAX, f64::MIN), |(lo, hi), h| (lo.min(h), hi.max(h)));
+        let scale = state.downscale.scale_height;
+        let point_at = |h: f64| {
+            let thin = if scale > 0.0 { (-h / scale).exp() } else { 1.0 };
+            state.cycle.frost_point_year(thin)
+        };
+        let table: Vec<(f64, f64, f64)> = (0..CAP_POINT_LEVELS)
+            .filter_map(|j| {
+                let s = j as f64 / (CAP_POINT_LEVELS - 1) as f64;
+                point_at(surfaces.0 + (surfaces.1 - surfaces.0) * s)
+            })
+            .collect();
+        if surfaces.0 <= surfaces.1 && table.len() == CAP_POINT_LEVELS {
+            for &(_, lo, hi) in &table {
+                hydro.temperature_range = (
+                    hydro.temperature_range.0.min(lo),
+                    hydro.temperature_range.1.max(hi),
+                );
+            }
+            let span = (surfaces.1 - surfaces.0).max(1e-9);
+            for k in 0..grid.cell_count() {
+                let cover = cap.cover(k) as f32;
+                if cover <= 0.0 {
+                    continue;
+                }
+                let at = (height.as_slice()[k] as f64 - surfaces.0) / span;
+                let x = at.clamp(0.0, 1.0) * (CAP_POINT_LEVELS - 1) as f64;
+                let j = (x as usize).min(CAP_POINT_LEVELS - 2);
+                let w = x - j as f64;
+                let read = |pick: fn(&(f64, f64, f64)) -> f64| {
+                    (pick(&table[j]) * (1.0 - w) + pick(&table[j + 1]) * w) as f32
+                };
+                for (field, value) in [
+                    (&mut temperature, read(|t| t.0)),
+                    (&mut temperature_min, read(|t| t.1)),
+                    (&mut temperature_max, read(|t| t.2)),
+                ] {
+                    let v = &mut field.as_mut_slice()[k];
+                    *v += cover * (value - *v);
+                }
+            }
+        }
+    }
+    // The sea's year beside its land under their air (F244, F245): its surface's temperature
+    // on its cells, its ice at the snapshot's season exported apart from the ground's colour,
+    // which holds no seasonal ice: the cryosphere map gives it at any season (F248).
+    let mut sea_ice = Field::new(grid);
+    let mut sea_ice_fraction = 0.0;
+    if let Some(seas) = state.cycle.seas.as_ref().filter(|_| sea_level.is_finite()) {
+        let mut covered = 0.0;
+        for k in 0..grid.cell_count() {
+            let c = grid.cell(k);
+            if layers.liquid.get(c) <= 0.0 {
+                continue;
+            }
+            let d = grid.center(c);
+            temperature.as_mut_slice()[k] = seas.mean_at(d) as f32;
+            temperature_min.as_mut_slice()[k] = seas.min_at(d) as f32;
+            temperature_max.as_mut_slice()[k] = seas.max_at(d) as f32;
+            sea_ice.as_mut_slice()[k] = seas.ice_at(d).max(0.0) as f32;
+            if seas.cover_at(d) > 0.5 {
+                covered += grid.cell_area(c);
+            }
+        }
+        sea_ice_fraction = covered / (4.0 * std::f64::consts::PI);
+        if std::env::var_os("EXOGEN_DEBUG").is_some() {
+            eprintln!(
+                "seas: ice over {:.2}% of the body at the snapshot, the sea's mean {:.1} K",
+                100.0 * sea_ice_fraction,
+                crate::climate::bands(&seas.mean).0
+            );
+        }
+    }
+    // The ices that come and go through the year (F246): each one's window at each cell.
+    let (cryosphere, cryosphere_ice, cryosphere_ices, cryosphere_snapshot) =
+        match &state.cycle.cryosphere {
+            Some(cryo) => {
+                let frost_density = state
+                    .cycle
+                    .frost
+                    .map_or(1.0, |f| caps::ice_density(f.species));
+                let densities = (frost_density, caps::ice_density("H2O"));
+                let ground = (&shape, &layers.liquid, sea_level);
+                let rain = hydro.water.as_ref().map(|w| &w[0]);
+                let [freeze, melt, peak, at, kind] = state.downscale.seasons(
+                    cryo,
+                    &state.cycle.mean,
+                    ground,
+                    densities,
+                    rain,
+                );
+                // Each ice with what an engine draws it by (F253), and each cell's place among
+                // them from 1.
+                let mut ices = Vec::new();
+                let mut index = [0.0f32; 4];
+                if let Some(f) = state.cycle.frost.filter(|_| cryo.holds(false)) {
+                    ices.push(crate::climate::SeasonalIce {
+                        name: format!("{} frost", f.species),
+                        species: f.species,
+                        sea: false,
+                        colour: f.colour,
+                        density: frost_density,
+                        cover_mass: FROST_COVER_MASS,
+                        curve: cryo.curves[0],
+                    });
+                    index[1] = ices.len() as f32;
+                }
+                if let Some(seas) = state.cycle.seas.as_ref().filter(|_| cryo.holds(true)) {
+                    ices.push(crate::climate::SeasonalIce {
+                        name: "sea ice".to_string(),
+                        species: "H2O",
+                        sea: true,
+                        colour: seas.ocean.colour,
+                        density: densities.1,
+                        cover_mass: SEA_ICE_COVER_MASS,
+                        curve: cryo.curves[1],
+                    });
+                    index[2] = ices.len() as f32;
+                }
+                // The land's snow (F271).
+                if cryo.holds_snow() {
+                    ices.push(crate::climate::SeasonalIce {
+                        name: "snow".to_string(),
+                        species: "H2O",
+                        sea: false,
+                        colour: SNOW_COLOUR,
+                        density: SNOW_DENSITY,
+                        cover_mass: SNOW_COVER_MASS,
+                        curve: cryo.curves[2],
+                    });
+                    index[3] = ices.len() as f32;
+                }
+                let ice = Field::from_fn(grid, |c, _| index[kind.get(c) as usize]);
+                ([freeze, melt, peak, at], ice, ices, cryo.snapshot)
+            }
+            None => (
+                std::array::from_fn(|_| Field::new(grid)),
+                Field::new(grid),
+                Vec::new(),
+                f64::NAN,
+            ),
+        };
+    // The frost at the snapshot's season, exported apart from the ground's colour (F248).
+    let frost = match state.cycle.frost {
+        Some(f) => {
+            let frost =
+                state
+                    .downscale
+                    .frost(&state.cycle.frost_now, &state.cycle.mean, &shape, sea_level);
+            if std::env::var_os("EXOGEN_DEBUG").is_some() {
+                let (mean, ..) = crate::climate::bands(&frost);
+                let range = state.cycle.pressure_range.unwrap_or((f64::NAN, f64::NAN));
+                eprintln!(
+                    "frost: {} at {:.1} K, {mean:.2} kg/m² over the body at the snapshot; the pressure {:.4e} to {:.4e} Pa through the year; caps grow {:.3} kg/m² a year; the caps that hold the air gain {:.3}",
+                    f.species,
+                    f.point,
+                    range.0,
+                    range.1,
+                    state.cycle.cap_growth.unwrap_or(0.0),
+                    state.cycle.reservoir.as_ref().map_or(0.0, |r| r.1)
+                );
+            }
+            frost
+        }
+        None => Field::new(grid),
+    };
+
+    DownscaleOut {
+        temperature,
+        temperature_min,
+        temperature_max,
+        shadow_fraction,
+        sea_ice,
+        sea_ice_fraction,
+        cryosphere,
+        cryosphere_ice,
+        cryosphere_ices,
+        cryosphere_snapshot,
+        frost,
+    }
+}
+
+/// The shares of the datum's pressure the traps' table the caps are laid by is run at (F259,
+/// F427): TRAP_HEIGHT_LEVELS of them from the lowest of `heights` to its highest with
+/// TRAP_HEADROOM of ice over it, the finer grid's ground, which the caps read their traps at;
+/// one on an airless body.
+fn table_levels(heights: &Field<f32>, scale_height: f64) -> Vec<f64> {
+    let (lo, hi) = heights
+        .as_slice()
+        .iter()
+        .filter(|h| h.is_finite())
+        .fold((f64::MAX, f64::MIN), |(a, b), &h| {
+            (a.min(h as f64), b.max(h as f64))
+        });
+    if scale_height <= 0.0 || lo > hi {
+        return vec![1.0];
+    }
+    let (top, bottom) = (
+        (-lo / scale_height).exp(),
+        (-(hi + TRAP_HEADROOM) / scale_height).exp(),
+    );
+    let k = TRAP_HEIGHT_LEVELS;
+    (0..k)
+        .map(|j| (bottom.ln() + (top / bottom).ln() * j as f64 / (k - 1) as f64).exp())
+        .collect()
+}
+
+/// Each ice's traps on the latitudes' rows at the present and their mean through the turning
+/// of the seasons (F259): each state's year run on the rows over the caps laid, the frost's
+/// own gas's caps holding its air, at CYCLE_PRECESSION_SEASONS seasons at perihelion, equally
+/// apart in time, where they turn. The obliquity's swing waits for the lag that keeps a slow
+/// ice's deposits through its high epochs (PLAN 5E).
+#[allow(clippy::type_complexity)]
+pub(super) fn cycled_traps(
+    graph: &ParamGraph,
+    balance: &crate::climate::EnergyBalance,
+    (grid, over, ground, sea, reservoir, coupling): (
+        CubeSphere,
+        Option<&(Field<f32>, Field<f32>)>,
+        &crate::climate::Ground,
+        Option<(&crate::climate::Ocean, &Field<f32>)>,
+        Option<&crate::climate::Reservoir>,
+        Option<&crate::climate::Coupling>,
+    ),
+    ices: &[crate::climate::Ice],
+    levels: &[f64],
+    downscale: &crate::climate::Downscale,
+) -> Vec<caps::Cycled> {
+    let table = |state: crate::climate::EnergyBalance| {
+        let climate = state.solve_over(grid, over);
+        let cycle = state.cycle_with(&climate, ground, sea, reservoir, coupling);
+        state.trap_table((&climate, ground, &cycle), ices, levels, downscale)
+    };
+    let sky = balance.sky;
+    let present = table(balance.at_state(sky.obliquity, sky.perihelion_season));
+    let turns = graph.f64("orbit.precession_period") > 0.0 && sky.resonance.is_none();
+    let mut mean: Vec<Vec<f64>> = present.iter().map(|(_, v)| vec![0.0; v.len()]).collect();
+    if turns {
+        let seasons = CYCLE_PRECESSION_SEASONS as f64;
+        for l in 0..CYCLE_PRECESSION_SEASONS {
+            let perihelion = sky.perihelion_season + std::f64::consts::TAU * l as f64 / seasons;
+            let state = table(balance.at_state(sky.obliquity, perihelion));
+            for (m, (_, v)) in mean.iter_mut().zip(state) {
+                for (a, b) in m.iter_mut().zip(v) {
+                    *a += b / seasons;
+                }
+            }
+        }
+    } else {
+        for (m, (_, v)) in mean.iter_mut().zip(&present) {
+            m.clone_from(v);
+        }
+    }
+    present
+        .into_iter()
+        .zip(mean)
+        .map(|((ice, present), mean)| caps::Cycled { ice, present, mean })
+        .collect()
+}

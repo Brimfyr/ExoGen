@@ -129,44 +129,15 @@ pub(crate) fn drains_of(
 pub fn year(graph: &ParamGraph, grid: CubeSphere, layers: &LayerSet, level: f64) -> Option<Water> {
     let started = std::time::Instant::now();
     let radius = graph.f64("body.radius");
-    let balance = crate::climate::EnergyBalance::from_graph(graph);
-    let ocean = crate::climate::Ocean::from_graph(graph);
-    let share = if ocean.is_some() {
-        OCEAN_TRANSPORT_SHARE
-    } else {
-        0.0
-    };
-    let air = crate::moisture::Air::from_graph(graph, balance.transport, share)?;
-    let climate = balance.solve(CubeSphere::new(CLIMATE_FACE_SIZE));
-    let ground = crate::climate::Ground::from_graph(graph);
+    let super::climate_pass::CoupledYear {
+        climate,
+        water_air,
+        cycle,
+        ..
+    } = super::climate_pass::coupled_year(graph, (grid, radius), layers, level, false, true)?;
+    let air = water_air?;
     let climate_grid = climate.temperature.grid();
-    let share = (ocean.is_some() && level.is_finite()).then(|| {
-        let wet = Field::from_fn(
-            grid,
-            |c, _| {
-                if layers.liquid.get(c) > 0.0 { 1.0 } else { 0.0 }
-            },
-        );
-        crate::climate::coarsen(&wet, CubeSphere::new(CLIMATE_FACE_SIZE))
-    });
-    let sea = ocean.as_ref().zip(share.as_ref());
-    let height = layers.height();
-    let above = Field::from_fn(grid, |c, _| {
-        let h = height.get(c);
-        if level.is_finite() {
-            (h - level as f32).max(0.0)
-        } else {
-            h
-        }
-    });
-    let cycle = balance.cycle(&climate, &ground, sea, None);
-    let drains = drains_of(graph, (grid, radius), &air, layers, &cycle, level);
-    let heights = place_heights(&cycle, &above, climate_grid);
-    let first = cycle.moisture_over(&air, &heights, Some(&drains));
-    let cycle = match cycle.coupling(first.as_ref()) {
-        Some(c) => balance.cycle_with(&climate, &ground, sea, None, Some(&c)),
-        None => cycle,
-    };
+    let above = super::climate_pass::above_level(grid, &layers.height(), level);
     let drains = drains_of(graph, (grid, radius), &air, layers, &cycle, level);
     let heights = place_heights(&cycle, &above, climate_grid);
     let moisture = cycle.moisture_over(&air, &heights, Some(&drains))?;
