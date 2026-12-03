@@ -2277,6 +2277,102 @@ pub fn atmosphere_surface_temperature_mean(c: &Ctx) -> Value {
 /// evenly in their rank, the last the present's mean (M65), and its greenhouse, the ground's
 /// temperature over the equilibrium temperature, read between them; each point at its own
 /// equilibrium temperature, never under its air's bulk gas's frost point.
+/// The highest total pressure, Pa, at which the bulk gas of `composition` stays gaseous at `t` K:
+/// its saturation vapour pressure over its mole fraction, or infinity without a condensable bulk
+/// gas.
+fn bulk_cap_pressure(composition: &BTreeMap<String, f64>, t: f64) -> f64 {
+    let total: f64 = composition.values().sum::<f64>().max(1e-300);
+    let bulk = composition
+        .iter()
+        .filter(|(s, _)| s.as_str() != "H2O")
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .and_then(|(s, f)| volatile(s).map(|v| (v, *f / total)));
+    match bulk {
+        Some((v, x)) if x > 0.0 && t > 0.0 => vapour_pressure(v, t) / x,
+        _ => f64::INFINITY,
+    }
+}
+
+/// F445: the gaseous pressure, Pa, and mean surface temperature, K, of an atmosphere with
+/// pressure budget `p_budget`, Pa, under starlight `light` (one quarter of insolation), W/m²,
+/// over a surface of Bond albedo `ground`: where `p_budget` holds more of the bulk gas than stays
+/// gaseous under its own scattering and condensation (`absorbed < olr(frost)`), the excess
+/// condenses onto the ground until `absorbed(p_gas) == olr(frost(p_gas))` (Kasting 1991).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn condensed_gas_state(
+    composition: &BTreeMap<String, f64>,
+    gravity: f64,
+    water: f64,
+    (teff, xuv): (f64, f64),
+    ground: f64,
+    p_budget: f64,
+    light: f64,
+) -> (f64, f64) {
+    if p_budget <= 0.0 {
+        let absorbed = light * (1.0 - ground).max(1e-9);
+        return (0.0, (absorbed / SIGMA_SB).powf(0.25));
+    }
+    let methane = composition.get("CH4").copied().unwrap_or(0.0);
+    let eval = |p: f64| {
+        let air_a = crate::radiation::albedo(
+            composition,
+            p / gravity.max(1e-300),
+            teff,
+            crate::radiation::tholin_production(methane, xuv, p),
+        );
+        let a = ground + air_share(p) * (air_a - ground);
+        let absorbed = light * (1.0 - a).max(1e-9);
+        let t_eq = (absorbed / SIGMA_SB).powf(0.25);
+        let col = crate::radiation::Column::new(
+            composition,
+            p,
+            gravity,
+            water,
+            t_eq * SKIN_SHARE.powf(0.25),
+        )
+        .with_sunlight(crate::radiation::Sunlight::of(
+            composition,
+            (p, gravity),
+            light,
+            a,
+            xuv,
+        ));
+        let fp = crate::radiation::frost_point(composition, p);
+        (col, absorbed, fp)
+    };
+    let (col, absorbed, fp) = eval(p_budget);
+    if fp <= 0.0 || absorbed >= col.olr(fp) {
+        return (p_budget, col.surface_temperature(absorbed));
+    }
+    let mut lo = 1e-6_f64.min(p_budget);
+    let (col_lo, abs_lo, fp_lo) = eval(lo);
+    if fp_lo > 0.0 && abs_lo < col_lo.olr(fp_lo) {
+        let bare = light * (1.0 - ground).max(1e-9);
+        return (0.0, (bare / SIGMA_SB).powf(0.25));
+    }
+    let mut hi = p_budget;
+    for _ in 0..18 {
+        let mid = (lo * hi).sqrt();
+        let (col_m, abs_m, fp_m) = eval(mid);
+        if fp_m <= 0.0 || abs_m >= col_m.olr(fp_m) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let (col_f, abs_f, _) = eval(lo);
+    (lo, col_f.surface_temperature(abs_f))
+}
+
+/// F260: the body's mean surface temperature through its life, K, Gyr since it formed: its
+/// zero-dimensional balance under its star's light then and its air then (F293), the pressure
+/// its escape and its outgassing left it (F263, F264), capped by its bulk gas's condensation
+/// (F445), its column's greenhouse and its air's scattering at that pressure, the ground beneath
+/// and its water the present's; an airless body's albedo the present's. Its column solved at
+/// RC_HISTORY_COLUMNS of the star's points evenly in their rank, the last the present's mean
+/// (M65), and its greenhouse, the ground's temperature over the equilibrium temperature, read
+/// between them; each point at its own equilibrium temperature, never under its gaseous air's
+/// bulk gas's frost point.
 pub fn atmosphere_surface_temperature_history(c: &Ctx) -> Value {
     use rayon::prelude::*;
     let present = c.f64("star.luminosity").max(1e-300);
@@ -2310,68 +2406,71 @@ pub fn atmosphere_surface_temperature_history(c: &Ctx) -> Value {
     if history.is_empty() {
         return Curve::new(Vec::new()).into();
     }
-    // Each point's pressure, light, albedo, absorbed sunlight and equilibrium temperature.
-    let state = |k: usize| {
-        let (t, l) = history[k];
-        let light = sunlight * (l / present).max(0.0);
-        if now <= 0.0 {
-            let absorbed = light * (1.0 - albedo);
-            return (
-                0.0,
-                light,
-                albedo,
-                absorbed,
-                (absorbed / SIGMA_SB).powf(0.25),
-            );
-        }
-        let p = pressures.eval(t).max(0.0);
-        let a = ground + air_share(p) * (air_albedo(p) - ground);
+    // Equilibrium temperature under starlight `light` at gaseous pressure `p`.
+    let t_eq_at = |light: f64, p: f64| -> f64 {
+        let a = if now <= 0.0 {
+            albedo
+        } else {
+            ground + air_share(p) * (air_albedo(p) - ground)
+        };
         let absorbed = light * (1.0 - a).max(1e-9);
-        (p, light, a, absorbed, (absorbed / SIGMA_SB).powf(0.25))
+        (absorbed / SIGMA_SB).powf(0.25)
     };
+    let light_at = |k: usize| sunlight * (history[k].1 / present).max(0.0);
     let last = history.len() - 1;
     let mean = c.f64("atmosphere.surface_temperature_mean");
     let mut solved: Vec<usize> = (0..RC_HISTORY_COLUMNS)
         .map(|i| (i as f64 * last as f64 / (RC_HISTORY_COLUMNS - 1).max(1) as f64).round() as usize)
         .collect();
     solved.dedup();
-    // The ground's temperature at each solved point, and its greenhouse there.
-    let found: Vec<(f64, f64)> = solved
+    // Each solved point's surface temperature, greenhouse factor, gaseous pressure and whether
+    // its bulk gas condensed out of its pressure budget.
+    let found: Vec<(f64, f64, f64, bool)> = solved
         .par_iter()
         .map(|&k| {
-            let (p, light, a, absorbed, t_eq) = state(k);
-            let surface = if k == last && now > 0.0 {
-                mean
-            } else if p > 0.0 {
-                crate::radiation::Column::new(
-                    &composition,
-                    p,
-                    gravity,
-                    water,
-                    t_eq * SKIN_SHARE.powf(0.25),
-                )
-                .with_sunlight(crate::radiation::Sunlight::of(
-                    &composition,
-                    (p, gravity),
-                    light,
-                    a,
-                    xuv,
-                ))
-                .surface_temperature(absorbed)
-            } else {
-                t_eq
-            };
-            (surface, surface / t_eq.max(1e-300))
+            let t = history[k].0;
+            let light = light_at(k);
+            if now <= 0.0 {
+                let t_eq = t_eq_at(light, 0.0);
+                return (t_eq, 1.0, 0.0, false);
+            }
+            let p_budget = pressures.eval(t).max(0.0);
+            if k == last {
+                let t_eq = t_eq_at(light, p_budget);
+                return (mean, mean / t_eq.max(1e-300), p_budget, false);
+            }
+            if p_budget <= 0.0 {
+                let t_eq = t_eq_at(light, 0.0);
+                return (t_eq, 1.0, 0.0, false);
+            }
+            let (p_gas, surface) = condensed_gas_state(
+                &composition,
+                gravity,
+                water,
+                (teff, xuv),
+                ground,
+                p_budget,
+                light,
+            );
+            let t_eq = t_eq_at(light, p_gas);
+            let condensed = p_gas < p_budget * (1.0 - 1e-6);
+            (surface, surface / t_eq.max(1e-300), p_gas, condensed)
         })
         .collect();
     let points = (0..=last)
         .map(|k| {
-            let (p, _, _, _, t_eq) = state(k);
+            let t = history[k].0;
+            let light = light_at(k);
+            let p_budget = if now <= 0.0 {
+                0.0
+            } else {
+                pressures.eval(t).max(0.0)
+            };
             let i = solved.partition_point(|&s| s <= k).clamp(1, solved.len()) - 1;
             let surface = if solved[i] == k {
                 found[i].0
-            } else if p <= 0.0 {
-                t_eq
+            } else if p_budget <= 0.0 {
+                t_eq_at(light, 0.0)
             } else {
                 let j = (i + 1).min(solved.len() - 1);
                 let w = if j > i {
@@ -2379,10 +2478,22 @@ pub fn atmosphere_surface_temperature_history(c: &Ctx) -> Value {
                 } else {
                     0.0
                 };
+                let p_eff = if found[i].3 || found[j].3 {
+                    let (pa, pb) = (found[i].2, found[j].2);
+                    let cap = if pa > 0.0 && pb > 0.0 {
+                        (pa.ln() + w * (pb.ln() - pa.ln())).exp()
+                    } else {
+                        pa + w * (pb - pa)
+                    };
+                    p_budget.min(cap)
+                } else {
+                    p_budget
+                };
+                let t_eq = t_eq_at(light, p_eff);
                 let greenhouse = found[i].1 + w * (found[j].1 - found[i].1);
-                (greenhouse * t_eq).max(crate::radiation::frost_point(&composition, p))
+                (greenhouse * t_eq).max(crate::radiation::frost_point(&composition, p_eff))
             };
-            (history[k].0, surface)
+            (t, surface)
         })
         .collect();
     Curve::new(points).into()
@@ -2457,18 +2568,90 @@ pub fn volatiles_water_history(c: &Ctx) -> Value {
     Curve::new(points).into()
 }
 
-/// F411: the working liquid standing at the surface through the body's life, m of its global
-/// layer, Gyr since it formed: its inventory then (its water's by its history, F262, the other
-/// species' the present's) wherever its warmest place then kept it liquid, as F249 reads it
+/// The working liquid across the body's history (F411, F445): the present working liquid where
+/// one stands today, otherwise the working liquid that held the largest standing layer at any
+/// epoch of the temperature history.
+pub(crate) fn historical_working_liquid_of(graph: &super::ParamGraph) -> &'static str {
+    let ctx = Ctx::new(graph);
+    historical_working_liquid(&ctx)
+}
+
+/// The working liquid across the body's history (F411, F445): the present working liquid where
+/// one stands today, otherwise the working liquid that held the largest standing layer at any
+/// epoch of the temperature history.
+fn historical_working_liquid(c: &Ctx) -> &'static str {
+    match c.str("volatiles.working_liquid") {
+        "water" => return "water",
+        "ammonia_water" => return "ammonia_water",
+        "methane_ethane" => return "methane_ethane",
+        "nitrogen" => return "nitrogen",
+        "ammonia" => return "ammonia",
+        "sulfur_dioxide" => return "sulfur_dioxide",
+        "carbon_dioxide" => return "carbon_dioxide",
+        _ => {}
+    }
+    let temperatures = c.curve("atmosphere.surface_temperature_history");
+    if temperatures.points.is_empty() {
+        return "none";
+    }
+    let rise = c.f64("atmosphere.surface_temperature_warmest")
+        - c.f64("atmosphere.surface_temperature_mean");
+    let (pressures, water) = (
+        c.curve("atmosphere.pressure_history"),
+        c.curve("volatiles.water_history"),
+    );
+    let until = c.f64("atmosphere.runaway_until");
+    let inventory = c.map("volatiles.inventory");
+    let composition = c.map("atmosphere.composition");
+    let mut best: (&'static str, f64) = ("none", 0.0);
+    for &(t, mean) in &temperatures.points {
+        let p = pressures.eval(t).max(0.0).min(bulk_cap_pressure(composition, mean));
+        let mut states = BTreeMap::new();
+        let mut epoch_inv = BTreeMap::new();
+        for s in VOLATILE_SPECIES {
+            let Some(v) = volatile(s) else { continue };
+            let held = match *s {
+                "H2O" if t < until => 0.0,
+                "H2O" => water.eval(t).max(0.0),
+                _ => inventory.get(*s).copied().unwrap_or(0.0),
+            };
+            let in_air = composition.get(*s).copied().unwrap_or(0.0) > 0.0;
+            if held <= 0.0 && !in_air {
+                states.insert((*s).to_string(), PHASE_ABSENT);
+            } else {
+                states.insert((*s).to_string(), phase_state(v, mean + rise, p, held > 0.0));
+            }
+            if held > 0.0 {
+                epoch_inv.insert((*s).to_string(), held);
+            }
+        }
+        let kind = liquid_of(&states, &epoch_inv);
+        if kind != "none" {
+            let standing: f64 = crate::stages::caps::liquid_species(kind)
+                .iter()
+                .map(|s| epoch_inv.get(*s).copied().unwrap_or(0.0))
+                .sum();
+            if standing > best.1 {
+                best = (kind, standing);
+            }
+        }
+    }
+    best.0
+}
+
+/// F411, F445: the working liquid standing at the surface through the body's life, m of its
+/// global layer, Gyr since it formed: its inventory then (its water's by its history, F262, the
+/// other species' the present's) wherever its warmest place then kept it liquid, as F249 reads it
 /// today, the mean of its temperature history (F260) raised by the present's warmest over its
-/// mean, under its air's pressure then (F263, F264); none while its star held it past the
-/// runaway (F260), its water steam.
+/// mean, under its gaseous air's pressure then (F263, F264, F445); none while its star held it
+/// past the runaway (F260), its water steam. Where no liquid stands today, reads the working
+/// liquid that stood in its past.
 pub fn volatiles_liquid_history(c: &Ctx) -> Value {
-    let species = crate::stages::caps::liquid_species(c.str("volatiles.working_liquid"));
     let temperatures = c.curve("atmosphere.surface_temperature_history");
     if temperatures.points.is_empty() {
         return Curve::new(vec![(0.0, 0.0)]).into();
     }
+    let species = crate::stages::caps::liquid_species(historical_working_liquid(c));
     if species.is_empty() {
         return Curve::new(temperatures.points.iter().map(|p| (p.0, 0.0)).collect()).into();
     }
@@ -2480,11 +2663,12 @@ pub fn volatiles_liquid_history(c: &Ctx) -> Value {
     );
     let until = c.f64("atmosphere.runaway_until");
     let inventory = c.map("volatiles.inventory");
+    let composition = c.map("atmosphere.composition");
     let points = temperatures
         .points
         .iter()
         .map(|&(t, mean)| {
-            let p = pressures.eval(t).max(0.0);
+            let p = pressures.eval(t).max(0.0).min(bulk_cap_pressure(composition, mean));
             let standing: f64 = species
                 .iter()
                 .map(|s| {
@@ -2508,10 +2692,11 @@ pub fn volatiles_liquid_history(c: &Ctx) -> Value {
     Curve::new(points).into()
 }
 
-/// F412: the working liquid's density, kg/m³: its species' liquids' by their shares of its
-/// inventory; none where it has no liquid.
+/// F412, F445: the working liquid's density, kg/m³: its species' liquids' by their shares of its
+/// inventory, reading the working liquid that stood in its history where none stands today; none
+/// where no liquid ever stood.
 pub fn volatiles_liquid_density(c: &Ctx) -> Value {
-    let species = crate::stages::caps::liquid_species(c.str("volatiles.working_liquid"));
+    let species = crate::stages::caps::liquid_species(historical_working_liquid(c));
     let inventory = c.map("volatiles.inventory");
     let (mut mass, mut volume) = (0.0, 0.0);
     for s in species {

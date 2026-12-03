@@ -943,15 +943,22 @@ impl FloodProcess {
                 <= FLOOD_MAX_REACH
         };
         // The runs, each a sheet down a slope or a lake, in order; the lava surface they
-        // leave, which a later run of the eruption finds.
+        // leave, which a later run of the eruption finds. Lava flows over the solid ground
+        // (bedrock + any loose fluvial/sedimentary regolith cover, F445).
+        let ground: Vec<f32> = layers
+            .bedrock
+            .as_slice()
+            .iter()
+            .zip(layers.regolith.as_slice())
+            .map(|(&b, &r)| b + r)
+            .collect();
         let mut runs: Vec<Run> = Vec::new();
         let mut surface: HashMap<usize, f32> = HashMap::new();
         let mut remaining = volume;
         let mut start = vent;
         for _ in 0..FLOOD_MAX_SPILLS {
             let path = {
-                let bedrock = layers.bedrock.as_slice();
-                let height = |i: usize| surface.get(&i).copied().unwrap_or(bedrock[i]);
+                let height = |i: usize| surface.get(&i).copied().unwrap_or(ground[i]);
                 self.descend(height, within, start)
             };
             let seed = *path.last().unwrap_or(&start);
@@ -959,14 +966,13 @@ impl FloodProcess {
             // each cell it crosses and, as wide as its volume spreads it, on the cells round
             // its path it need not climb to, nearest first, as far as its volume goes.
             {
-                let bedrock = layers.bedrock.as_slice();
                 let half_width = 0.5
                     * (remaining / (FLOOD_SHEET_THICKNESS * FLOOD_SHEET_ASPECT)).sqrt()
                     / body_radius;
                 let mut sheet: Vec<(usize, f32, f32)> = Vec::new();
                 'path: for &c in &path[..path.len() - 1] {
                     let centre = grid.center(grid.cell(c));
-                    let h_c = surface.get(&c).copied().unwrap_or(bedrock[c]);
+                    let h_c = surface.get(&c).copied().unwrap_or(ground[c]);
                     let top = h_c + FLOOD_SHEET_THICKNESS as f32;
                     // The cells it spreads to from here, through those it can reach.
                     let mut swath = vec![c];
@@ -980,7 +986,7 @@ impl FloodProcess {
                             if seen.insert(n)
                                 && angle_between(centre, grid.center(grid.cell(n))) <= half_width
                                 && within(n)
-                                && surface.get(&n).copied().unwrap_or(bedrock[n]) <= top
+                                && surface.get(&n).copied().unwrap_or(ground[n]) <= top
                             {
                                 swath.push(n);
                             }
@@ -995,7 +1001,7 @@ impl FloodProcess {
                         if t <= FLOOD_MIN_THICKNESS {
                             break 'path;
                         }
-                        let h = bedrock[n];
+                        let h = ground[n];
                         sheet.push((n, h, t as f32));
                         surface.insert(n, h + t as f32);
                         remaining -= t * a;
@@ -1016,8 +1022,7 @@ impl FloodProcess {
             if remaining <= FLOOD_MIN_THICKNESS * self.areas[seed] {
                 break;
             }
-            let bedrock = layers.bedrock.as_slice();
-            let height = |i: usize| surface.get(&i).copied().unwrap_or(bedrock[i]);
+            let height = |i: usize| surface.get(&i).copied().unwrap_or(ground[i]);
             self.generation = self.generation.wrapping_add(1);
             if self.generation == 0 {
                 self.visited.iter_mut().for_each(|v| *v = 0);
@@ -1142,6 +1147,7 @@ impl FloodProcess {
         let mut placed = 0.0;
         {
             let bedrock = layers.bedrock.as_mut_slice();
+            let regolith = layers.regolith.as_mut_slice();
             let ages = layers.surface_age.as_mut_slice();
             let units = layers.unit_id.as_mut_slice();
             let melt = layers.melt.as_mut_slice();
@@ -1157,7 +1163,9 @@ impl FloodProcess {
                         continue;
                     }
                     // The pile subsides by a share of its thickness: what is recorded and
-                    // added is the height left after that.
+                    // added is the height left after that. Any loose regolith at `idx` is
+                    // buried beneath the lava cap (folded into bedrock so solid height
+                    // rises by `added` alone, F445).
                     let added = (1.0 - LAVA_SUBSIDENCE) * t;
                     placed += t * self.areas[idx];
                     let e = laid.entry(idx).or_insert((
@@ -1176,7 +1184,8 @@ impl FloodProcess {
                     });
                     self.thickness[idx] += t as f32;
                     self.last_time[idx] = time_gyr as f32;
-                    bedrock[idx] += added as f32;
+                    bedrock[idx] += regolith[idx] + added as f32;
+                    regolith[idx] = 0.0;
                     ages[idx] = time_gyr as f32;
                     units[idx] = UNIT_LAVA;
                     melt[idx] = 0.0;
@@ -3434,6 +3443,49 @@ mod tests {
         assert!(
             own[grid.index(grid.locate(far).0)]
                 < 1e-3 * own[grid.index(grid.locate(rises[0].center).0)]
+        );
+    }
+
+    /// F445: lava floods route over the solid surface (bedrock + loose regolith) and bury
+    /// regolith beneath the flow rather than ponding on bedrock below thick basin sediment.
+    #[test]
+    fn a_flood_flows_over_sediment_and_buries_it() {
+        let grid = CubeSphere::new(32);
+        let mut p = process(grid);
+        let mut layers = LayerSet::new(grid);
+        let cell = |i, j| grid.index(crate::grid::Cell { face: 0, i, j });
+        let (pit, vent) = (cell(16, 16), cell(17, 16));
+        for k in 0..grid.cell_count() {
+            let d =
+                crate::geom::angle_between(grid.center(grid.cell(k)), grid.center(grid.cell(pit)));
+            layers.bedrock.as_mut_slice()[k] = (500.0 + d * 1e4) as f32;
+        }
+        // A basin whose bedrock sank to -1000 m while fluvial sediment filled it by 800 m
+        // (solid surface stands at -200 m).
+        layers.bedrock.as_mut_slice()[pit] = -1_000.0;
+        layers.regolith.as_mut_slice()[pit] = 800.0;
+        let before: Vec<f32> = layers.height().as_slice().to_vec();
+        let volume = 300.0 * p.areas[pit];
+        let rec = p.erupt(&mut layers, vent, volume, 1.0, 1, None);
+        assert!(rec.cells().contains_key(&(pit as u32)), "pit was not flooded");
+        assert_eq!(
+            layers.regolith.as_slice()[pit],
+            0.0,
+            "regolith at flooded pit must be buried"
+        );
+        let after = layers.height();
+        let pit_h = after.as_slice()[pit] as f64;
+        assert!(
+            pit_h > -200.0 && pit_h < 200.0,
+            "pit solid height {pit_h:.1} m jumped past surface (phantom sediment stack)"
+        );
+        let net_vol: f64 = (0..grid.cell_count())
+            .map(|k| (after.as_slice()[k] - before[k]) as f64 * p.areas[k])
+            .sum();
+        let want = (1.0 - LAVA_SUBSIDENCE) * rec.volume;
+        assert!(
+            ((net_vol - want) / want.max(1.0)).abs() < 0.02,
+            "solid volume change {net_vol:.3e} vs expected {want:.3e}"
         );
     }
 }

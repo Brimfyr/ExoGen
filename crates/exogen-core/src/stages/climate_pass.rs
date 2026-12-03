@@ -562,7 +562,12 @@ pub(crate) fn run_hydrology(
         };
         let water = (shed.as_slice(), gain.as_slice());
         let liquid = (body_radius, *density, state.sea_level);
-        let lithosphere = (hold, crust, mantle);
+        let k2 = crate::fluvial::erodibility(
+            *density,
+            graph.f64("body.gravity"),
+            crate::cliffs::rock_strength(graph.str("materials.bedrock")),
+        );
+        let lithosphere = (hold, crust, mantle, k2);
         let carried = waves.as_ref().map(|w| (w, graph.f64("body.gravity")));
         let moved =
             crate::fluvial::erode(grid, layers, sea, water, liquid, lithosphere, carried);

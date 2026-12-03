@@ -487,7 +487,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 267;
+pub const FINISH_VERSION: u64 = 269;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -637,20 +637,11 @@ pub fn run_coarse_loop(
             _ => f64::NAN,
         }
     };
-    let mut level = fill(&mut layers, 0.0);
-    // The rivers through the history (F437): the year's water on the ground the loop begins
-    // on, where the loop raises the ground they wear.
-    let water = loop_rivers::runs(graph)
-        .then(|| loop_rivers::year(graph, grid, &layers, level))
-        .flatten();
-    let mut worn = water.as_ref().map(|w| loop_rivers::Worn {
-        start: layers.height().as_slice().to_vec(),
-        level,
-        shed: w.shed.clone(),
-        gain: w.gain.clone(),
-        density: w.density,
-        ..Default::default()
-    });
+    let _ = fill(&mut layers, 0.0);
+    // The rivers through the history (F437, F445): driven by each step's climate along the
+    // star's, pressure's and liquid's history curves, where the loop raises the ground they wear.
+    let mut climate_track = loop_rivers::runs(graph).then(|| loop_rivers::Track::new(graph));
+    let mut worn: Option<loop_rivers::Worn> = None;
     let mut keyframes = Vec::with_capacity(MAX_KEYFRAMES + 1);
     keyframes.push(Keyframe {
         step: 0,
@@ -1138,12 +1129,33 @@ pub fn run_coarse_loop(
                 }
             }
         }
-        // The rivers wear the ground as the step leaves it through its span (F437), its liquid
-        // as it stood.
-        if let (Some(w), Some(worn)) = (&water, &mut worn) {
-            loop_rivers::erode(graph, grid, &mut layers, w, level, dt * 1e9, worn);
+        // The rivers wear the ground as the step leaves it through its span (F437, F445),
+        // reading the climate and liquid at the step's epoch.
+        let t_mid = 0.5 * (t0 + t1);
+        let wet_layer_m = liquid_history
+            .as_ref()
+            .map_or(0.0, |h| h.eval(t_mid).max(0.0));
+        if let Some(track) = &mut climate_track {
+            let level = if wet_layer_m > 0.0 {
+                fill(&mut layers, t_mid)
+            } else {
+                f64::NAN
+            };
+            if let Some(w) = track.water(t_mid, grid, &layers, level) {
+                let record = worn.get_or_insert_with(|| loop_rivers::Worn {
+                    start: layers.height().as_slice().to_vec(),
+                    level,
+                    density: w.density,
+                    first_wet_gyr: t0,
+                    ..Default::default()
+                });
+                loop_rivers::erode(graph, grid, &mut layers, w, level, dt * 1e9, record);
+                record.last_wet_gyr = t1;
+                record.wet_layer_m = wet_layer_m;
+                record.years_solved = track.years_solved;
+            }
         }
-        level = fill(&mut layers, t1);
+        let _ = fill(&mut layers, t1);
         if s % keep_every == 0 || s == steps {
             keyframes.push(Keyframe {
                 step: s,
@@ -1168,8 +1180,12 @@ pub fn run_coarse_loop(
         let mean = land.iter().map(|&k| w.lowered[k] as f64).sum::<f64>() / land.len().max(1) as f64;
         let most = land.iter().map(|&k| w.lowered[k]).fold(0.0f32, f32::max);
         eprintln!(
-            "loop's rivers: they cut {:.0} km³ through {age:.2} Gyr, laying {:.0} in lakes and pits and bringing {:.0} to the sea, {:.0} laid on its floor; the land lowered {mean:.0} m in the mean, {most:.0} at most; {:.0} held at full seas' mouths at its end; {:.1} s",
+            "loop's rivers: they cut {:.0} km³ through {:.2} Gyr ({:.2} to {:.2} Gyr, {} climate years), laying {:.0} in lakes and pits and bringing {:.0} to the sea, {:.0} laid on its floor; the land lowered {mean:.0} m in the mean, {most:.0} at most; {:.0} held at full seas' mouths at its end; {:.1} s",
             w.cut / 1e9,
+            w.wet_gyr,
+            w.first_wet_gyr,
+            w.last_wet_gyr,
+            w.years_solved,
             w.laid / 1e9,
             w.to_sea / 1e9,
             w.floor / 1e9,
@@ -2137,6 +2153,7 @@ pub fn finish(
         Cryodome(usize),
         Mega(usize),
         Replay(usize),
+        FossilRivers,
     }
     let mut events: Vec<(f64, u8, u64, Event)> = Vec::with_capacity(
         loop_craters.len()
@@ -2257,6 +2274,22 @@ pub fn finish(
     }
     for (j, (c, _)) in replay.iter().enumerate() {
         events.push((c.time_gyr, 1, c.key, Event::Replay(j)));
+    }
+    // F445: on a body that had an earlier wet era and has dried out by `present`, run fine-grid
+    // fluvial erosion right at the close of its wet era so old terrain and old craters hold
+    // resolved valley networks while younger craters, lava floods, shields and canyons remain
+    // crisp on top.
+    if let Some(worn) = &loop_output.rivers
+        && worn.wet_gyr > 0.0
+        && worn.last_wet_gyr < present - 1e-6
+        && graph.str("volatiles.working_liquid") == "none"
+    {
+        events.push((
+            worn.last_wet_gyr,
+            2,
+            0xF055_1100_0000,
+            Event::FossilRivers,
+        ));
     }
     events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     sink.report(Progress {
@@ -2380,8 +2413,10 @@ pub fn finish(
                     let d = &cryodomes[*k];
                     (d.center, d.cap_radius(body_radius) + 2.0 * grid.delta())
                 }
-                // A mega-impact's ejecta reaches round the body.
-                Event::Mega(_) => ([0.0, 0.0, 1.0], std::f64::consts::PI + 2.0 * grid.delta()),
+                // A mega-impact's ejecta reaches round the body, as do fossil rivers' drainage.
+                Event::Mega(_) | Event::FossilRivers => {
+                    ([0.0, 0.0, 1.0], std::f64::consts::PI + 2.0 * grid.delta())
+                }
             }
         })
         .collect();
@@ -2391,7 +2426,35 @@ pub fn finish(
     let mut next_report = 0usize;
     // The craters' records by their events' order, whatever wave each came in.
     let mut stamped: Vec<(usize, CraterRecord)> = Vec::new();
+    let mut fossil_erosion: Option<crate::fluvial::Erosion> = None;
     for wave in &waves {
+        if wave.len() == 1 && matches!(events[wave[0]].3, Event::FossilRivers) {
+            if let Some(worn) = &loop_output.rivers {
+                let clock = Instant::now();
+                let moved = loop_rivers::fossil_erode(
+                    graph,
+                    loop_output.grid,
+                    grid,
+                    &mut layers,
+                    worn,
+                );
+                if std::env::var_os("EXOGEN_DEBUG").is_some() {
+                    eprintln!(
+                        "fossil fluvial ({:.2} Gyr): cut {:.0} km³ through {:.1} Myr, laying {:.0} in basins and bringing {:.0} to the sea; begun at {:.3} mm a year over the land; {:.1} s",
+                        worn.last_wet_gyr,
+                        moved.cut / 1e9,
+                        FLUVIAL_SPAN_YR / 1e6,
+                        moved.laid / 1e9,
+                        moved.to_sea / 1e9,
+                        1e3 * moved.rate,
+                        clock.elapsed().as_secs_f64()
+                    );
+                }
+                fossil_erosion = Some(moved);
+            }
+            done += 1;
+            continue;
+        }
         // Stamps in a wave have disjoint footprints: compute them in parallel against the
         // state before the wave, then apply them in order.
         let outputs: Vec<Option<WaveOutput>> = wave
@@ -2917,6 +2980,7 @@ pub fn finish(
                             });
                         Some((out, record, None))
                     }
+                    Event::FossilRivers => None,
                 })
             })
             .collect();
@@ -3265,7 +3329,7 @@ pub fn finish(
         under_own_clouds: hydro.under_own_clouds,
         air_profiles: hydro.air_profiles,
         rivers: hydro.rivers,
-        erosion: hydro.erosion,
+        erosion: hydro.erosion.or(fossil_erosion),
         ground: hydro.ground,
         rays,
         sea_level,

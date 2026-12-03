@@ -99,7 +99,21 @@ where
     F: Fn(usize) -> f64 + Sync,
 {
     const CHUNK: usize = 4096;
-    let chunks: Vec<f64> = (0..n.div_ceil(CHUNK))
+    let n_chunks = n.div_ceil(CHUNK);
+    if n_chunks <= 8 {
+        let mut total = 0.0;
+        for c in 0..n_chunks {
+            let start = c * CHUNK;
+            let end = (start + CHUNK).min(n);
+            let mut s = 0.0;
+            for k in start..end {
+                s += f(k);
+            }
+            total += s;
+        }
+        return total;
+    }
+    let chunks: Vec<f64> = (0..n_chunks)
         .into_par_iter()
         .map(|c| {
             let start = c * CHUNK;

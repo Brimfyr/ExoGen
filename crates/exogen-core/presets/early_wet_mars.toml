@@ -1,0 +1,17 @@
+version = "0.0.1"
+name = "Early-wet Mars"
+description = "A Mars-mass world at 1.25 AU with Mars's present 6 mbar CO2 atmosphere and 25 m global water layer: under its thicker early CO2 atmosphere its first ~0.9 Gyr stay above freezing, carving valley networks into its old highlands before atmospheric escape freezes it into a cold dry desert today."
+
+[values]
+"orbit.semi_major_axis" = 1.86997e11
+"orbit.eccentricity" = 0.0934
+"orbit.perihelion_season" = 251.0
+"body.radius" = 3.3895e6
+"body.density" = 3934.0
+"rotation.period" = 88642.7
+"rotation.obliquity" = 25.19
+"orbit.precession_period" = 1.609e12
+"atmosphere.surface_pressure" = 610.0
+"atmosphere.composition" = { CO2 = 0.9532, N2 = 0.027, Ar = 0.016 }
+"volatiles.inventory" = { H2O = 25.0, CO2 = 0.12 }
+"seed.master" = 1048.0

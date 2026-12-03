@@ -369,7 +369,9 @@ pub fn table(
     let least = GROUND_DRAW_SHARE * tolerance / 1e-9 / n as f64;
     // Each pass the sides' conductances at their cells' transmissivities as the last pass left
     // the table (Picard); within a pass, the cells at the surface found as an active set.
-    for _ in 0..GROUND_PASSES {
+    let mut prev_res = vec![0.0f64; n];
+    let mut omega = vec![1.0f64; n];
+    for pass in 0..GROUND_PASSES {
         conduct(sides, profile, (surface, &head), &mut conductance);
         let before = head.clone();
         for _ in 0..GROUND_ROUNDS {
@@ -423,11 +425,40 @@ pub fn table(
                 break;
             }
         }
-        let most = (0..n)
-            .map(|k| (head[k] - before[k]).abs())
-            .fold(0.0, f64::max);
+        let most = head
+            .iter()
+            .zip(&before)
+            .fold(0.0f64, |m, (&h, &b)| m.max((h - b).abs()));
         if most < GROUND_SETTLED {
             break;
+        }
+        if pass + 1 < GROUND_PASSES {
+            for k in 0..n {
+                let res = head[k] - before[k];
+                // Below the transmissivity knee, T(d) ~ d^-(GROUND_CRUST_FALL - 1) drops faster
+                // than 1/d, so unrelaxed Picard can oscillate over steep high-relief terrain.
+                // Halve the per-cell relaxation factor on sign reversal (Cooley 1983) so every
+                // cell contracts cleanly to the same steady-state PDE solution, while keeping the
+                // final converged CG solve undamped for exact mass conservation.
+                if pass > 0 && res * prev_res[k] < 0.0 {
+                    omega[k] = (0.5 * omega[k]).max(0.05);
+                }
+                if omega[k] < 1.0 {
+                    let damped = before[k] + omega[k] * res;
+                    if !fixed[k] {
+                        if damped < surface[k] {
+                            wet[k] = false;
+                            head[k] = damped;
+                        } else {
+                            wet[k] = true;
+                            head[k] = surface[k];
+                        }
+                    } else {
+                        head[k] = damped;
+                    }
+                }
+                prev_res[k] = res;
+            }
         }
     }
     // What seeps out at the surface, what the ground gives the air, and what each held cell
@@ -496,10 +527,35 @@ pub fn drain_through(
     grid: CubeSphere,
     height: &[f32],
     sea: &[bool],
+    water: (&[f32], &[f32], &[f32]),
+    liquid: (f64, f64),
+    ground: &Ground,
+    start: Option<&Start>,
+) -> (crate::rivers::Drainage, Table, Start) {
+    drain_through_rounds(
+        grid,
+        height,
+        sea,
+        water,
+        liquid,
+        ground,
+        start,
+        GROUND_COUPLING,
+    )
+}
+
+/// As `drain_through`, running at most `max_rounds` coupling rounds (used by warm-started
+/// intermediate years of `moisture::rain`, which carries `Start` across annual spin-up rounds).
+#[allow(clippy::too_many_arguments)]
+pub fn drain_through_rounds(
+    grid: CubeSphere,
+    height: &[f32],
+    sea: &[bool],
     (runoff, gain, demand): (&[f32], &[f32], &[f32]),
     (radius, density): (f64, f64),
     ground: &Ground,
     start: Option<&Start>,
+    max_rounds: usize,
 ) -> (crate::rivers::Drainage, Table, Start) {
     let n = grid.cell_count();
     let areas = grid.face_areas();
@@ -557,7 +613,7 @@ pub fn drain_through(
         .max(1e-30);
     let soaked: f64 = (0..n).map(|k| soak[k] * area[k]).sum::<f64>().max(1e-30);
     let mut result = None;
-    for round in 0..GROUND_COUPLING {
+    for round in 0..max_rounds.max(1) {
         let recharge: Vec<f64> = (0..n).map(|k| soak[k] + focused[k]).collect();
         let table = table(
             (grid, ground.sides, radius),
@@ -927,9 +983,23 @@ pub fn route_through(
     (rivers, table)
 }
 
+/// Threshold below which per-iteration rayon dispatch overhead exceeds the work of one CG
+/// vector pass (exact same arithmetic, bit-identical).
+const GROUND_PAR_MIN: usize = 32_768;
+
 /// Each side's conductance, m²/s: the mean of its two cells' transmissivities below their
 /// tables times the side's shape.
 fn conduct(sides: &Sides, profile: &[Profile], (surface, head): (&[f64], &[f64]), out: &mut [f64]) {
+    if head.len() < GROUND_PAR_MIN {
+        let t: Vec<f64> = (0..head.len())
+            .map(|k| profile[k].transmissivity(surface[k] - head[k]))
+            .collect();
+        for (s, c) in out.iter_mut().enumerate() {
+            let (k, m) = (sides.from[s] as usize, sides.to[s] as usize);
+            *c = 0.5 * (t[k] + t[m]) * sides.shape[s];
+        }
+        return;
+    }
     let t: Vec<f64> = (0..head.len())
         .into_par_iter()
         .map(|k| profile[k].transmissivity(surface[k] - head[k]))
@@ -943,6 +1013,17 @@ fn conduct(sides: &Sides, profile: &[Profile], (surface, head): (&[f64], &[f64])
 /// What flows into each cell, m³/s: what soaks in, and through its sides from its
 /// neighbours, sum c (h_m - h_k).
 fn net(sides: &Sides, conductance: &[f64], head: &[f64], source: &[f64], out: &mut [f64]) {
+    if head.len() < GROUND_PAR_MIN {
+        for (k, o) in out.iter_mut().enumerate() {
+            let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
+            let mut s = source[k];
+            for i in a..b {
+                s += conductance[i] * (head[sides.to[i] as usize] - head[k]);
+            }
+            *o = s;
+        }
+        return;
+    }
     out.par_iter_mut().enumerate().for_each(|(k, o)| {
         let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
         let mut s = source[k];
@@ -964,33 +1045,33 @@ fn solve(
     tolerance: f64,
 ) -> (Vec<f64>, usize) {
     let n = free.len();
-    let diagonal: Vec<f64> = (0..n)
-        .into_par_iter()
-        .map(|k| {
-            if free[k] {
-                let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
-                (conductance[a..b].iter().sum::<f64>() + rise[k]).max(1e-300)
-            } else {
-                1.0
-            }
-        })
-        .collect();
-    let apply = |x: &[f64], y: &mut [f64]| {
-        y.par_iter_mut().enumerate().for_each(|(k, yk)| {
-            *yk = if free[k] {
-                let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
-                let mut s = rise[k] * x[k];
-                for (&m, &c) in sides.to[a..b].iter().zip(&conductance[a..b]) {
-                    let m = m as usize;
-                    let other = if free[m] { x[m] } else { 0.0 };
-                    s += c * (x[k] - other);
+    let parallel = n >= GROUND_PAR_MIN;
+    let diagonal: Vec<f64> = if parallel {
+        (0..n)
+            .into_par_iter()
+            .map(|k| {
+                if free[k] {
+                    let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
+                    (conductance[a..b].iter().sum::<f64>() + rise[k]).max(1e-300)
+                } else {
+                    1.0
                 }
-                s
-            } else {
-                0.0
-            };
-        });
+            })
+            .collect()
+    } else {
+        (0..n)
+            .map(|k| {
+                if free[k] {
+                    let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
+                    (conductance[a..b].iter().sum::<f64>() + rise[k]).max(1e-300)
+                } else {
+                    1.0
+                }
+            })
+            .collect()
     };
+    const CHUNK: usize = 4096;
+    let n_chunks = n.div_ceil(CHUNK);
     let mut x = vec![0.0; n];
     let mut r: Vec<f64> = (0..n)
         .map(|k| if free[k] { residual[k] } else { 0.0 })
@@ -999,34 +1080,145 @@ fn solve(
     let mut p = z.clone();
     let mut ap = vec![0.0; n];
     let mut rz = det_sum(n, |k| r[k] * z[k]);
+    let mut r_norm = det_sum(n, |k| r[k].abs());
     let mut steps = 0;
     for _ in 0..GROUND_STEPS.max(n) {
-        if det_sum(n, |k| r[k].abs()) <= tolerance {
+        if r_norm <= tolerance {
             break;
         }
         steps += 1;
-        apply(&p, &mut ap);
-        let pap = det_sum(n, |k| p[k] * ap[k]);
+        // Fused matvec (ap = A p) + chunked dot product (pap = p . ap), bit-identical to
+        // `apply(&p, &mut ap); det_sum(n, |k| p[k] * ap[k])`.
+        let pap: f64 = if parallel {
+            ap.par_chunks_mut(CHUNK)
+                .enumerate()
+                .map(|(c, ap_chunk)| {
+                    let start = c * CHUNK;
+                    let mut s_pap = 0.0;
+                    for (off, yk) in ap_chunk.iter_mut().enumerate() {
+                        let k = start + off;
+                        let v = if free[k] {
+                            let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
+                            let pk = p[k];
+                            let mut s = rise[k] * pk;
+                            for (&m, &coeff) in sides.to[a..b].iter().zip(&conductance[a..b]) {
+                                let m = m as usize;
+                                let other = if free[m] { p[m] } else { 0.0 };
+                                s += coeff * (pk - other);
+                            }
+                            s
+                        } else {
+                            0.0
+                        };
+                        *yk = v;
+                        s_pap += p[k] * v;
+                    }
+                    s_pap
+                })
+                .collect::<Vec<f64>>()
+                .iter()
+                .sum()
+        } else {
+            let mut total = 0.0;
+            for c in 0..n_chunks {
+                let start = c * CHUNK;
+                let end = (start + CHUNK).min(n);
+                let mut s_pap = 0.0;
+                for k in start..end {
+                    let v = if free[k] {
+                        let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
+                        let pk = p[k];
+                        let mut s = rise[k] * pk;
+                        for (&m, &coeff) in sides.to[a..b].iter().zip(&conductance[a..b]) {
+                            let m = m as usize;
+                            let other = if free[m] { p[m] } else { 0.0 };
+                            s += coeff * (pk - other);
+                        }
+                        s
+                    } else {
+                        0.0
+                    };
+                    ap[k] = v;
+                    s_pap += p[k] * v;
+                }
+                total += s_pap;
+            }
+            total
+        };
         if pap <= 0.0 {
             break;
         }
         let alpha = rz / pap;
-        x.par_iter_mut()
-            .zip(r.par_iter_mut())
-            .enumerate()
-            .for_each(|(k, (xk, rk))| {
-                *xk += alpha * p[k];
-                *rk -= alpha * ap[k];
-            });
-        z.par_iter_mut()
-            .enumerate()
-            .for_each(|(k, zk)| *zk = r[k] / diagonal[k]);
-        let next = det_sum(n, |k| r[k] * z[k]);
+        // Fused update of x, r, z + chunked sums of r . z and |r|, bit-identical to separate
+        // passes + `det_sum`.
+        let (next, next_norm): (f64, f64) = if parallel {
+            let pairs: Vec<(f64, f64)> = x
+                .par_chunks_mut(CHUNK)
+                .zip(r.par_chunks_mut(CHUNK))
+                .zip(z.par_chunks_mut(CHUNK))
+                .enumerate()
+                .map(|(c, ((xc, rc), zc))| {
+                    let start = c * CHUNK;
+                    let mut s_rz = 0.0;
+                    let mut s_abs = 0.0;
+                    for off in 0..xc.len() {
+                        let k = start + off;
+                        xc[off] += alpha * p[k];
+                        let rk = rc[off] - alpha * ap[k];
+                        rc[off] = rk;
+                        let zk = rk / diagonal[k];
+                        zc[off] = zk;
+                        s_rz += rk * zk;
+                        s_abs += rk.abs();
+                    }
+                    (s_rz, s_abs)
+                })
+                .collect();
+            let mut sum_rz = 0.0;
+            let mut sum_abs = 0.0;
+            for (a, b) in pairs {
+                sum_rz += a;
+                sum_abs += b;
+            }
+            (sum_rz, sum_abs)
+        } else {
+            let mut sum_rz = 0.0;
+            let mut sum_abs = 0.0;
+            for c in 0..n_chunks {
+                let start = c * CHUNK;
+                let end = (start + CHUNK).min(n);
+                let mut s_rz = 0.0;
+                let mut s_abs = 0.0;
+                for k in start..end {
+                    x[k] += alpha * p[k];
+                    let rk = r[k] - alpha * ap[k];
+                    r[k] = rk;
+                    let zk = rk / diagonal[k];
+                    z[k] = zk;
+                    s_rz += rk * zk;
+                    s_abs += rk.abs();
+                }
+                sum_rz += s_rz;
+                sum_abs += s_abs;
+            }
+            (sum_rz, sum_abs)
+        };
+        r_norm = next_norm;
         let beta = next / rz;
         rz = next;
-        p.par_iter_mut()
-            .enumerate()
-            .for_each(|(k, pk)| *pk = z[k] + beta * *pk);
+        if parallel {
+            p.par_chunks_mut(CHUNK)
+                .zip(z.par_chunks(CHUNK))
+                .for_each(|(pc, zc)| {
+                    for (pk, &zk) in pc.iter_mut().zip(zc) {
+                        *pk = zk + beta * *pk;
+                    }
+                });
+        } else {
+            for k in 0..n {
+                p[k] = z[k] + beta * p[k];
+            }
+        }
     }
     (x, steps)
 }
@@ -1852,5 +2044,73 @@ mod tests {
         assert!(((table.head[k_top] - expected) / expected).abs() < 0.02);
         assert!(((to_sea - r * area) / (r * area)).abs() < 1e-6);
         assert!(table.wet.iter().all(|&w| !w));
+    }
+
+    /// F445: Cooley (1983) per-cell relaxation contracts Picard cleanly over steep high-relief
+    /// volcanic basalt where depth below the transmissivity knee causes unrelaxed Picard to
+    /// limit-cycle, keeping global mass balance exact.
+    #[test]
+    fn cooley_relaxation_converges_over_steep_high_relief_basalt() {
+        let grid = CubeSphere::new(32);
+        let sides = Sides::new(grid);
+        let radius = 3.3895e6;
+        let gravity = 3.72;
+        let n = grid.cell_count();
+        // Steep volcanic shield / highland cone (12 km high, radius ~450 km) draining to sea at
+        // 0 m: equilibrium water table sits several km below the summit (well past Mars's ~900 m
+        // basalt transmissivity knee, where T(d) ~ d^-2.2 gives Picard derivative |G'(d*)| > 1
+        // and unrelaxed Picard limit-cycles across all GROUND_PASSES passes).
+        let top = [0.0, 0.0, 1.0];
+        let surface: Vec<f64> = (0..n)
+            .map(|k| {
+                let th = dot(grid.center(grid.cell(k)), top).clamp(-1.0, 1.0).acos();
+                let x = (1.0 - th / 0.18).max(0.0);
+                12_000.0 * x - 100.0
+            })
+            .collect();
+        let held: Vec<f64> = surface
+            .iter()
+            .map(|&h| if h < 0.0 { 0.0 } else { f64::NAN })
+            .collect();
+        let water = crate::params::derive::physics::volatile("H2O").unwrap();
+        let flow = water.liquid_density * gravity / viscosity(water, 285.0);
+        let pressure = gravity / GROUND_CRUST_GRAVITY;
+        let profile = vec![
+            Profile::of(0.0, GROUND_VOLCANIC_PERMEABILITY, false, (flow, pressure));
+            n
+        ];
+        // Moderate recharge so the water table mound sits at ~4000-7000 m under the 12000 m cone
+        // (depth d* ~ 5000 m > knee, H - d* > d*, triggering the nonlinear Picard oscillation).
+        let r = 1.5e-10;
+        let recharge = vec![r; n];
+        let demand = vec![0.0; n];
+        let out = table(
+            (grid, &sides, radius),
+            &surface,
+            &held,
+            (&recharge, &demand),
+            &profile,
+            None,
+        );
+        assert!(out.head.iter().all(|h| h.is_finite()));
+        let fed: f64 = (0..n)
+            .filter(|&k| held[k].is_nan())
+            .map(|k| r * grid.cell_area(grid.cell(k)) * radius * radius)
+            .sum();
+        let out_flux: f64 = out.seep.iter().sum::<f64>() + out.exchange.iter().sum::<f64>();
+        let err = ((out_flux - fed) / fed.max(1e-30)).abs();
+        let k_top = (0..n)
+            .max_by(|&a, &b| surface[a].total_cmp(&surface[b]))
+            .unwrap();
+        println!(
+            "high-relief basalt cone: summit h={:.0} m, head={:.0} m, {} rounds, {} CG steps, mass error {err:.2e}",
+            surface[k_top], out.head[k_top], out.rounds, out.steps
+        );
+        assert!(
+            out.rounds < GROUND_PASSES,
+            "Picard failed to settle within GROUND_PASSES: {} rounds",
+            out.rounds
+        );
+        assert!(err < 1e-4, "mass error {err:.2e} ({out_flux:.3e} vs {fed:.3e})");
     }
 }

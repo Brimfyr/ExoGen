@@ -48,26 +48,38 @@ pub struct Erosion {
     pub along: f64,
 }
 
-/// The rivers' erosion of the ground in `layers` on a grid of a body of `radius` m (F278), its
-/// sea where `sea` at `sea_level`, m, under a year whose land sheds `runoff` and whose open
+/// F445: bedrock erodibility K_2 in the nonlinear stream-power law E = K_2 (A^m S)^2,
+/// m^-1 yr^-1: Earth water-on-rock K_2 = FLUVIAL_ERODIBILITY / FLUVIAL_REFERENCE_STEEPNESS,
+/// scaled by (rho g / S_c)^2 from unit stream power omega ~ rho g Q^0.5 S against bedrock
+/// compressive strength S_c (Whipple and Tucker 1999; Sklar and Dietrich 2001; Perron et al.
+/// 2006).
+pub fn erodibility(density: f64, gravity: f64, strength: f64) -> f64 {
+    let earth = 1_000.0 * GROUND_CRUST_GRAVITY / CLIFF_ROCK_STRENGTH;
+    let ratio = (density * gravity / strength.max(1.0)) / earth;
+    (FLUVIAL_ERODIBILITY / FLUVIAL_REFERENCE_STEEPNESS) * ratio * ratio
+}
+
+/// The rivers' erosion of the ground in `layers` on a grid of a body of `radius` m (F278, F445),
+/// its sea where `sea` at `sea_level`, m, under a year whose land sheds `runoff` and whose open
 /// water gains `gain`, kg/m²/s at each cell, of a liquid of `density` kg/m³, over `hold`, the
-/// lithosphere's flexural wavelength, m, a crust of `crust` kg/m³ over a mantle of `mantle`:
-/// the ground rebounding by the crust's density over the mantle's of what it lost. What each
-/// step's rivers bring the sea is laid on its floor from their mouths at the step's end (F413,
-/// F414), the floor sinking under it (F415); the sea below the liquid's level as each step leaves
-/// it, so that where the load fills a sea to its level the next step's rivers run over it, and
-/// carry on with them what a full sea held back, into the basins and the seas beyond, steps of
-/// carrying alone after the span's until none is left, the last spreading what no sea has room
-/// for over all the sea it reached. Where the sea has `waves` under gravity `g`, each step's
-/// mouths' load is laid along their coasts as their waves carry it before it is built out
-/// (F429). Through today's climate's span, FLUVIAL_SPAN_YR in FLUVIAL_STEPS steps (`erode_over`).
+/// lithosphere's flexural wavelength, m, a crust of `crust` kg/m³ over a mantle of `mantle`,
+/// and bedrock erodibility `k2` (`erodibility`), m^-1 yr^-1: the ground rebounding by the crust's
+/// density over the mantle's of what it lost. What each step's rivers bring the sea is laid on
+/// its floor from their mouths at the step's end (F413, F414), the floor sinking under it
+/// (F415); the sea below the liquid's level as each step leaves it, so that where the load fills
+/// a sea to its level the next step's rivers run over it, and carry on with them what a full sea
+/// held back, into the basins and the seas beyond, steps of carrying alone after the span's until
+/// none is left, the last spreading what no sea has room for over all the sea it reached. Where
+/// the sea has `waves` under gravity `g`, each step's mouths' load is laid along their coasts as
+/// their waves carry it before it is built out (F429). Through today's climate's span,
+/// FLUVIAL_SPAN_YR in FLUVIAL_STEPS steps (`erode_over`).
 pub fn erode(
     grid: CubeSphere,
     layers: &mut LayerSet,
     sea: &[bool],
     water: (&[f32], &[f32]),
     liquid: (f64, f64, f64),
-    lithosphere: (f64, f64, f64),
+    lithosphere: (f64, f64, f64, f64),
     waves: Option<(&crate::waves::Waves, f64)>,
 ) -> Erosion {
     let span = (FLUVIAL_SPAN_YR, FLUVIAL_STEPS);
@@ -85,8 +97,8 @@ pub fn erode(
 }
 
 /// The rivers' erosion as `erode`'s through `span` years in `steps` steps, the drainage routed
-/// again at each (F278): the finish's through today's climate, the loop's through each of its
-/// steps (F437). Where `carry` is given, what full seas held back at their mouths, m³ at each
+/// again at each (F278, F445): the finish's through today's climate, the loop's through each of
+/// its steps (F437). Where `carry` is given, what full seas held back at their mouths, m³ at each
 /// cell, is carried on from it and back into it, held for the rivers of the span after, as the
 /// liquid stands again over the floor the load raised, where the finish's last step spreads it
 /// over the sea it reached: through a step of the loop's history a small sea took too little of
@@ -98,7 +110,7 @@ pub fn erode_over(
     sea: &[bool],
     water: (&[f32], &[f32]),
     (radius, density, sea_level): (f64, f64, f64),
-    (hold, crust, mantle): (f64, f64, f64),
+    (hold, crust, mantle, k2): (f64, f64, f64, f64),
     waves: Option<(&crate::waves::Waves, f64)>,
     (span, steps): (f64, usize),
     carry: Option<&mut Vec<f64>>,
@@ -113,7 +125,7 @@ pub fn erode_over(
     // The runoff the stream power's erodibility is taken at, kg/m²/s: the water a cell
     // carries over it the area that would drain through it there, m².
     let reference = FLUVIAL_REFERENCE_RUNOFF * density / year;
-    let body = (radius, reference, sea_level);
+    let body = (radius, reference, sea_level, k2);
     let cell = grid.delta() * radius;
     // The plate's flexure under a load: the load's mean over the flexural wavelength, the sea's
     // floor bearing none of what the land lost. Taken over the land alone, a coast's outlets,
@@ -354,18 +366,18 @@ fn sinking(
         .collect()
 }
 
-/// The rivers' beds after a step of `dt` years (F278), each cell cut by stream power down to the
-/// bed its water runs to, implicitly from the rivers' mouths and lakes up: the bed at its mouth
-/// the sea's level `sea_level`, at a lake the lake's, each full lake's spill cutting the pass it
-/// spills over; `reference` the runoff the erodibility is taken at, kg/m²/s, on a body of
-/// `radius` m.
+/// The rivers' beds after a step of `dt` years (F278, F445), each cell cut by nonlinear stream
+/// power E = k2 (A^m S)^2 down to the bed its water runs to, implicitly in closed form from the
+/// rivers' mouths and lakes up (Braun and Willett 2013, sec. 2.2): the bed at its mouth the sea's
+/// level `sea_level`, at a lake the lake's, each full lake's spill cutting the pass it spills
+/// over; `reference` the runoff the erodibility is taken at, kg/m²/s, on a body of `radius` m.
 fn incise(
     grid: CubeSphere,
     height: &[f32],
     sea: &[bool],
     d: &Drainage,
     dt: f64,
-    (radius, reference, sea_level): (f64, f64, f64),
+    (radius, reference, sea_level, k2): (f64, f64, f64, f64),
 ) -> Vec<f64> {
     let mut z: Vec<f64> = height.iter().map(|&h| h as f64).collect();
     let mut outlet: std::collections::HashMap<u32, (u32, f64)> = Default::default();
@@ -399,10 +411,12 @@ fn incise(
         } else {
             z[r]
         };
+        let u0 = lifted - base;
         let drained = carried / reference;
-        let f = FLUVIAL_ERODIBILITY * drained.powf(FLUVIAL_AREA_EXPONENT) * dt / reach(k, r);
-        z[k] = if lifted > base {
-            (lifted + f * base) / (1.0 + f)
+        z[k] = if u0 > 0.0 && drained > 0.0 && k2 > 0.0 {
+            let s_coeff = drained.powf(FLUVIAL_AREA_EXPONENT) / reach(k, r);
+            let alpha = k2 * s_coeff * s_coeff * dt;
+            base + 2.0 * u0 / (1.0 + (1.0 + 4.0 * alpha * u0).sqrt())
         } else {
             lifted
         };
@@ -658,6 +672,10 @@ mod tests {
         (layers, sea)
     }
 
+    fn earth_k2() -> f64 {
+        erodibility(1_000.0, GROUND_CRUST_GRAVITY, CLIFF_ROCK_STRENGTH)
+    }
+
     /// F278: on a wet island whose slope is pitted, the rivers fill the pits and cut their
     /// rims until the land drains: the lakes the pits held are gone; what they cut is laid or
     /// brought to the sea. The island lowers by its net loss less its rebound: by no less than
@@ -705,7 +723,7 @@ mod tests {
                 &sea,
                 (&runoff, &gain),
                 (radius, 1_000.0, 0.0),
-                (hold, DENSITY_CRUST_ROCK, DENSITY_ROCK),
+                (hold, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
                 None,
             );
             let fell = land_mean(&start) - land_mean(&layers);
@@ -770,7 +788,7 @@ mod tests {
                 &sea,
                 (&runoff, &gain),
                 (2e6, 1_000.0, 0.0),
-                (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK),
+                (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
                 None,
                 (span, steps),
                 None,
@@ -827,7 +845,7 @@ mod tests {
             &sea,
             (&runoff, &gain),
             (2e6, 1_000.0, 0.0),
-            (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK),
+            (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
             None,
             (5e7, 1),
             Some(&mut held),
@@ -898,7 +916,7 @@ mod tests {
             &sea,
             (&runoff, &gain),
             (radius, 1_000.0, 0.0),
-            (2e6, DENSITY_CRUST_ROCK, DENSITY_ROCK),
+            (2e6, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
             None,
         );
         let after = route(&layers);
@@ -1048,7 +1066,7 @@ mod tests {
             &sea,
             (&runoff, &gain),
             (2e6, 1_000.0, 0.0),
-            (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK),
+            (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
             None,
         );
         println!("{moved:?}");
@@ -1091,7 +1109,7 @@ mod tests {
             &sea,
             (&runoff, &gain),
             (2e6, 1_000.0, 0.0),
-            (hold, DENSITY_CRUST_ROCK, DENSITY_ROCK),
+            (hold, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
             None,
         );
         let h = layers.height();
@@ -1138,5 +1156,57 @@ mod tests {
         );
         assert!(lowest as f64 >= -LEVEL_TOLERANCE, "{lowest}");
         assert!(lost.abs() < 1e-6 * moved.cut, "{lost}");
+    }
+
+    /// F445: nonlinear stream power E = K_2 (A^m S)^2 scales bedrock erodibility quadratically
+    /// with (rho g / S_c) across bodies and steepens quadratically with channel slope (so gentle
+    /// ancient highlands decay hyperbolically instead of vanishing exponentially).
+    #[test]
+    fn nonlinear_stream_power_scales_by_gravity_and_strength_and_steepens_quadratically() {
+        let k_earth = erodibility(1_000.0, GROUND_CRUST_GRAVITY, CLIFF_ROCK_STRENGTH);
+        let expected = FLUVIAL_ERODIBILITY / FLUVIAL_REFERENCE_STEEPNESS;
+        assert!((k_earth - expected).abs() < 1e-18, "{k_earth} vs {expected}");
+        let k_mars = erodibility(1_000.0, 3.72, CLIFF_ROCK_STRENGTH);
+        assert!(
+            (k_mars / k_earth - (3.72 / GROUND_CRUST_GRAVITY).powi(2)).abs() < 1e-12
+                && k_mars < 0.2 * k_earth,
+            "{k_mars} vs {k_earth}"
+        );
+        let k_titan = erodibility(450.0, 1.352, CLIFF_ICE_STRENGTH);
+        assert!(
+            k_titan > 0.5 * k_earth && k_titan < k_earth,
+            "Titan methane-on-ice {k_titan} vs Earth {k_earth}"
+        );
+
+        let grid = CubeSphere::new(32);
+        let top = [0.0, 0.0, 1.0];
+        let n = grid.cell_count();
+        let (runoff, gain) = (vec![2e-6f32; n], vec![-1e-6f32; n]);
+        let rate_for = |slope: f64| {
+            let (mut layers, sea) = ground(grid, |d| {
+                let r = dot(d, top).clamp(-1.0, 1.0).acos();
+                slope * (0.5 - r) * 2e6
+            });
+            erode_over(
+                grid,
+                &mut layers,
+                &sea,
+                (&runoff, &gain),
+                (2e6, 1_000.0, 0.0),
+                (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, k_earth),
+                None,
+                (1e4, 1),
+                None,
+            )
+            .rate
+        };
+        let gentle = rate_for(0.002);
+        let steep = rate_for(0.008);
+        let ratio = steep / gentle.max(1e-30);
+        println!("4x steeper cone: gentle {gentle:.3e}, steep {steep:.3e}, ratio {ratio:.2}");
+        assert!(
+            ratio > 10.0 && ratio < 20.0,
+            "quadratic n=2 expects ~16x for 4x slope, got {ratio:.2}"
+        );
     }
 }

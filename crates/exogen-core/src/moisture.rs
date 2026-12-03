@@ -779,7 +779,8 @@ impl Drains {
                     profile,
                     level: *level,
                 };
-                let (drained, found, end) = crate::ground::drain_through(
+                let max_rounds = if table.is_some() { 2 } else { 8 };
+                let (drained, found, end) = crate::ground::drain_through_rounds(
                     self.grid,
                     &self.height,
                     &self.liquid,
@@ -787,6 +788,7 @@ impl Drains {
                     (self.radius, self.density),
                     &ground,
                     table.as_ref(),
+                    max_rounds,
                 );
                 *table = Some(end);
                 (drained, Some(found.dried))
@@ -993,6 +995,8 @@ pub fn rain<'a>(
     // The share of what the air would take from each place's land wet, beyond what its
     // buckets give, that its ground gives from its table near the surface (F436).
     let mut damp = vec![0.0; n];
+    let mut prev_dlake = vec![0.0; n];
+    let mut prev_ddamp = vec![0.0; n];
     let mut kept = vec![0.0; n];
     let mut sums = vec![[0.0f64; 4]; n];
     let mut pond = vec![(0.0f64, 0.0f64); n];
@@ -1383,6 +1387,8 @@ pub fn rain<'a>(
         if let Some(drains) = drains {
             // Down the ground's own shape (F434): the lakes Fill-Spill-Merge finds on it.
             let year: Vec<[f64; 4]> = sums.iter().map(|s| s.map(|x| x / steps as f64)).collect();
+            let mut moved_area = 0.0f64;
+            let mut land_area = 0.0f64;
             for (p, [next, ground]) in drains
                 .lakes(&year, runs_sea, &mut table)
                 .into_iter()
@@ -1393,10 +1399,28 @@ pub fn rain<'a>(
                 } else {
                     0.0
                 };
-                moved = moved.max((next - lake[p]).abs());
-                moved = moved.max((ground - damp[p]).abs());
-                lake[p] = next;
-                damp[p] = ground;
+                let dl = next - lake[p];
+                let dd = ground - damp[p];
+                let a = land[p] * area[p];
+                moved_area += a * dl.abs().max(dd.abs());
+                land_area += a;
+                let next_lake = if round > 0 && dl * prev_dlake[p] < 0.0 {
+                    lake[p] + 0.5 * dl
+                } else {
+                    next
+                };
+                let next_damp = if round > 0 && dd * prev_ddamp[p] < 0.0 {
+                    damp[p] + 0.5 * dd
+                } else {
+                    ground
+                };
+                prev_dlake[p] = next_lake - lake[p];
+                prev_ddamp[p] = next_damp - damp[p];
+                lake[p] = next_lake;
+                damp[p] = next_damp;
+            }
+            if land_area > 0.0 {
+                moved = moved_area / land_area;
             }
             sums.iter_mut().for_each(|s| *s = [0.0; 4]);
         } else if closed {

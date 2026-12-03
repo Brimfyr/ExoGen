@@ -2161,6 +2161,7 @@ static NODES: &[NodeDef] = &[
             "volatiles.working_liquid",
             "volatiles.inventory",
             "volatiles.water_history",
+            "atmosphere.composition",
             "atmosphere.surface_temperature_history",
             "atmosphere.surface_temperature_mean",
             "atmosphere.surface_temperature_warmest",
@@ -2168,8 +2169,8 @@ static NODES: &[NodeDef] = &[
             "atmosphere.runaway_until",
         ],
         d::volatiles_liquid_history,
-        "The working liquid standing at the surface over the body's life as a global layer, Gyr since it formed: its inventory then wherever its warmest place then kept it liquid, the temperature history's mean raised by the present's warmest over its mean, under its air's pressure then; none while its star held it past the runaway.",
-        "F411",
+        "The working liquid standing at the surface over the body's life as a global layer, Gyr since it formed: its inventory then wherever its warmest place then kept it liquid, the temperature history's mean raised by the present's warmest over its mean, under its gaseous air's pressure then; none while its star held it past the runaway.",
+        "F411, F445",
     ),
     derived(
         "volatiles.liquid_density",
@@ -2178,10 +2179,20 @@ static NODES: &[NodeDef] = &[
         "kg/m³",
         1.0,
         f(0.0, 1e5),
-        &["volatiles.working_liquid", "volatiles.inventory"],
+        &[
+            "volatiles.working_liquid",
+            "volatiles.inventory",
+            "volatiles.water_history",
+            "atmosphere.composition",
+            "atmosphere.surface_temperature_history",
+            "atmosphere.surface_temperature_mean",
+            "atmosphere.surface_temperature_warmest",
+            "atmosphere.pressure_history",
+            "atmosphere.runaway_until",
+        ],
         d::volatiles_liquid_density,
-        "The working liquid's density, its species' liquids' by their shares of its inventory, which slows the impactors that strike through it.",
-        "F412",
+        "The working liquid's density, its species' liquids' by their shares of its inventory, reading the working liquid that stood in its past where none stands today, which slows the impactors that strike through it.",
+        "F412, F445",
     ),
     derived(
         "atmosphere.oxygen_left",
@@ -4490,6 +4501,56 @@ mod tests {
         for name in ["Mars", "Venus", "Moon", "Europa"] {
             assert_eq!(onset(&preset(name)), None, "{name}");
         }
+    }
+
+    /// F445: bulk-gas condensation keeps a thick cold early CO2 atmosphere from pinning real Mars
+    /// above freezing at formation, while the closer Early-wet Mars preset stands wet through its
+    /// early era before atmospheric escape freezes it dry today (and keeps water's liquid density
+    /// for its historical erosion).
+    #[test]
+    fn a_thick_cold_gas_condenses_out_of_early_mars_s_history() {
+        let preset = |name: &str| crate::presets::preset(name).unwrap().to_graph().0;
+        let mars = preset("Mars");
+        let mars_t = mars.curve("atmosphere.surface_temperature_history").unwrap();
+        let mars_max_t = mars_t.points.iter().map(|p| p.1).fold(0.0f64, f64::max);
+        assert!(
+            mars_max_t < 245.0,
+            "Mars warmed to {mars_max_t:.1} K across its history"
+        );
+        let mars_liq = mars.curve("volatiles.liquid_history").unwrap();
+        assert!(
+            mars_liq.points.iter().all(|p| p.1 == 0.0),
+            "Mars held standing liquid in its history"
+        );
+        assert_eq!(mars.str("volatiles.working_liquid"), "none");
+        assert_eq!(mars.f64("volatiles.liquid_density"), 0.0);
+
+        let ewm = preset("Early-wet Mars");
+        let age = ewm.f64("body.age");
+        assert_eq!(ewm.str("volatiles.working_liquid"), "none");
+        assert!(
+            ewm.f64("atmosphere.surface_temperature_mean") < 250.0,
+            "Early-wet Mars too warm today"
+        );
+        let ewm_liq = ewm.curve("volatiles.liquid_history").unwrap();
+        let wet: Vec<f64> = ewm_liq
+            .points
+            .iter()
+            .filter(|p| p.1 > 0.0)
+            .map(|p| p.0)
+            .collect();
+        let first = *wet.first().expect("Early-wet Mars has an early wet era");
+        let last = *wet.last().expect("Early-wet Mars has an early wet era");
+        assert!(
+            first < 0.3 && last > 0.6 && last < 2.0,
+            "Early-wet Mars wet window {first:.2}..{last:.2} Gyr"
+        );
+        assert_eq!(ewm_liq.eval(age), 0.0, "Early-wet Mars must be dry today");
+        assert!(
+            (ewm.f64("volatiles.liquid_density") - 1_000.0).abs() < 1e-6,
+            "Early-wet Mars historical liquid density {}",
+            ewm.f64("volatiles.liquid_density")
+        );
     }
 
     /// F260: the Sun shone at some 0.69 of its present light when its planets formed, 50 Myr

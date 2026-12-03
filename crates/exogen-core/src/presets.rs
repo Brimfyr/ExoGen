@@ -25,6 +25,7 @@ macro_rules! presets {
 presets! {
     "Earth" => "earth.toml",
     "Mars" => "mars.toml",
+    "Early-wet Mars" => "early_wet_mars.toml",
     "Moon" => "moon.toml",
     "Mercury" => "mercury.toml",
     "Venus" => "venus.toml",

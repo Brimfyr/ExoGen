@@ -3196,21 +3196,23 @@ pub const SEA_ICE_STRENGTH_DECAY: f64 = 20.0;
 pub const SEA_ICE_PRESSURE_RELAXATION: f64 = 1.7;
 pub const SEA_ICE_PRESSURE_SWEEPS: usize = 200;
 pub const SEA_ICE_PRESSURE_TOLERANCE: f64 = 1e-4;
-/// F278: the rivers' erosion by stream power, E = K A^m S^n (Howard 1994; Whipple and Tucker
-/// 1999): m 0.5, the rivers' concavity m/n some 0.45 to 0.5 (Harel et al. 2016's reference);
-/// n 1, the implicit solver's (Braun and Willett 2013), where measured rivers often steepen
-/// the faster (DiBiase et al. 2010); A the area draining through a cell at the runoff Earth's
-/// land sheds, some 0.27 m a year (Oki and Kanae 2006), each cell's area weighted by its own
-/// runoff against it; K 2e-6 a year, of the order rivers eroding 0.035 to 1.1 mm a year at
-/// their channels' steepness give (DiBiase et al. 2010; Kirby and Whipple 2012), a stated
-/// value within the measured spread of an order of magnitude. Through FLUVIAL_SPAN_YR of
-/// today's climate in FLUVIAL_STEPS steps, the drainage routed again at each: a stated span,
-/// until the loop carries the erosion through the body's history (the user, 2026-11-04), long
-/// enough for a wet land's beds to come to the rivers' balance, K T over the cells' reach
-/// against their drainage's square root some twice.
+/// F278, F445: the rivers' erosion by nonlinear stream power, E = K_2 (A^m S)^2 (Howard 1994;
+/// Whipple and Tucker 1999; Baldwin, Whipple and Tucker 2003; Harel et al. 2016): m = 0.5 so
+/// concavity m/n = 0.5 with slope exponent n = 2 (the detachment-limited / stochastic-threshold
+/// exponent that reproduces both active-orogen rates and multi-100 Myr persistence of ancient
+/// passive highlands, Baldwin et al. 2003), solved implicitly in closed form (Braun and Willett
+/// 2013, sec. 2.2); A the area draining through a cell at Earth's mean runoff, 0.27 m a year
+/// (Oki and Kanae 2006), weighted by the cell's own runoff against it; K_2 = FLUVIAL_ERODIBILITY
+/// / FLUVIAL_REFERENCE_STEEPNESS = 1.0e-8 m^-1 yr^-1 for Earth water-on-rock (matching DiBiase
+/// et al. 2010: 0.025 mm/yr at k_sn = 50 m, 0.53 mm/yr at 230 m; and Portenga and Bierman 2011:
+/// ~1 m/Myr on cratons at k_sn = 10 m and ~9 m/Myr on passive margins at 30 m), scaled across
+/// bodies by (rho g / S_c)^2 from unit stream power against bedrock compressive strength
+/// (Sklar and Dietrich 2001; Perron et al. 2006). Through FLUVIAL_SPAN_YR of today's climate
+/// (or a past wet era's close, F445) in FLUVIAL_STEPS steps, the drainage routed again at each.
 pub const FLUVIAL_AREA_EXPONENT: f64 = 0.5;
 pub const FLUVIAL_REFERENCE_RUNOFF: f64 = 0.27;
 pub const FLUVIAL_ERODIBILITY: f64 = 2e-6;
+pub const FLUVIAL_REFERENCE_STEEPNESS: f64 = 200.0;
 pub const FLUVIAL_SPAN_YR: f64 = 2e6;
 pub const FLUVIAL_STEPS: usize = 10;
 /// F437: the longest step of the loop's rivers, years, the drainage routed again at each: some

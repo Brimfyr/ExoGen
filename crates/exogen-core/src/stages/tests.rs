@@ -93,7 +93,132 @@ fn mars_s_body() {
         ("mars_s_crust_steps_nowhere_at_its_basins_rims", &|| {
             mars_s_crust_steps_nowhere_at_its_basins_rims(&body)
         }),
+        ("mars_runs_no_loop_rivers", &|| {
+            assert!(body.out.loop_output.rivers.is_none());
+            assert!(body.out.finish.erosion.is_none());
+        }),
     ]);
+}
+
+/// F445: Early-wet Mars's run, read by its whole-body checks.
+#[test]
+#[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
+fn early_wet_mars_s_body() {
+    let body = Body::of("Early-wet Mars");
+    crate::testkit::checks(&[(
+        "early_wet_mars_carved_ancient_valleys_then_froze_dry",
+        &|| early_wet_mars_carved_ancient_valleys_then_froze_dry(&body),
+    )]);
+}
+
+/// F445: Early-wet Mars runs its coarse-loop rivers through its early wet era (driven by its
+/// luminosity, pressure and liquid histories) and carves fine-grid fossil valley networks at
+/// the close of that wet era, while keeping its planetary dichotomy and post-drying Tharsis
+/// shields intact and standing as a cold dry polar-capped desert today.
+fn early_wet_mars_carved_ancient_valleys_then_froze_dry(body: &Body) {
+    let g = &body.graph;
+    let lo = &body.out.loop_output;
+    let fin = &body.out.finish;
+    let age = g.f64("body.age");
+    let radius = g.f64("body.radius");
+
+    // 1. Coarse loop had an early wet era that ended billions of years before the present.
+    let w = lo.rivers.as_ref().expect("Early-wet Mars loop rivers");
+    assert!(
+        (0.3..=1.5).contains(&w.wet_gyr),
+        "wet duration {:.2} Gyr",
+        w.wet_gyr
+    );
+    assert!(
+        w.last_wet_gyr < age - 2.0,
+        "dried out too late: {:.2} Gyr",
+        w.last_wet_gyr
+    );
+    assert!(w.years_solved >= 2, "years solved {}", w.years_solved);
+    assert!(w.cut > 1e15, "loop cut {:.3e} m³", w.cut);
+    let held: f64 = w.held.iter().sum();
+    assert!(held < 1e12, "sediment still held at loop end: {held:.3e} m³");
+
+    // 2. Loop rivers integrated ancient drainage over the coarse terrain toward the wet-era sea.
+    let last = &lo.keyframes.last().expect("last keyframe").layers;
+    let ground = last.height();
+    let area = 4.0 * std::f64::consts::PI * radius * radius;
+    let wet_level = ground.fill_level(radius, w.wet_layer_m * area);
+    let wet_sea: Vec<bool> = ground
+        .as_slice()
+        .iter()
+        .map(|&h| (h as f64) < wet_level - LEVEL_TOLERANCE)
+        .collect();
+    let unworn: Vec<f32> = (0..ground.as_slice().len())
+        .map(|k| ground.as_slice()[k] + w.lowered.get(k).copied().unwrap_or(0.0))
+        .collect();
+    let closed_of = |h: &[f32]| {
+        crate::rivers::route(
+            lo.grid,
+            h,
+            &wet_sea,
+            (&w.shed, &w.gain),
+            (radius, w.density),
+        )
+        .summary
+        .closed
+    };
+    let (before, after) = (closed_of(&unworn), closed_of(ground.as_slice()));
+    assert!(
+        after < before,
+        "loop rivers failed to integrate drainage: {before:.3} -> {after:.3}"
+    );
+
+    // 3. Present-day surface is cold and dry with polar H2O caps, while the dichotomy and
+    //    younger Tharsis shields survive intact.
+    assert_eq!(g.str("volatiles.working_liquid"), "none");
+    assert!(fin.sea_level.is_nan() && fin.ocean_fraction == 0.0);
+    let h2o_cap_laid: f64 = fin
+        .caps
+        .iter()
+        .filter(|c| c.ice.species == "H2O")
+        .map(|c| c.laid)
+        .sum();
+    assert!(h2o_cap_laid > 20.0, "H2O cap laid {h2o_cap_laid:.2} m");
+    let (_, hi_max) = fin.height.min_max();
+    assert!(
+        hi_max > 20_000.0,
+        "young Tharsis shields damaged: max height {hi_max:.0} m"
+    );
+    let (mut n_sum, mut n_a, mut s_sum, mut s_a) = (0.0, 0.0, 0.0, 0.0);
+    for (k, &h) in fin.height.as_slice().iter().enumerate() {
+        let d = fin.grid.center(fin.grid.cell(k));
+        let lat = d[2].asin().to_degrees();
+        let a = fin.grid.cell_area(fin.grid.cell(k));
+        if (30.0..70.0).contains(&lat) {
+            n_sum += h as f64 * a;
+            n_a += a;
+        } else if (-45.0..15.0).contains(&lat) {
+            s_sum += h as f64 * a;
+            s_a += a;
+        }
+    }
+    let (north_mean, south_mean) = (n_sum / n_a, s_sum / s_a);
+    println!(
+        "Early-wet Mars: wet {:.2}..{:.2} Gyr ({} climate years), loop cut {:.1}M km³, closed {before:.3}->{after:.3}; north {north_mean:+.0} m vs highlands {south_mean:+.0} m, max {hi_max:.0} m; fossil cut {:.0} km³",
+        w.first_wet_gyr,
+        w.last_wet_gyr,
+        w.years_solved,
+        w.cut / 1e15,
+        fin.erosion.map_or(0.0, |e| e.cut / 1e9)
+    );
+    assert!(
+        north_mean < -1_000.0 && south_mean > 500.0,
+        "dichotomy erased: north {north_mean:+.0} m, south {south_mean:+.0} m"
+    );
+
+    // 4. Fossil fine-grid fluvial erosion carved resolved valleys at the close of the wet era.
+    let fossil = fin
+        .erosion
+        .expect("fossil fine-grid erosion at close of wet era");
+    assert!(fossil.cut > 1e13, "fossil cut {:.3e} m³", fossil.cut);
+    assert!(fossil.laid > 0.0, "fossil laid {:.3e} m³", fossil.laid);
+    assert_eq!(fossil.over, 0.0, "fossil over {:.3e} m³", fossil.over);
 }
 
 /// Venus's run, read by each check of it.
