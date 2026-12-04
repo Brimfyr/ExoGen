@@ -279,9 +279,10 @@ pub struct FinishOutput {
     /// and its warmest and coldest tenth by area; none without an air.
     pub air_profiles: Vec<crate::climate::AirProfile>,
     /// The rivers and the lakes of the year's runoff over the terrain (F277), where it has
-    /// water, and what the rivers' erosion moved (F278).
+    /// water, what the rivers' erosion moved (F278), and what warm-based glaciers eroded (F447).
     pub rivers: Option<crate::rivers::Rivers>,
     pub erosion: Option<crate::fluvial::Erosion>,
+    pub glacial_erosion: Option<climate_pass::GlacialErosionSummary>,
     /// The ground's year in brief under the rivers and the lakes (F435), where it has water.
     pub ground: Option<crate::ground::Brief>,
     /// Ray brightening, 0 to 1.
@@ -487,7 +488,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 270;
+pub const FINISH_VERSION: u64 = 271;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -3330,6 +3331,7 @@ pub fn finish(
         air_profiles: hydro.air_profiles,
         rivers: hydro.rivers,
         erosion: hydro.erosion.or(fossil_erosion),
+        glacial_erosion: hydro.glacial_erosion,
         ground: hydro.ground,
         rays,
         sea_level,

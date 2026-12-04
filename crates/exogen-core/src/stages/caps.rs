@@ -24,14 +24,33 @@ use crate::grid::projection::sample_monotone;
 use crate::grid::{CubeSphere, lon_lat_from_direction};
 use crate::params::ParamGraph;
 
-/// A cap the inventory laid (F241): its ice, its thickness on the finish's grid, m, the ice
-/// it holds, m of the body's global layer of its liquid, and of that what the sea gave.
+/// SIA state snapshot kept on a laid cap for post-settlement warm-based glacial erosion (F447).
+#[derive(Clone, Debug)]
+pub struct SiaSnapshot {
+    pub grid: CubeSphere,
+    pub bed: Vec<f32>,
+    pub thickness: Vec<f32>,
+    pub t_surf: Vec<f32>,
+    pub mass_balance: Vec<f32>,
+    pub sea: Vec<bool>,
+    pub sea_frozen: Vec<bool>,
+    pub fastest_sliding_m_yr: f64,
+}
+
+/// A cap the inventory laid (F241, F447): its ice, its thickness on the finish's grid, m, the ice
+/// it holds, m of the body's global layer of its liquid, of that what the sea gave, any floating
+/// ice shelf it feeds over frozen bays (m on the SIA grid), coastal calving & shelf-inflow fluxes
+/// (km^3/yr), and its SIA snapshot for glacial erosion.
 #[derive(Clone, Debug)]
 pub struct Cap {
     pub ice: Ice,
     pub thickness: Field<f32>,
     pub laid: f64,
     pub from_sea: f64,
+    pub shelf: Option<Field<f32>>,
+    pub calving_km3_yr: f64,
+    pub shelf_inflow_km3_yr: f64,
+    pub sia: Option<SiaSnapshot>,
 }
 
 impl Cap {
@@ -58,12 +77,16 @@ pub struct Turned {
 /// cell's year peaks at its own height and slope than at its place's, K (F282); the climate's
 /// year-mean temperature on its own grid, K, and the heat the air exchanges with the ground
 /// per kelvin, W/m²/K, which set the share of the sunlight a slope faces its temperature
-/// keeps (F237, F427); and the sea's full level the traps' heights stand above, m, not
-/// finite without a sea, its ground then above the datum.
+/// keeps (F237, F427); the sea's full level the traps' heights stand above, m, not finite
+/// without a sea; and (F447) optional year-mean temperature, annual precipitation (kg m^-2 yr^-1),
+/// and perennial sea-ice state for grounded SIA glacier flow, calving fronts, and floating shelves.
 pub struct Fine<'a> {
     pub warmer: Option<&'a Field<f32>>,
     pub facing: Option<(&'a Field<f32>, f64)>,
     pub datum: f64,
+    pub mean_temp: Option<&'a Field<f32>>,
+    pub precip: Option<&'a Field<f32>>,
+    pub seas: Option<&'a crate::climate::Seas>,
 }
 
 /// An ice's density, kg/m³.
@@ -159,11 +182,47 @@ pub fn lay(
     // The least volatile first, its triple point the warmest.
     ices.sort_by(|a, b| b.0.volatile.t_triple.total_cmp(&a.0.volatile.t_triple));
     let grid = layers.grid;
+    let sia_grid = CubeSphere::new(grid.face_size().min(GLACIER_SIA_FACE_SIZE));
+    let same_grid = grid == sia_grid;
     let whole = 4.0 * std::f64::consts::PI * radius * radius;
-    let areas: Vec<f64> = (0..grid.cell_count())
+    let fine_areas: Vec<f64> = (0..grid.cell_count())
         .map(|k| grid.cell_area(grid.cell(k)) * radius * radius)
         .collect();
+    let mesh = crate::glaciers::SiaMesh::new(sia_grid, radius);
+    let sia_n = sia_grid.cell_count();
     let coarse = traps.grid();
+    let heat_flux = graph.f64("interior.surface_heat_flux").max(0.0);
+    let body_mean_t = graph
+        .f64("atmosphere.surface_temperature_mean")
+        .max(COSMIC_BACKGROUND_K);
+    let airless = graph.f64("atmosphere.surface_pressure") <= 0.0;
+    let seas = fine.and_then(|f| f.seas);
+    let mean_temp_field = fine
+        .and_then(|f| f.mean_temp)
+        .or_else(|| fine.and_then(|f| f.facing.map(|(m, _)| m)));
+    let precip_field = fine.and_then(|f| f.precip);
+    let warmer_sia_field = warmer.map(|w| {
+        if same_grid {
+            w.clone()
+        } else {
+            crate::climate::coarsen(w, sia_grid)
+        }
+    });
+    let sea_level_now = if datum.is_finite() {
+        // Read the actual liquid surface level from any wet cell so settled sea-level drops apply.
+        layers
+            .liquid
+            .as_slice()
+            .iter()
+            .enumerate()
+            .find(|&(_, &l)| l > 0.0)
+            .map(|(k, &l)| layers.height().as_slice()[k] as f64 + l as f64)
+            .unwrap_or(datum)
+    } else {
+        f64::NAN
+    };
+    let year_s = 365.25 * 86_400.0;
+    let body_year_s = graph.f64("orbit.year").max(1.0);
     let mut caps = Vec::new();
     for (ice, rank, stands) in ices {
         let gel = inventory.get(ice.species).copied().unwrap_or(0.0);
@@ -195,13 +254,13 @@ pub fn lay(
             });
         // The ground's shape the grid resolves above the datum (F423), the caps already laid
         // on it: a cell's own relief at its scale decides neither its height nor its slope.
-        let land: Vec<f32> = layers
+        let land_fine: Vec<f32> = layers
             .liquid
             .as_slice()
             .iter()
             .map(|&l| if l > 0.0 { 0.0 } else { 1.0 })
             .collect();
-        let above: Vec<f32> = ground
+        let above_fine: Vec<f32> = ground
             .as_slice()
             .iter()
             .map(|&h| {
@@ -213,62 +272,125 @@ pub fn lay(
                 }
             })
             .collect();
-        let resolved = crate::shares::shape_of(&grid, &above, &land);
-        let resolved = Field::from_fn(grid, |c, _| resolved[grid.index(c)]);
+        let resolved_fine_vec = crate::shares::shape_of(&grid, &above_fine, &land_fine);
+        let resolved_fine = Field::from_fn(grid, |c, _| resolved_fine_vec[grid.index(c)]);
+        // Coarsen resolved terrain, ocean depth, and land mask onto `sia_grid` when `grid` is finer.
+        let (resolved_sia, bed_sia, sea_sia, water_depth_sia) = if same_grid {
+            let bed: Vec<f64> = (0..sia_n)
+                .map(|k| {
+                    let r = resolved_fine_vec[k] as f64;
+                    if datum.is_finite() { datum + r } else { r }
+                })
+                .collect();
+            let sea: Vec<bool> = land_fine.iter().map(|&l| l <= 0.0).collect();
+            let depth: Vec<f64> = layers
+                .liquid
+                .as_slice()
+                .iter()
+                .map(|&l| (l as f64).max(0.0))
+                .collect();
+            (resolved_fine.clone(), bed, sea, depth)
+        } else {
+            let land_field = Field::from_fn(grid, |c, _| land_fine[grid.index(c)]);
+            let land_c = crate::climate::coarsen(&land_field, sia_grid);
+            let res_c = crate::climate::coarsen(&resolved_fine, sia_grid);
+            let depth_c = crate::climate::coarsen(&layers.liquid, sia_grid);
+            let bed: Vec<f64> = (0..sia_n)
+                .map(|k| {
+                    let r = res_c.as_slice()[k] as f64;
+                    if datum.is_finite() { datum + r } else { r }
+                })
+                .collect();
+            let sea: Vec<bool> = land_c.as_slice().iter().map(|&l| l < 0.5).collect();
+            let depth: Vec<f64> = depth_c
+                .as_slice()
+                .iter()
+                .map(|&l| (l as f64).max(0.0))
+                .collect();
+            (res_c, bed, sea, depth)
+        };
+        let sea_frozen_sia: Vec<bool> = (0..sia_n)
+            .into_par_iter()
+            .map(|k| {
+                if !sea_sia[k] {
+                    return false;
+                }
+                let d = sia_grid.center(sia_grid.cell(k));
+                seas.is_some_and(|s| s.cover_at(d) >= 0.9)
+            })
+            .collect();
         let own_trap = OwnTrap {
             table,
             grows,
             coarse,
             rank: &rank,
-            resolved: &resolved,
+            resolved: &resolved_sia,
             scale_height,
             radius,
             facing: fine.and_then(|f| f.facing),
         };
-        // Each cell's own trap on the finer grid; where its ice may stand, coldest first.
-        // Its place's warmest read by the monotone cubic (F291): read bilinearly, the edge where
-        // the ice may stand kinked at the climate's cells where their warmest hovers at its
-        // melting.
-        let mut ranks: Vec<(usize, f64)> = (0..grid.cell_count())
+        let warmer_sia = warmer_sia_field.as_ref();
+        // Evaluate trap rank on every land cell of `sia_grid` (used for both Nye seeding and
+        // SIA fixed-inventory vapour/frost forcing).
+        let trap_vals: Vec<f64> = (0..sia_n)
+            .into_par_iter()
+            .map(|k| {
+                if sea_sia[k] {
+                    return f64::NAN;
+                }
+                let c = sia_grid.cell(k);
+                own_trap.at(c, sia_grid.center(c))
+            })
+            .collect();
+        // Candidate cells where the ice may initially accumulate (coldest first).
+        let mut ranks: Vec<(usize, f64)> = (0..sia_n)
             .into_par_iter()
             .filter_map(|k| {
-                if layers.liquid.as_slice()[k] > 0.0 {
+                if sea_sia[k] {
                     return None;
                 }
-                let c = grid.cell(k);
-                let d = grid.center(c);
-                let own = match warmer {
+                let c = sia_grid.cell(k);
+                let d = sia_grid.center(c);
+                let own = match warmer_sia {
                     Some(w) if by_heat => w.as_slice()[k],
                     _ => 0.0,
                 };
                 if melts && sample_monotone(&coarse, &stands, d) - own < 0.0 {
                     return None;
                 }
-                let rank = own_trap.at(c, d);
-                rank.is_finite().then_some((k, rank))
+                let r = trap_vals[k];
+                r.is_finite().then_some((k, r))
             })
             .collect();
         ranks.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         if ranks.is_empty() {
             continue;
         }
+        // Build the Nye plastic initial seed on `sia_grid` (provides a fast, near-equilibrium
+        // starting dome for SIA flow on both continental sheets and polar volatile caps).
+        let ground_sia = Field::from_fn(sia_grid, |c, _| {
+            let k = sia_grid.index(c);
+            if sea_sia[k] && sea_level_now.is_finite() {
+                sea_level_now as f32
+            } else {
+                bed_sia[k] as f32
+            }
+        });
         let rise = (2.0 * CAP_YIELD_STRESS / (rho * gravity)).sqrt();
-        let held = |t: &[f32]| -> f64 { t.iter().zip(&areas).map(|(&t, a)| t as f64 * a).sum() };
-        let shape = |n: usize| profile(grid, &ground, &ranks[..n], rise, radius, wanted);
-        // The fewest coldest places whose caps hold the inventory: a liquid's ice that covers
-        // all the ground it may holds what it can, and ice that may cover every place
-        // spreads over all of them only if no fewer hold it.
-        let everywhere = ranks.len() == grid.cell_count();
+        let held_sia =
+            |t: &[f32]| -> f64 { t.iter().zip(&mesh.area).map(|(&t, a)| t as f64 * a).sum() };
+        let shape = |n: usize| profile(sia_grid, &ground_sia, &ranks[..n], rise, radius, wanted);
+        let everywhere = ranks.len() == sia_n;
         let all = shape(ranks.len());
-        let (mut thickness, n) = if (!everywhere && held(&all) <= wanted)
-            || (everywhere && held(&shape(ranks.len() - 1)) < wanted)
+        let (mut seed_h, _) = if (!everywhere && held_sia(&all) <= wanted)
+            || (everywhere && held_sia(&shape(ranks.len() - 1)) < wanted)
         {
             (all, ranks.len())
         } else {
             let (mut lo, mut hi) = (0, ranks.len());
             while hi - lo > 1 {
                 let mid = (lo + hi) / 2;
-                if held(&shape(mid)) >= wanted {
+                if held_sia(&shape(mid)) >= wanted {
                     hi = mid;
                 } else {
                     lo = mid;
@@ -276,28 +398,305 @@ pub fn lay(
             }
             (shape(hi), hi)
         };
-        let volume = held(&thickness);
+        let seed_vol = held_sia(&seed_h);
+        if seed_vol <= 0.0 {
+            continue;
+        }
+        let seed_scale = (wanted.min(seed_vol) / seed_vol) as f32;
+        for t in &mut seed_h {
+            *t *= seed_scale;
+        }
+        let initial_h: Vec<f64> = seed_h.iter().map(|&t| t as f64).collect();
+
+        // Local annual mean bedrock temperature on `sia_grid` (unclamped for PDD ablation,
+        // clamped at `t_melt` for ice-column Glen fluidity & basal thermal check).
+        let rheo = crate::glaciers::Rheology::for_species(ice.species);
+        let t_mean_bed: Vec<f64> = (0..sia_n)
+            .into_par_iter()
+            .map(|k| {
+                let c = sia_grid.cell(k);
+                let d = sia_grid.center(c);
+                let base_t = match mean_temp_field {
+                    Some(m) => sample_monotone(&m.grid(), m.as_slice(), d) as f64,
+                    None if by_heat => {
+                        let stand_val = sample_monotone(&coarse, &stands, d) as f64;
+                        (ice.volatile.t_triple - stand_val).min(body_mean_t)
+                    }
+                    None => body_mean_t,
+                };
+                let adj = match warmer_sia {
+                    Some(w) => w.as_slice()[k] as f64,
+                    None => 0.0,
+                };
+                (base_t + adj).max(COSMIC_BACKGROUND_K)
+            })
+            .collect();
+        let t_surf_sia: Vec<f64> = t_mean_bed.iter().map(|&t| t.min(rheo.t_melt)).collect();
+        let lapse_rate = if airless {
+            0.0
+        } else {
+            graph.f64("climate.lapse_rate").max(0.0)
+        };
+
+        // Build unified SIA mass-balance forcing:
+        // - Working liquid (`melts`): snowfall + PDD ablation with ice-surface elevation lapse rate,
+        //   calving fronts at open coasts, and floating-shelf outflow over perennial sea ice.
+        // - Bulk frost (`grows`): closed inventory linear frost growth rate `-own_trap / (rho * year)`.
+        // - Trace volatile (`!melts && !grows`): closed inventory Ingersoll vapour exchange.
+        let liq_density = if sea_level_now.is_finite() {
+            seas.map_or(ice.volatile.liquid_density, |s| s.ocean.water)
+        } else {
+            ice.volatile.liquid_density
+        };
+        let (sia_res, mb_for_erosion): (crate::glaciers::SiaResult, Vec<f64>) = if melts {
+            let ref_vp = crate::params::derive::physics::vapour_pressure(ice.volatile, 255.0)
+                .max(1e-30);
+            let t_max_bed: Vec<f64> = (0..sia_n)
+                .into_par_iter()
+                .map(|k| {
+                    let c = sia_grid.cell(k);
+                    let d = sia_grid.center(c);
+                    let own = warmer_sia.map_or(0.0, |w| w.as_slice()[k] as f64);
+                    let tm = ice.volatile.t_triple
+                        - (sample_monotone(&coarse, &stands, d) as f64 - own);
+                    tm.max(t_mean_bed[k])
+                })
+                .collect();
+            let precip_sia: Vec<f64> = (0..sia_n)
+                .into_par_iter()
+                .map(|k| {
+                    if sea_sia[k] {
+                        return 0.0;
+                    }
+                    let d = sia_grid.center(sia_grid.cell(k));
+                    match precip_field {
+                        Some(p) => sample_monotone(&p.grid(), p.as_slice(), d).max(0.0) as f64,
+                        None => {
+                            let vp = crate::params::derive::physics::vapour_pressure(
+                                ice.volatile,
+                                t_surf_sia[k],
+                            );
+                            let scale = (vp / ref_vp).clamp(0.15, 3.0);
+                            GLACIER_FALLBACK_ACCUM_M_YR * rho * scale
+                        }
+                    }
+                })
+                .collect();
+            let cfg = crate::glaciers::SiaConfig {
+                gravity,
+                heat_flux,
+                sea_level: sea_level_now,
+                liquid_density: liq_density,
+                rheology: rheo,
+                span_yr: GLACIER_MELT_SPAN_YR,
+                steps: GLACIER_SIA_STEPS,
+                max_volume: Some(wanted),
+            };
+            let res = mesh.solve(
+                &bed_sia,
+                &sea_sia,
+                &sea_frozen_sia,
+                &t_surf_sia,
+                &initial_h,
+                &crate::glaciers::SiaBalance::OpenPdd {
+                    t_mean: &t_mean_bed,
+                    t_max: &t_max_bed,
+                    precip: &precip_sia,
+                    lapse_rate,
+                    t_melt: ice.volatile.t_triple,
+                },
+                &cfg,
+            );
+            let mb_settled: Vec<f64> = (0..sia_n)
+                .map(|k| {
+                    if sea_sia[k] {
+                        0.0
+                    } else {
+                        let cool = lapse_rate * res.thickness[k];
+                        crate::glaciers::annual_mass_balance(
+                            t_mean_bed[k] - cool,
+                            t_max_bed[k] - cool,
+                            precip_sia[k],
+                            rho,
+                            ice.volatile.t_triple,
+                        )
+                    }
+                })
+                .collect();
+            (res, mb_settled)
+        } else if grows {
+            let rate_m_s: Vec<f64> = trap_vals
+                .iter()
+                .map(|&r| {
+                    if r.is_finite() {
+                        -r / (rho * body_year_s)
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let cfg = crate::glaciers::SiaConfig {
+                gravity,
+                heat_flux,
+                sea_level: sea_level_now,
+                liquid_density: liq_density,
+                rheology: rheo,
+                span_yr: GLACIER_VOLATILE_SPAN_YR,
+                steps: GLACIER_SIA_STEPS,
+                max_volume: None,
+            };
+            let res = mesh.solve(
+                &bed_sia,
+                &sea_sia,
+                &sea_frozen_sia,
+                &t_surf_sia,
+                &initial_h,
+                &crate::glaciers::SiaBalance::FixedLinear {
+                    rate: &rate_m_s,
+                    wanted_volume: wanted,
+                },
+                &cfg,
+            );
+            (res, rate_m_s)
+        } else {
+            let rt = ice.volatile.r_specific * body_mean_t.max(1.0);
+            let exchange_kg = if airless {
+                (1.0 / (std::f64::consts::TAU * rt)).sqrt()
+            } else {
+                AIR_EXCHANGE_COEFFICIENT * SURFACE_WIND_SPEED / rt
+            };
+            let exchange_m_s_pa = exchange_kg / rho;
+            let cfg = crate::glaciers::SiaConfig {
+                gravity,
+                heat_flux,
+                sea_level: sea_level_now,
+                liquid_density: liq_density,
+                rheology: rheo,
+                span_yr: GLACIER_VOLATILE_SPAN_YR,
+                steps: GLACIER_SIA_STEPS,
+                max_volume: None,
+            };
+            let res = mesh.solve(
+                &bed_sia,
+                &sea_sia,
+                &sea_frozen_sia,
+                &t_surf_sia,
+                &initial_h,
+                &crate::glaciers::SiaBalance::FixedVapour {
+                    ln_p_sat: &trap_vals,
+                    exchange_m_s_pa,
+                    wanted_volume: wanted,
+                },
+                &cfg,
+            );
+            (res, vec![0.0; sia_n])
+        };
+
+        // Equilibrate floating ice shelves fed by grounding-line outflow over frozen bays.
+        let shelf_field = if melts && sea_level_now.is_finite() {
+            if let Some(seas_ref) = seas {
+                let basal_melt =
+                    seas_ref.ocean.base_flux / (rho * seas_ref.ocean.latent.max(1.0));
+                let shelf_h = mesh.spread_shelves(
+                    &sea_sia,
+                    &sea_frozen_sia,
+                    &sia_res.shelf_inflow,
+                    &sia_res.thickness,
+                    &water_depth_sia,
+                    &t_surf_sia,
+                    seas_ref.ocean.freezing,
+                    gravity,
+                    (seas_ref.ocean.water, rho),
+                    &rheo,
+                    basal_melt,
+                );
+                let has_shelf = shelf_h.iter().any(|&v| v > 1e-2);
+                has_shelf.then(|| {
+                    let mut f = Field::new(sia_grid);
+                    for (dst, &src) in f.as_mut_slice().iter_mut().zip(&shelf_h) {
+                        *dst = src as f32;
+                    }
+                    f
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // Prolongate SIA surface elevation onto `grid` over fine resolved terrain (exact copy
+        // when `grid == sia_grid`).
+        let mut thickness: Vec<f32> = if same_grid {
+            sia_res.thickness.iter().map(|&v| v as f32).collect()
+        } else {
+            prolongate_surface(
+                sia_grid,
+                grid,
+                &bed_sia,
+                &sea_sia,
+                &sia_res.thickness,
+                &resolved_fine_vec,
+                &land_fine,
+                datum,
+            )
+        };
+
+        let volume: f64 = thickness
+            .iter()
+            .zip(&fine_areas)
+            .map(|(&t, &a)| t as f64 * a)
+            .sum();
         if volume <= 0.0 {
             continue;
         }
-        // Just the inventory: the profile's shape, its thickness scaled to it.
-        let kept = wanted.min(volume);
-        let scale = (kept / volume) as f32;
-        for t in thickness.iter_mut() {
-            *t *= scale;
+        // Strict volatile inventory conservation for closed caps (`!melts`) and upper-bound clamp
+        // for open working-liquid sheets (`melts`).
+        let kept = if !melts { wanted } else { wanted.min(volume) };
+        if (!melts && (volume - wanted).abs() > 1e-9 * wanted) || (melts && volume > wanted) {
+            let scale = (kept / volume) as f32;
+            for t in &mut thickness {
+                *t *= scale;
+            }
         }
-        for (ice_layer, t) in layers.ice.as_mut_slice().iter_mut().zip(&thickness) {
+        for (ice_layer, &t) in layers.ice.as_mut_slice().iter_mut().zip(&thickness) {
             *ice_layer += t;
         }
         let laid = kept * rho / ice.volatile.liquid_density / whole;
+        let calving_km3_yr: f64 = sia_res.calving_flux.iter().sum::<f64>() * year_s / 1e9;
+        let shelf_inflow_km3_yr: f64 = sia_res.shelf_inflow.iter().sum::<f64>() * year_s / 1e9;
+        let fastest_sliding_m_yr = sia_res
+            .sliding
+            .iter()
+            .fold(0.0f64, |a, &v| a.max(v * year_s));
         if std::env::var_os("EXOGEN_DEBUG").is_some() {
             let thickest = thickness.iter().cloned().fold(0.0f32, f32::max);
+            let covered_area: f64 = thickness
+                .iter()
+                .zip(&fine_areas)
+                .filter(|&(&t, _)| t > 0.0)
+                .map(|(_, &a)| a)
+                .sum();
+            let covered_cells = thickness.iter().filter(|&&t| t > 0.0).count();
+            let shelf_max = shelf_field
+                .as_ref()
+                .map_or(0.0f32, |f| f.min_max().1);
             eprintln!(
-                "caps: {} lays {laid:.3} m of its {gel:.3} m over {n} places, {:.2}% of the body, at most {thickest:.0} m thick",
+                "caps: {} lays {laid:.3} m of its {gel:.3} m over {covered_cells} places, {:.2}% of the body, at most {thickest:.0} m thick (SIA max slide {fastest_sliding_m_yr:.1} m/yr, calve {calving_km3_yr:.0} km³/yr, shelf inflow {shelf_inflow_km3_yr:.0} km³/yr, shelf max {shelf_max:.0} m)",
                 ice.species,
-                100.0 * ranks[..n].iter().map(|r| areas[r.0]).sum::<f64>() / whole
+                100.0 * covered_area / whole
             );
         }
+        let sia_snap = (fastest_sliding_m_yr > 1e-4).then(|| SiaSnapshot {
+            grid: sia_grid,
+            bed: bed_sia.iter().map(|&v| v as f32).collect(),
+            thickness: sia_res.thickness.iter().map(|&v| v as f32).collect(),
+            t_surf: t_surf_sia.iter().map(|&v| v as f32).collect(),
+            mass_balance: mb_for_erosion.iter().map(|&v| v as f32).collect(),
+            sea: sea_sia,
+            sea_frozen: sea_frozen_sia,
+            fastest_sliding_m_yr,
+        });
         let mut field = Field::new(grid);
         field.as_mut_slice().copy_from_slice(&thickness);
         caps.push(Cap {
@@ -305,9 +704,96 @@ pub fn lay(
             thickness: field,
             laid,
             from_sea: if melts { laid } else { 0.0 },
+            shelf: shelf_field,
+            calving_km3_yr,
+            shelf_inflow_km3_yr,
+            sia: sia_snap,
         });
     }
     caps
+}
+
+/// Prolongate SIA ice surface elevation `s = bed_sia + h_sia` from `sia_grid` onto fine `grid`
+/// over the fine resolved bed `resolved_fine` (F447): interpolates ice surface elevation ONLY
+/// across iced coarse corners (preventing ice from climbing bare mountain walls) and excludes
+/// ocean corners from the land-ice coverage fraction (so glaciers run at full thickness right up
+/// to open-sea calving fronts and shelf grounding lines).
+#[allow(clippy::too_many_arguments)]
+fn prolongate_surface(
+    sia_grid: CubeSphere,
+    fine_grid: CubeSphere,
+    bed_sia: &[f64],
+    sea_sia: &[bool],
+    h_sia: &[f64],
+    resolved_fine: &[f32],
+    land_fine: &[f32],
+    datum: f64,
+) -> Vec<f32> {
+    let n_fine = fine_grid.cell_count();
+    let f_sia = sia_grid.face_size() as i32;
+    let tangents = fine_grid.center_tangents();
+    (0..n_fine)
+        .into_par_iter()
+        .map(|kf| {
+            if land_fine[kf] <= 0.0 {
+                return 0.0;
+            }
+            let d = CubeSphere::center_from(fine_grid.cell(kf), &tangents);
+            let (c, fx, fy) = sia_grid.locate(d);
+            // Bilinear stencil in cell-center coordinates `(x - 0.5, y - 0.5)`.
+            let u = fx - 0.5;
+            let v = fy - 0.5;
+            let i0 = u.floor() as i32;
+            let j0 = v.floor() as i32;
+            let tx = (u - i0 as f64).clamp(0.0, 1.0);
+            let ty = (v - j0 as f64).clamp(0.0, 1.0);
+            let di0 = i0 - c.i as i32;
+            let dj0 = j0 - c.j as i32;
+            let mut w_land = 0.0;
+            let mut w_ice = 0.0;
+            let mut s_sum = 0.0;
+            for (dy, wy) in [(0, 1.0 - ty), (1, ty)] {
+                for (dx, wx) in [(0, 1.0 - tx), (1, tx)] {
+                    let w = wx * wy;
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let ni = c.i as i32 + di0 + dx;
+                    let nj = c.j as i32 + dj0 + dy;
+                    let nb = if (0..f_sia).contains(&ni) && (0..f_sia).contains(&nj) {
+                        crate::grid::Cell {
+                            face: c.face,
+                            i: ni as u32,
+                            j: nj as u32,
+                        }
+                    } else {
+                        sia_grid.neighbor(c, di0 + dx, dj0 + dy)
+                    };
+                    let idx = sia_grid.index(nb);
+                    if sea_sia[idx] {
+                        continue;
+                    }
+                    w_land += w;
+                    let hi = h_sia[idx];
+                    if hi > 1e-3 {
+                        w_ice += w;
+                        s_sum += w * (bed_sia[idx] + hi);
+                    }
+                }
+            }
+            if w_ice <= 1e-6 || w_land <= 1e-6 {
+                return 0.0;
+            }
+            let land_ice_frac = (w_ice / w_land).clamp(0.0, 1.0);
+            let s_ice = s_sum / w_ice;
+            let bed_f = if datum.is_finite() {
+                datum + resolved_fine[kf] as f64
+            } else {
+                resolved_fine[kf] as f64
+            };
+            ((s_ice - bed_f).max(0.0) * land_ice_frac) as f32
+        })
+        .collect()
 }
 
 /// The surface the caps stand on and their margins rise from (F287): the ground, and over the
@@ -1151,6 +1637,9 @@ pub(crate) mod tests {
                 warmer: Some(w),
                 facing: None,
                 datum: f64::NAN,
+                mean_temp: None,
+                precip: None,
+                seas: None,
             });
             let caps = lay(&graph, &mut layers, &traps, &[], fine.as_ref());
             let Some(water) = caps.iter().find(|c| c.ice.species == "H2O") else {

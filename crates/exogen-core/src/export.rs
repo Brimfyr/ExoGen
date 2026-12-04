@@ -223,10 +223,11 @@ pub struct WavesInfo {
     pub coast_exceeded_most_m: f64,
 }
 
-/// The coasts the waves work (F430): the share of the cells on the land beside the sea under ice
-/// or without waves, behind beaches, standing, cut into cliffs in loose ground and in rock; the
-/// median and the most of the platforms and the cliffs where the waves cut, m; and what they
-/// cut, km³.
+/// The coasts the waves work (F430) and the glaciers meet (F447): the share of the cells on the
+/// land beside the sea without waves, behind beaches, standing, cut into cliffs in loose ground
+/// and in rock, glacier calving fronts, and ice-shelf grounding lines; the median and the most of
+/// the wave-cut platforms and cliffs and of the glacier calving cliff freeboards, m; and what the
+/// waves cut, km³.
 #[derive(Serialize)]
 pub struct CoastInfo {
     pub cells: usize,
@@ -235,10 +236,14 @@ pub struct CoastInfo {
     pub standing_share: f64,
     pub loose_cliff_share: f64,
     pub rock_cliff_share: f64,
+    pub calving_share: f64,
+    pub shelf_share: f64,
     pub platform_median_m: f64,
     pub platform_most_m: f64,
     pub cliff_median_m: f64,
     pub cliff_most_m: f64,
+    pub calving_cliff_median_m: f64,
+    pub calving_cliff_most_m: f64,
     pub cut_km3: f64,
 }
 
@@ -1811,16 +1816,20 @@ pub fn export(
         most(&coast_maps[0]),
         most(&coast_maps[1]),
         most(&coast_maps[2]),
-        crate::cliffs::COAST_ROCK_CLIFF as f64,
+        crate::cliffs::COAST_SHELF as f64,
     ];
     let coast_channels = || {
         [
             ("R", "the width of the platform the waves cut", "m"),
-            ("G", "the height of the cliff behind the platform", "m"),
+            (
+                "G",
+                "the height of the cliff behind the platform, or glacier calving/shelf freeboard",
+                "m",
+            ),
             ("B", "the width of the beach before the cliff", "m"),
             (
                 "A",
-                "the coast's kind: 0 none, 1 behind a beach, 2 standing, 3 a cliff in loose ground, 4 a cliff in rock",
+                "the coast's kind: 0 none, 1 behind a beach, 2 standing, 3 a cliff in loose ground, 4 a cliff in rock, 5 a glacier calving front, 6 an ice-shelf grounding line",
                 "",
             ),
         ]
@@ -1835,7 +1844,7 @@ pub fn export(
         })
         .collect::<Vec<_>>()
     };
-    let coast_units = "the coasts the waves work at the sea's level (F430), on the land's cells beside the sea, each pixel the most of the cells in it: R the width of the platform the waves cut, m; G the height of the cliff behind it, m; B the width of the beach before it, m; A the coast's kind, 0 none (under ice or without waves), 1 behind a beach, 2 standing, 3 a cliff in loose ground, 4 a cliff in rock; all zero without waves; the platforms lie below the cells, context for the detail pass";
+    let coast_units = "the coasts the waves work (F430) and the glaciers meet (F447) at the sea's level, on the land's cells beside the sea, each pixel the most of the cells in it: R the width of the platform the waves cut, m; G the height of the cliff behind it or the glacier calving/shelf freeboard, m; B the width of the beach before it, m; A the coast's kind, 0 none, 1 behind a beach, 2 standing, 3 a cliff in loose ground, 4 a cliff in rock, 5 a glacier calving front, 6 an ice-shelf grounding line; the platforms lie below the cells, context for the detail pass";
     write_exr_channels(
         &settings.dir.join("coast.exr"),
         (width, height_px),
@@ -2203,10 +2212,14 @@ pub fn export(
             standing_share: s.shares[crate::cliffs::COAST_STANDING as usize],
             loose_cliff_share: s.shares[crate::cliffs::COAST_LOOSE_CLIFF as usize],
             rock_cliff_share: s.shares[crate::cliffs::COAST_ROCK_CLIFF as usize],
+            calving_share: s.shares[crate::cliffs::COAST_CALVING as usize],
+            shelf_share: s.shares[crate::cliffs::COAST_SHELF as usize],
             platform_median_m: s.platform_median,
             platform_most_m: s.platform_most,
             cliff_median_m: s.cliff_median,
             cliff_most_m: s.cliff_most,
+            calving_cliff_median_m: s.calving_cliff_median,
+            calving_cliff_most_m: s.calving_cliff_most,
             cut_km3: s.cut / 1e9,
         }
     });
@@ -2447,6 +2460,37 @@ pub fn export(
         stage_outputs.insert(format!("cap_{species}_from_sea_m"), cap.from_sea);
         stage_outputs.insert(format!("cap_{species}_fraction"), covered / whole);
         stage_outputs.insert(format!("cap_{species}_thickest_m"), thickest as f64);
+        if cap.calving_km3_yr > 0.0 {
+            stage_outputs.insert(format!("cap_{species}_calving_km3_yr"), cap.calving_km3_yr);
+        }
+        if cap.shelf_inflow_km3_yr > 0.0 {
+            stage_outputs.insert(
+                format!("cap_{species}_shelf_inflow_km3_yr"),
+                cap.shelf_inflow_km3_yr,
+            );
+        }
+        if let Some(shelf) = &cap.shelf {
+            stage_outputs.insert(
+                format!("cap_{species}_shelf_thickest_m"),
+                shelf.min_max().1 as f64,
+            );
+        }
+    }
+    if let Some(g) = out.glacial_erosion {
+        stage_outputs.insert("glacial_erosion_cut_km3".to_string(), g.cut_km3);
+        stage_outputs.insert(
+            "glacial_erosion_moraine_land_km3".to_string(),
+            g.moraine_land_km3,
+        );
+        stage_outputs.insert(
+            "glacial_erosion_moraine_sea_km3".to_string(),
+            g.moraine_sea_km3,
+        );
+        stage_outputs.insert("glacial_erosion_deepest_cut_m".to_string(), g.deepest_cut_m);
+        stage_outputs.insert(
+            "glacial_erosion_fastest_sliding_m_yr".to_string(),
+            g.fastest_sliding_m_yr,
+        );
     }
     let sidecar = Sidecar {
         exogen_version: crate::VERSION.to_string(),

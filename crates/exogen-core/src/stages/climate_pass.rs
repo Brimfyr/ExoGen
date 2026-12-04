@@ -240,13 +240,33 @@ pub(crate) fn run_climate_and_caps(
         let theirs = downscale.apply(&cycle.max, &place, level);
         Field::from_fn(grid, |c, _| own.get(c) - theirs.get(c))
     };
-    // What the caps read of the ground's own climate on the finer grid (F427): its warmth at
+    // F447: coarse orographic precipitation on the SIA grid (kg m^-2 yr^-1) to feed working-liquid
+    // grounded glacier snow accumulation with real rain shadows and wet windward slopes.
+    let sia_grid = CubeSphere::new(grid.face_size().min(GLACIER_SIA_FACE_SIZE));
+    let precip_sia: Option<Field<f32>> = water_air.as_ref().and_then(|air| {
+        let coarse_grid = climate.temperature.grid();
+        let place_h = loop_rivers::place_heights(&cycle, &above, coarse_grid);
+        let drains = loop_rivers::drains_of(graph, (grid, body_radius), air, layers, &cycle, full_sea);
+        let m = cycle.moisture_over(air, &place_h, Some(&drains))?;
+        let above_sia = if grid == sia_grid {
+            above.clone()
+        } else {
+            crate::climate::coarsen(&above, sia_grid)
+        };
+        let shape = crate::shares::over_cells(&sia_grid, above_sia.as_slice());
+        let shape_field = Field::from_fn(sia_grid, |c, _| shape[sia_grid.index(c)]);
+        Some(m.fields(&shape_field, body_radius)[0].clone())
+    });
+    // What the caps read of the ground's own climate on the finer grid (F427, F447): its warmth at
     // its own height and slope, the share of the sunlight a slope faces its temperature keeps,
-    // and the datum the traps' heights stand above.
+    // the datum the traps' heights stand above, annual mean temperature, precipitation, and sea ice.
     let fine = caps::Fine {
         warmer: Some(&warmer),
         facing: Some((&climate.temperature, downscale.exchange)),
         datum: full_sea,
+        mean_temp: Some(&cycle.mean),
+        precip: precip_sia.as_ref(),
+        seas: cycle.seas.as_ref(),
     };
     let bare_ice = layers.ice.clone();
     let mut laid = caps::lay(graph, layers, &traps, &[], Some(&fine));
@@ -379,8 +399,18 @@ pub(crate) fn run_climate_and_caps(
     }
 }
 
-/// Output of the finishing pass's post-caps climate, moisture, clouds, waves, fluvial erosion,
-/// coasts and groundwater rivers/lakes stage.
+/// Summary of warm-based sliding glacial erosion in the finishing pass (F447).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GlacialErosionSummary {
+    pub cut_km3: f64,
+    pub moraine_land_km3: f64,
+    pub moraine_sea_km3: f64,
+    pub deepest_cut_m: f64,
+    pub fastest_sliding_m_yr: f64,
+}
+
+/// Output of the finishing pass's post-caps climate, moisture, clouds, waves, glacial & fluvial
+/// erosion, coasts and groundwater rivers/lakes stage.
 pub(crate) struct HydrologyOut {
     pub height: Field<f32>,
     pub temperature_range: (f64, f64),
@@ -395,6 +425,7 @@ pub(crate) struct HydrologyOut {
     pub cloud_summary: Option<crate::climate::CloudSummary>,
     pub air_profiles: Vec<crate::climate::AirProfile>,
     pub waves: Option<crate::waves::Waves>,
+    pub glacial_erosion: Option<GlacialErosionSummary>,
     pub erosion: Option<crate::fluvial::Erosion>,
     pub coast: Option<crate::cliffs::Coast>,
     pub rivers: Option<crate::rivers::Rivers>,
@@ -546,6 +577,16 @@ pub(crate) fn run_hydrology(
         }
         raised
     });
+    // F447: warm-based sliding glacial erosion, overdeepened fjords, terminal/lateral moraines,
+    // and flexural rebound (Herman et al. 2015), run before fluvial erosion so rivers drain out
+    // of carved glacial troughs and around newly deposited moraines.
+    let glacial_erosion = run_glacial_erosion(graph, (grid, body_radius), layers, state);
+    if glacial_erosion.is_some_and(|g| g.moraine_sea_km3 > 0.0 || g.cut_km3 > 0.0)
+        && state.sea_level.is_finite()
+    {
+        (state.sea_level, state.ocean_fraction) =
+            hydrosphere_fill(graph, layers, taken(&state.laid));
+    }
     // The loose cover before the rivers' erosion, against which what it laid is read (F430).
     let cover_before = waves.as_ref().map(|_| layers.regolith.as_slice().to_vec());
     let erosion = land_water.as_ref().map(|(shed, gain, sea, density)| {
@@ -613,8 +654,9 @@ pub(crate) fn run_hydrology(
     }
     // The cliffs the waves cut at the liquid's level and the platforms at their feet (F430),
     // through the span the finish holds the liquid at its level: what the rivers laid before
-    // them through it their beaches, what they cut laid at their feet.
-    let coast = match (&waves, &land_water, &cover_before) {
+    // them through it their beaches, what they cut laid at their feet; and (F447) glacier
+    // calving fronts at open coasts and ice-shelf grounding lines beside frozen bays.
+    let mut coast = match (&waves, &land_water, &cover_before) {
         (Some(w), Some((.., density)), Some(before)) if state.sea_level.is_finite() => {
             let laid: Vec<f32> = layers
                 .regolith
@@ -623,7 +665,7 @@ pub(crate) fn run_hydrology(
                 .zip(before)
                 .map(|(&now, &then)| (now - then).max(0.0))
                 .collect();
-            let coast = crate::cliffs::cut(
+            Some(crate::cliffs::cut(
                 grid,
                 layers,
                 &laid,
@@ -631,42 +673,91 @@ pub(crate) fn run_hydrology(
                 (state.sea_level, body_radius),
                 crate::cliffs::rock_strength(graph.str("materials.bedrock")),
                 (*density, graph.f64("body.gravity")),
-            );
-            if std::env::var_os("EXOGEN_DEBUG").is_some() {
-                let s = coast.summary();
-                let mut covers: Vec<f32> = (0..coast.coastal.len())
-                    .filter(|&k| coast.coastal[k])
-                    .map(|k| layers.regolith.as_slice()[k])
-                    .collect();
-                covers.sort_by(f32::total_cmp);
-                let covered = covers.iter().filter(|&&c| c > 0.0).count();
-                eprintln!(
-                    "cliffs: of {} cells on the coast, {:.1}% under ice or without waves, {:.1}% beaches, {:.1}% standing, {:.1}% cliffs in loose ground, {:.1}% in rock; platforms {:.0} m in the median where cut, {:.0} at most; cliffs {:.1} m, {:.1} at most; {:.3} km³ cut and laid at their feet; {:.1}% of the coast's cells under a loose cover, {:.1} m in its median",
-                    s.cells,
-                    100.0 * s.shares[0],
-                    100.0 * s.shares[1],
-                    100.0 * s.shares[2],
-                    100.0 * s.shares[3],
-                    100.0 * s.shares[4],
-                    s.platform_median,
-                    s.platform_most,
-                    s.cliff_median,
-                    s.cliff_most,
-                    s.cut / 1e9,
-                    100.0 * covered as f64 / covers.len().max(1) as f64,
-                    covers
-                        .iter()
-                        .filter(|&&c| c > 0.0)
-                        .nth(covered / 2)
-                        .copied()
-                        .unwrap_or(0.0)
-                );
-            }
-            Some(coast)
+            ))
+        }
+        _ if state.sea_level.is_finite() && !state.laid.is_empty() => {
+            Some(crate::cliffs::Coast::from_layers(grid, layers))
         }
         _ => None,
     };
-    let height = if erosion.is_some() || coast.is_some() {
+    if let (Some(c), true) = (&mut coast, state.sea_level.is_finite() && !state.laid.is_empty()) {
+        let n = grid.cell_count();
+        let sea_frozen: Vec<bool> = match state.cycle.seas.as_ref() {
+            Some(seas) => {
+                use rayon::prelude::*;
+                let tangents = grid.center_tangents();
+                (0..n)
+                    .into_par_iter()
+                    .map(|k| {
+                        layers.liquid.as_slice()[k] > 0.0
+                            && seas.cover_at(CubeSphere::center_from(grid.cell(k), &tangents))
+                                >= 0.9
+                    })
+                    .collect()
+            }
+            None => vec![false; n],
+        };
+        let working = caps::liquid_species(graph.str("volatiles.working_liquid"));
+        let species = state
+            .laid
+            .iter()
+            .find(|cap| working.contains(&cap.ice.species))
+            .or_else(|| state.laid.first())
+            .map_or("H2O", |cap| cap.ice.species);
+        let rheo = crate::glaciers::Rheology::for_species(species);
+        let gravity = graph.f64("body.gravity");
+        let rho_w = state.cycle.seas.as_ref().map_or_else(
+            || {
+                land_water
+                    .as_ref()
+                    .map_or(SEA_WATER_DENSITY, |(_, _, _, d)| *d)
+            },
+            |s| s.ocean.water,
+        );
+        c.classify_glacier_coasts(
+            grid,
+            layers,
+            state.sea_level,
+            &sea_frozen,
+            (rheo.density, rho_w),
+            rheo.calving_cliff_limit(gravity),
+        );
+    }
+    if let (Some(c), true) = (&coast, std::env::var_os("EXOGEN_DEBUG").is_some()) {
+        let s = c.summary();
+        let mut covers: Vec<f32> = (0..c.coastal.len())
+            .filter(|&k| c.coastal[k])
+            .map(|k| layers.regolith.as_slice()[k])
+            .collect();
+        covers.sort_by(f32::total_cmp);
+        let covered = covers.iter().filter(|&&v| v > 0.0).count();
+        eprintln!(
+            "cliffs: of {} cells on the coast, {:.1}% none, {:.1}% beaches, {:.1}% standing, {:.1}% loose cliffs, {:.1}% rock cliffs, {:.1}% calving fronts (cliff {:.1} m median, {:.1} m max), {:.1}% shelf grounding lines; wave platforms {:.0} m median, {:.0} m max; wave cliffs {:.1} m, {:.1} m max; {:.3} km³ cut; {:.1}% loose cover, {:.1} m median",
+            s.cells,
+            100.0 * s.shares[0],
+            100.0 * s.shares[1],
+            100.0 * s.shares[2],
+            100.0 * s.shares[3],
+            100.0 * s.shares[4],
+            100.0 * s.shares[5],
+            s.calving_cliff_median,
+            s.calving_cliff_most,
+            100.0 * s.shares[6],
+            s.platform_median,
+            s.platform_most,
+            s.cliff_median,
+            s.cliff_most,
+            s.cut / 1e9,
+            100.0 * covered as f64 / covers.len().max(1) as f64,
+            covers
+                .iter()
+                .filter(|&&v| v > 0.0)
+                .nth(covered / 2)
+                .copied()
+                .unwrap_or(0.0)
+        );
+    }
+    let height = if glacial_erosion.is_some() || erosion.is_some() || coast.is_some() {
         layers.height()
     } else {
         height
@@ -774,6 +865,7 @@ pub(crate) fn run_hydrology(
         cloud_summary,
         air_profiles,
         waves,
+        glacial_erosion,
         erosion,
         coast,
         rivers,
@@ -941,7 +1033,7 @@ pub(crate) fn run_downscale(
         }
     }
     // The ices that come and go through the year (F246): each one's window at each cell.
-    let (cryosphere, cryosphere_ice, cryosphere_ices, cryosphere_snapshot) =
+    let (mut cryosphere, cryosphere_ice, cryosphere_ices, cryosphere_snapshot) =
         match &state.cycle.cryosphere {
             Some(cryo) => {
                 let frost_density = state
@@ -1034,6 +1126,72 @@ pub(crate) fn run_downscale(
         None => Field::new(grid),
     };
 
+    // F447: fold floating ice shelves fed by grounded glaciers over frozen bays into `sea_ice`
+    // (kg m^-2) and perennial sea-ice peak thickness (`cryosphere[2]`, m) at full finish resolution.
+    if sea_level.is_finite() {
+        let shelves: Vec<(&Field<f32>, f64)> = state
+            .laid
+            .iter()
+            .filter_map(|cap| {
+                cap.shelf
+                    .as_ref()
+                    .map(|f| (f, caps::ice_density(cap.ice.species)))
+            })
+            .collect();
+        if !shelves.is_empty() {
+            let padded: Vec<(CubeSphere, crate::grid::projection::PaddedField, f64)> = shelves
+                .into_iter()
+                .map(|(f, rho)| {
+                    (
+                        f.grid(),
+                        crate::grid::projection::PaddedField::new(&f.grid(), f.as_slice()),
+                        rho,
+                    )
+                })
+                .collect();
+            let tangents = grid.center_tangents();
+            let sea_ice_sl = sea_ice.as_mut_slice();
+            let liq_sl = layers.liquid.as_slice();
+            let [ref freeze_f, ref melt_f, ref mut peak_f, _] = cryosphere;
+            let freeze_sl = freeze_f.as_slice();
+            let melt_sl = melt_f.as_slice();
+            let peak_sl = peak_f.as_mut_slice();
+            let mut shelf_max_m = 0.0f64;
+            let mut shelf_area = 0.0f64;
+            for k in 0..grid.cell_count() {
+                if liq_sl[k] <= 0.0 || sea_ice_sl[k] <= 0.0 {
+                    continue;
+                }
+                let c = grid.cell(k);
+                let d = CubeSphere::center_from(c, &tangents);
+                let mut add_m = 0.0f64;
+                let mut add_mass = 0.0f64;
+                for (sg, pad, rho) in &padded {
+                    let h = crate::grid::projection::sample_bilinear(sg, pad, d).max(0.0) as f64;
+                    if h > 1e-2 {
+                        add_m += h;
+                        add_mass += h * rho;
+                    }
+                }
+                if add_m > 1e-2 {
+                    sea_ice_sl[k] += add_mass as f32;
+                    if freeze_sl[k] == 0.0 && melt_sl[k] >= 1.0 {
+                        peak_sl[k] += add_m as f32;
+                    }
+                    shelf_max_m = shelf_max_m.max(add_m);
+                    shelf_area += grid.cell_area(c);
+                }
+            }
+            if std::env::var_os("EXOGEN_DEBUG").is_some() && shelf_max_m > 0.0 {
+                eprintln!(
+                    "shelves: floating ice shelves over {:.2}% of the body, up to {:.0} m thick",
+                    100.0 * shelf_area / (4.0 * std::f64::consts::PI),
+                    shelf_max_m
+                );
+            }
+        }
+    }
+
     DownscaleOut {
         temperature,
         temperature_min,
@@ -1125,4 +1283,217 @@ pub(super) fn cycled_traps(
         .zip(mean)
         .map(|((ice, present), mean)| caps::Cycled { ice, present, mean })
         .collect()
+}
+
+/// F447: warm-based sliding glacial erosion, overdeepened coastal fjords, terminal/lateral
+/// moraines, marine morainal banks, and flexural isostatic rebound on `layers` (Herman et al.
+/// 2015). Runs only for laid caps with active basal sliding (`fastest_sliding_m_yr > 1e-4`),
+/// preserving exact eroded-to-deposited rock mass balance across resolution transfer.
+fn run_glacial_erosion(
+    graph: &ParamGraph,
+    (grid, body_radius): (CubeSphere, f64),
+    layers: &mut LayerSet,
+    state: &ClimateAndCaps,
+) -> Option<GlacialErosionSummary> {
+    let sliding_caps: Vec<&caps::Cap> = state
+        .laid
+        .iter()
+        .filter(|cap| cap.sia.as_ref().is_some_and(|s| s.fastest_sliding_m_yr > 1e-4))
+        .collect();
+    if sliding_caps.is_empty() {
+        return None;
+    }
+    let started = std::time::Instant::now();
+    let gravity = graph.f64("body.gravity");
+    let heat_flux = graph.f64("interior.surface_heat_flux").max(0.0);
+    let rock_strength = crate::cliffs::rock_strength(graph.str("materials.bedrock"));
+    let hold = stress::StressField::flexural_wavelength(
+        graph.f64("interior.elastic_thickness"),
+        gravity,
+    );
+    let (crust, mantle) = if ice::is_ice_surface(graph) {
+        (DENSITY_CRUST_ICE, DENSITY_ICE)
+    } else {
+        (DENSITY_CRUST_ROCK, DENSITY_ROCK)
+    };
+    let rebound = crust / mantle;
+    let n_fine = grid.cell_count();
+    let fine_face_areas = grid.face_areas();
+    let per_face = fine_face_areas.len();
+    let r2 = body_radius * body_radius;
+    let fine_area = |k: usize| fine_face_areas[k % per_face] * r2;
+
+    let mut cut_fine = vec![0.0f64; n_fine];
+    let mut moraine_fine = vec![0.0f64; n_fine];
+    let mut summary = GlacialErosionSummary::default();
+
+    for cap in sliding_caps {
+        let Some(snap) = cap.sia.as_ref() else {
+            continue;
+        };
+        let sia_grid = snap.grid;
+        let mesh = crate::glaciers::SiaMesh::new(sia_grid, body_radius);
+        let rheo = crate::glaciers::Rheology::for_species(cap.ice.species);
+        let liq_density = state
+            .cycle
+            .seas
+            .as_ref()
+            .map_or(cap.ice.volatile.liquid_density, |s| s.ocean.water);
+        let cfg = crate::glaciers::SiaConfig {
+            gravity,
+            heat_flux,
+            sea_level: state.sea_level,
+            liquid_density: liq_density,
+            rheology: rheo,
+            span_yr: GLACIER_MELT_SPAN_YR,
+            steps: GLACIER_SIA_STEPS,
+            max_volume: None,
+        };
+        let mut bed: Vec<f64> = snap.bed.iter().map(|&v| v as f64).collect();
+        let mut h: Vec<f64> = snap.thickness.iter().map(|&v| v as f64).collect();
+        let t_surf: Vec<f64> = snap.t_surf.iter().map(|&v| v as f64).collect();
+        let mb: Vec<f64> = snap.mass_balance.iter().map(|&v| v as f64).collect();
+        let eroded = mesh.erode(
+            &mut bed,
+            &snap.sea,
+            &snap.sea_frozen,
+            &t_surf,
+            &mut h,
+            &mb,
+            &cfg,
+            rock_strength,
+            GLACIER_EROSION_SPAN_YR,
+            GLACIER_EROSION_STEPS,
+        );
+        summary.fastest_sliding_m_yr = summary
+            .fastest_sliding_m_yr
+            .max(eroded.fastest_sliding_m_yr);
+        if eroded.total_cut <= 0.0 {
+            continue;
+        }
+        summary.cut_km3 += eroded.total_cut / 1e9;
+        summary.moraine_land_km3 += eroded.total_moraine_land / 1e9;
+        summary.moraine_sea_km3 += eroded.total_moraine_sea / 1e9;
+        summary.deepest_cut_m = summary.deepest_cut_m.max(eroded.deepest_cut);
+
+        // Transfer coarse `cut` and `moraine` fields cleanly onto the fine finishing grid while
+        // preserving exact global rock volume across land and sea.
+        if sia_grid == grid {
+            for k in 0..n_fine {
+                cut_fine[k] += eroded.cut[k];
+                moraine_fine[k] += eroded.moraine[k];
+            }
+        } else {
+            let cut_c: Vec<f32> = eroded.cut.iter().map(|&v| v as f32).collect();
+            let mor_land_c: Vec<f32> = eroded
+                .moraine
+                .iter()
+                .zip(&snap.sea)
+                .map(|(&v, &s)| if !s { v as f32 } else { 0.0 })
+                .collect();
+            let mor_sea_c: Vec<f32> = eroded
+                .moraine
+                .iter()
+                .zip(&snap.sea)
+                .map(|(&v, &s)| if s { v as f32 } else { 0.0 })
+                .collect();
+            let pad_cut = crate::grid::projection::PaddedField::new(&sia_grid, &cut_c);
+            let pad_ml = crate::grid::projection::PaddedField::new(&sia_grid, &mor_land_c);
+            let pad_ms = crate::grid::projection::PaddedField::new(&sia_grid, &mor_sea_c);
+            let tangents = grid.center_tangents();
+            let liq = layers.liquid.as_slice();
+            let cap_ice = cap.thickness.as_slice();
+
+            let mut loc_cut = vec![0.0f64; n_fine];
+            let mut loc_ml = vec![0.0f64; n_fine];
+            let mut loc_ms = vec![0.0f64; n_fine];
+            let (mut sum_cut, mut sum_ml, mut sum_ms) = (0.0, 0.0, 0.0);
+            for k in 0..n_fine {
+                let d = CubeSphere::center_from(grid.cell(k), &tangents);
+                let a = fine_area(k);
+                if liq[k] <= 0.0 {
+                    if cap_ice[k] > 0.0 {
+                        let v = crate::grid::projection::sample_bilinear(&sia_grid, &pad_cut, d)
+                            .max(0.0) as f64;
+                        loc_cut[k] = v;
+                        sum_cut += v * a;
+                    }
+                    let ml = crate::grid::projection::sample_bilinear(&sia_grid, &pad_ml, d)
+                        .max(0.0) as f64;
+                    loc_ml[k] = ml;
+                    sum_ml += ml * a;
+                } else {
+                    let ms = crate::grid::projection::sample_bilinear(&sia_grid, &pad_ms, d)
+                        .max(0.0) as f64;
+                    loc_ms[k] = ms;
+                    sum_ms += ms * a;
+                }
+            }
+            let s_cut = if sum_cut > 0.0 {
+                eroded.total_cut / sum_cut
+            } else {
+                0.0
+            };
+            let s_ml = if sum_ml > 0.0 {
+                eroded.total_moraine_land / sum_ml
+            } else {
+                0.0
+            };
+            let s_ms = if sum_ms > 0.0 {
+                eroded.total_moraine_sea / sum_ms
+            } else {
+                0.0
+            };
+            for k in 0..n_fine {
+                cut_fine[k] += loc_cut[k] * s_cut;
+                moraine_fine[k] += loc_ml[k] * s_ml + loc_ms[k] * s_ms;
+            }
+        }
+    }
+
+    if summary.cut_km3 <= 0.0 {
+        return None;
+    }
+
+    // Flexural isostatic rebound for net eroded rock mass (smoothed over flexural wavelength).
+    let cell = grid.delta() * body_radius;
+    let mut net_loss = Field::new(grid);
+    for k in 0..n_fine {
+        net_loss.as_mut_slice()[k] = (cut_fine[k] - moraine_fine[k]) as f32;
+    }
+    let lift = crate::stages::relaxation::low_pass(&net_loss, cell, hold);
+
+    let bedrock = layers.bedrock.as_mut_slice();
+    let regolith = layers.regolith.as_mut_slice();
+    let liquid = layers.liquid.as_mut_slice();
+    for k in 0..n_fine {
+        bedrock[k] += (rebound * lift[k] as f64) as f32;
+        let cut = cut_fine[k];
+        if cut > 0.0 {
+            let from_reg = (regolith[k] as f64).min(cut);
+            regolith[k] = ((regolith[k] as f64) - from_reg).max(0.0) as f32;
+            bedrock[k] -= (cut - from_reg) as f32;
+        }
+        let laid = moraine_fine[k];
+        if laid > 0.0 {
+            regolith[k] += laid as f32;
+            if liquid[k] > 0.0 {
+                liquid[k] = ((liquid[k] as f64) - laid).max(0.0) as f32;
+            }
+        }
+    }
+
+    if std::env::var_os("EXOGEN_DEBUG").is_some() {
+        eprintln!(
+            "glaciers: eroded {:.0} km³ through {:.1} Myr (deepest trough {:.0} m, max sliding {:.1} m/yr), laying {:.0} km³ in land moraines and {:.0} km³ on the seafloor; {:.1} s",
+            summary.cut_km3,
+            GLACIER_EROSION_SPAN_YR / 1e6,
+            summary.deepest_cut_m,
+            summary.fastest_sliding_m_yr,
+            summary.moraine_land_km3,
+            summary.moraine_sea_km3,
+            started.elapsed().as_secs_f64()
+        );
+    }
+    Some(summary)
 }

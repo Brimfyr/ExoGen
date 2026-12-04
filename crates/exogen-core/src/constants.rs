@@ -3196,22 +3196,86 @@ pub const SEA_ICE_STRENGTH_DECAY: f64 = 20.0;
 pub const SEA_ICE_PRESSURE_RELAXATION: f64 = 1.7;
 pub const SEA_ICE_PRESSURE_SWEEPS: usize = 200;
 pub const SEA_ICE_PRESSURE_TOLERANCE: f64 = 1e-4;
-/// F446: Glen's flow law for polycrystalline volatile ices, strain rate = A(T) tau^n
-/// (Glen 1955; Cuffey and Paterson 2010, Table 3.4 for water ice: n = 3, A* = 3.5e-25 Pa^-3 s^-1
-/// at T* = 263.15 K, activation energy Q = 60 kJ/mol below T* and 115 kJ/mol above; Durham et al.
-/// 1999 / Turbet et al. 2017 for solid CO2: n = 5.6, A0 = 10^3.86 MPa^-5.6 s^-1, Q = 33 kJ/mol;
-/// Yamashita et al. 2010 / Umurhan et al. 2017 for solid N2: n = 2.2, Q = 3.5 kJ/mol).
+/// F446, F447: Glen's flow law and thermal conductivities for polycrystalline volatile ices,
+/// strain rate = A(T) tau^n:
+/// - H2O (Cuffey and Paterson 2010, Table 3.4): n = 3, A* = 3.5e-25 Pa^-3 s^-1 at T* = 263.15 K,
+///   Q = 60 kJ/mol below T* and 115 kJ/mol above, k = 2.1 W/m/K, Clausius-Clapeyron pressure-
+///   melting slope 7.42e-8 K/Pa.
+/// - CO2 (Durham et al. 1999; Turbet et al. 2017): n = 5.6, A0 = 10^3.86 MPa^-5.6 s^-1
+///   (A* = 2.5396e-39 Pa^-5.6 s^-1 at T* = 194.65 K), Q = 33 kJ/mol, k = 0.5 W/m/K.
+/// - N2 (Yamashita et al. 2010; Umurhan et al. 2017; Scott 1976): n = 2.2,
+///   A0 = 3.73e-12 Pa^-2.2 s^-1, Q = 3.5 kJ/mol (A* = 9.969e-17 Pa^-2.2 s^-1 at T* = 40 K),
+///   k = 0.2 W/m/K.
+/// - CH4 (Eluszkiewicz and Stevenson 1990; Yamashita et al. 2010; Krupskii et al. 1979):
+///   n = 3.0, viscosity ~1e8 Pa s at 80 K and 100 kPa (A* = 5.0e-19 Pa^-3 s^-1 at T* = 80 K),
+///   Q = 10.5 kJ/mol (~14 R T_m for fcc van der Waals solids), k = 0.4 W/m/K.
+/// - NH3 (Durham et al. 1993): ammonia dihydrate n = 5.8, Q/n = 17.7 kJ/mol (Q = 102.7 kJ/mol),
+///   ~10^4 times softer than water ice at 176 K (A* = 6.9e-44 Pa^-5.8 s^-1 at T* = 176 K) and
+///   matching water ice strength near 140 K, k = 1.5 W/m/K.
 pub const GLACIER_WATER_EXPONENT: f64 = 3.0;
 pub const GLACIER_WATER_A_REF: f64 = 3.5e-25;
 pub const GLACIER_WATER_T_REF: f64 = 263.15;
 pub const GLACIER_WATER_Q_COLD: f64 = 60_000.0;
 pub const GLACIER_WATER_Q_WARM: f64 = 115_000.0;
+pub const GLACIER_WATER_K_COND: f64 = 2.1;
+pub const GLACIER_WATER_CLAPEYRON: f64 = 7.42e-8;
 pub const GLACIER_CO2_EXPONENT: f64 = 5.6;
 pub const GLACIER_CO2_A_REF: f64 = 2.5396e-39;
 pub const GLACIER_CO2_T_REF: f64 = 194.65;
 pub const GLACIER_CO2_Q: f64 = 33_000.0;
+pub const GLACIER_CO2_K_COND: f64 = 0.5;
 pub const GLACIER_N2_EXPONENT: f64 = 2.2;
+pub const GLACIER_N2_A_REF: f64 = 9.969e-17;
+pub const GLACIER_N2_T_REF: f64 = 40.0;
 pub const GLACIER_N2_Q: f64 = 3_500.0;
+pub const GLACIER_N2_K_COND: f64 = 0.2;
+pub const GLACIER_CH4_EXPONENT: f64 = 3.0;
+pub const GLACIER_CH4_A_REF: f64 = 5.0e-19;
+pub const GLACIER_CH4_T_REF: f64 = 80.0;
+pub const GLACIER_CH4_Q: f64 = 10_500.0;
+pub const GLACIER_CH4_K_COND: f64 = 0.4;
+pub const GLACIER_NH3_EXPONENT: f64 = 5.8;
+pub const GLACIER_NH3_A_REF: f64 = 6.9e-44;
+pub const GLACIER_NH3_T_REF: f64 = 176.0;
+pub const GLACIER_NH3_Q: f64 = 102_700.0;
+pub const GLACIER_NH3_K_COND: f64 = 1.5;
+/// F447: grounded Shallow-Ice Approximation (SIA) glacier flow, Weertman basal sliding,
+/// positive-degree-day ablation, calving fronts, floating ice shelves, and glacial erosion:
+/// - Solver cubesphere face size (finer finishing grids prolongate surface elevation s = b + H
+///   onto their resolved terrain so lobate valley tongues and nunataks sharpen at full resolution).
+/// - Weertman (1957) / Cuffey & Paterson (2010) basal sliding u_s = C_s f_wet(T_b) tau_b^p with
+///   p = 2, C_s = 1e-16 m s^-1 Pa^-2 (~31.5 m/yr at 100 kPa on a temperate bed), turning on
+///   smoothly within GLACIER_SLIDE_SUBMELT_K of the pressure-melting point and zero beyond
+///   GLACIER_SLIDE_CUTOFF_K below melting (cold-based beds slide and erode zero).
+/// - Positive-degree-day ice melt factor 8 mm w.e. K^-1 day^-1 (Braithwaite 1995; Hock 2003);
+///   fallback accumulation rate at 255 K where no precipitation field is supplied, m ice/yr.
+/// - Equilibration horizons (working-liquid ice sheets 50 kyr; fixed-inventory volatile caps
+///   1 Myr) stepped with geometrically growing implicit M-matrix backward-Euler steps.
+/// - Bassis and Walker (2012) brittle ice-cliff yield strength 1 MPa -> max calving freeboard
+///   tau_y / (rho_i g) (~111 m on Earth); minimum coastal glacier thickness 1 m for calving/shelf.
+/// - Herman et al. (2015, Science) glacial erosion law e_dot = K_g u_s^2 with K_g = 2.7e-7
+///   m^-1 yr (u_s in m/yr) on bedrock of compressive strength CLIFF_ROCK_STRENGTH, scaled
+///   inversely with rock strength across bodies, over GLACIER_EROSION_SPAN_YR = 1 Myr.
+pub const GLACIER_SIA_FACE_SIZE: u32 = 256;
+pub const GLACIER_SLIDE_EXPONENT: f64 = 2.0;
+pub const GLACIER_SLIDE_COEFF: f64 = 1.0e-16;
+pub const GLACIER_SLIDE_SUBMELT_K: f64 = 2.0;
+pub const GLACIER_SLIDE_CUTOFF_K: f64 = 15.0;
+pub const GLACIER_PDD_FACTOR: f64 = 8.0e-3;
+pub const GLACIER_FALLBACK_ACCUM_M_YR: f64 = 0.25;
+pub const GLACIER_MELT_SPAN_YR: f64 = 5.0e4;
+pub const GLACIER_VOLATILE_SPAN_YR: f64 = 1.0e6;
+pub const GLACIER_SIA_STEPS: usize = 48;
+pub const GLACIER_SIA_CG_ITERS: usize = 200;
+pub const GLACIER_SIA_TOL: f64 = 1e-7;
+pub const GLACIER_ICE_CLIFF_YIELD: f64 = 1.0e6;
+pub const GLACIER_CALVING_MIN_ICE_M: f64 = 1.0;
+pub const GLACIER_SHELF_SPAN_YR: f64 = 2.0e3;
+pub const GLACIER_SHELF_STEPS: usize = 24;
+pub const GLACIER_EROSION_COEFF: f64 = 2.7e-7;
+pub const GLACIER_EROSION_SPAN_YR: f64 = 1.0e6;
+pub const GLACIER_EROSION_STEPS: usize = 4;
+pub const GLACIER_EROSION_MAX_SPEED_M_YR: f64 = 300.0;
 /// F446: 2D Shallow Shelf Approximation (SSA) sea-glacier solver (Weertman 1957; Goodman and
 /// Pierrehumbert 2003; Pollard and Kasting 2005): minimum regularized strain rate, s^-1;
 /// minimum basal drag speed, m/s (ensures SPD on landless aquaplanets); outer Picard passes,

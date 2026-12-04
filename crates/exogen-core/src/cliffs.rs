@@ -36,11 +36,20 @@ pub const COAST_STANDING: u8 = 2;
 pub const COAST_LOOSE_CLIFF: u8 = 3;
 /// A cliff cut in the body's rock, its platform at its foot.
 pub const COAST_ROCK_CLIFF: u8 = 4;
+/// F447: a grounded glacier terminating in a calving ice cliff at an open liquid coast;
+/// `cliff` holds the subaerial calving cliff freeboard height, m (capped by Bassis & Walker 2012).
+pub const COAST_CALVING: u8 = 5;
+/// F447: a grounded glacier crossing its grounding line into a floating ice shelf over
+/// perennial sea ice; `cliff` holds the grounding-line shelf freeboard height, m.
+pub const COAST_SHELF: u8 = 6;
+/// Number of distinct coastal classifications (`COAST_NONE..=COAST_SHELF`).
+pub const COAST_KIND_COUNT: usize = 7;
 
-/// The coasts the waves work (F430): whether each cell of the finish's grid is on the land
-/// beside the liquid along an edge; at each, the width of the platform its waves cut, m; the
-/// height of the cliff behind it, m; the width of the beach before it, m; and its kind, one of
-/// COAST_*; none elsewhere. What they cut, m³, all laid at the cliffs' feet.
+/// The coasts the waves work (F430) and the glaciers meet (F447): whether each cell of the
+/// finish's grid is on the land beside the liquid along an edge; at each, the width of the
+/// platform its waves cut, m; the height of the cliff behind it (or calving/shelf freeboard), m;
+/// the width of the beach before it, m; and its kind, one of COAST_*; none elsewhere. What the
+/// waves cut, m³, all laid at the cliffs' feet.
 #[derive(Clone, Debug)]
 pub struct Coast {
     pub coastal: Vec<bool>,
@@ -51,26 +60,121 @@ pub struct Coast {
     pub cut: f64,
 }
 
-/// The coasts in brief (F430): the cells on the land beside the liquid; the share of them of
-/// each kind, COAST_* (the first those under ice or without waves); the median and the most
-/// of the platforms and the cliffs where the waves cut, m; and what they cut, m³.
+/// The coasts in brief (F430, F447): the cells on the land beside the liquid; the share of them
+/// of each kind, COAST_* (`0..COAST_KIND_COUNT`); the median and the most of the wave-cut
+/// platforms and cliffs, m; the median and the most of the glacier calving cliff freeboards, m;
+/// and what the waves cut, m³.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Summary {
     pub cells: usize,
-    pub shares: [f64; 5],
+    pub shares: [f64; COAST_KIND_COUNT],
     pub platform_median: f64,
     pub platform_most: f64,
     pub cliff_median: f64,
     pub cliff_most: f64,
+    pub calving_cliff_median: f64,
+    pub calving_cliff_most: f64,
     pub cut: f64,
 }
 
 impl Coast {
+    /// Create a coast classification marking all coastal land cells (for worlds with glaciers
+    /// meeting a liquid ocean even when no wave field is present).
+    pub fn from_layers(grid: CubeSphere, layers: &LayerSet) -> Self {
+        let n = grid.cell_count();
+        let sea: Vec<bool> = layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect();
+        let mut coastal = vec![false; n];
+        for k in 0..n {
+            if sea[k] {
+                continue;
+            }
+            let c = grid.cell(k);
+            let touches_sea = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|&(di, dj)| sea[grid.index(grid.neighbor(c, di, dj))]);
+            coastal[k] = touches_sea;
+        }
+        Self {
+            coastal,
+            platform: vec![0.0; n],
+            cliff: vec![0.0; n],
+            beach: vec![0.0; n],
+            kind: vec![COAST_NONE; n],
+            cut: 0.0,
+        }
+    }
+
+    /// Classify glaciated coastal cells as either open-water calving fronts (`COAST_CALVING`) or
+    /// frozen-bay ice-shelf grounding lines (`COAST_SHELF`) (F447; Bassis and Walker 2012).
+    ///
+    /// A coastal land cell holding at least `GLACIER_CALVING_MIN_ICE_M` of grounded ice beside
+    /// at least one open-water sea cell (`!sea_frozen`) becomes `COAST_CALVING` with cliff height
+    /// equal to its subaerial ice freeboard capped by `cliff_limit_m`. If every adjacent sea cell
+    /// is covered by perennial sea ice (`sea_frozen`) and the ice floats (`rho_i < rho_w`), it
+    /// becomes `COAST_SHELF` with `cliff` equal to its grounding-line freeboard.
+    pub fn classify_glacier_coasts(
+        &mut self,
+        grid: CubeSphere,
+        layers: &LayerSet,
+        sea_level: f64,
+        sea_frozen: &[bool],
+        (rho_i, rho_w): (f64, f64),
+        cliff_limit_m: f64,
+    ) {
+        if !sea_level.is_finite() || cliff_limit_m <= 0.0 {
+            return;
+        }
+        let n = grid.cell_count();
+        let height = layers.height();
+        let freeboard_ratio = if rho_w > rho_i && rho_w > 0.0 {
+            1.0 - rho_i / rho_w
+        } else {
+            0.0
+        };
+        for k in 0..n {
+            if !self.coastal[k] {
+                continue;
+            }
+            let ice = layers.ice.as_slice()[k] as f64;
+            if ice < GLACIER_CALVING_MIN_ICE_M {
+                continue;
+            }
+            let c = grid.cell(k);
+            let mut any_sea = false;
+            let mut any_open = false;
+            for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let m = grid.index(grid.neighbor(c, di, dj));
+                if layers.liquid.as_slice()[m] > 0.0 {
+                    any_sea = true;
+                    if !sea_frozen.get(m).copied().unwrap_or(false) {
+                        any_open = true;
+                    }
+                }
+            }
+            if !any_sea {
+                continue;
+            }
+            self.platform[k] = 0.0;
+            self.beach[k] = 0.0;
+            if any_open || freeboard_ratio <= 0.0 {
+                let above_sea = (height.as_slice()[k] as f64 - sea_level).max(0.0);
+                let freeboard = above_sea.min(ice).min(cliff_limit_m);
+                self.cliff[k] = freeboard as f32;
+                self.kind[k] = COAST_CALVING;
+            } else {
+                let freeboard = (freeboard_ratio * ice).min(cliff_limit_m);
+                self.cliff[k] = freeboard as f32;
+                self.kind[k] = COAST_SHELF;
+            }
+        }
+    }
+
     pub fn summary(&self) -> Summary {
         let coast: Vec<usize> = (0..self.kind.len()).filter(|&k| self.coastal[k]).collect();
-        let mut shares = [0.0f64; 5];
+        let mut shares = [0.0f64; COAST_KIND_COUNT];
         for &k in &coast {
-            shares[self.kind[k] as usize] += 1.0;
+            let idx = (self.kind[k] as usize).min(COAST_KIND_COUNT - 1);
+            shares[idx] += 1.0;
         }
         if !coast.is_empty() {
             shares.iter_mut().for_each(|s| *s /= coast.len() as f64);
@@ -80,16 +184,22 @@ impl Coast {
             .copied()
             .filter(|&k| self.platform[k] > 0.0)
             .collect();
-        let median_most = |values: &[f32]| -> (f64, f64) {
-            let mut v: Vec<f64> = cut.iter().map(|&k| values[k] as f64).collect();
+        let median_most = |cells: &[usize], values: &[f32]| -> (f64, f64) {
+            let mut v: Vec<f64> = cells.iter().map(|&k| values[k] as f64).collect();
             v.sort_by(f64::total_cmp);
             (
                 v.get(v.len() / 2).copied().unwrap_or(0.0),
                 v.last().copied().unwrap_or(0.0),
             )
         };
-        let (platform_median, platform_most) = median_most(&self.platform);
-        let (cliff_median, cliff_most) = median_most(&self.cliff);
+        let (platform_median, platform_most) = median_most(&cut, &self.platform);
+        let (cliff_median, cliff_most) = median_most(&cut, &self.cliff);
+        let calving: Vec<usize> = coast
+            .iter()
+            .copied()
+            .filter(|&k| self.kind[k] == COAST_CALVING && self.cliff[k] > 0.0)
+            .collect();
+        let (calving_cliff_median, calving_cliff_most) = median_most(&calving, &self.cliff);
         Summary {
             cells: coast.len(),
             shares,
@@ -97,6 +207,8 @@ impl Coast {
             platform_most,
             cliff_median,
             cliff_most,
+            calving_cliff_median,
+            calving_cliff_most,
             cut: self.cut,
         }
     }
