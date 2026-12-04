@@ -14,6 +14,7 @@
 //! drift carries moves between the places' seas upwind, their coasts closed to it.
 
 use crate::constants::*;
+use crate::glaciers::{OceanFace, Rheology, SeaGlacierSolver};
 use std::f64::consts::{PI, TAU};
 
 /// A boundary two places' seas share (F276): the places, west and east of it or south and
@@ -29,18 +30,30 @@ struct Face {
     coriolis: f64,
 }
 
-/// The sea ice's drift on the cycle's layout (F276): the boundaries between its places' seas,
-/// each place's sea's area, m², the boundaries about each place and whether it stands west or
-/// south of each, the sea's water and ice densities, kg/m³, the pressure the ice bore at each
-/// place through the last step, N/m, from which the next step's is found, and the drift so
-/// far: the ice's mass times its speed across the boundaries and its mass there, the time its
-/// steps took, s, their count, and their sub-steps' and sweeps'.
+/// The sea ice's drift and sea-glacier spreading on the cycle's layout (F276, F446): the
+/// boundaries between its places' seas, each place's sea's area, m², the boundaries about each
+/// place and whether it stands west or south of each, the sea's water and ice densities, kg/m³,
+/// the surface gravity, m/s², the pressure the ice bore at each place through the last step,
+/// N/m, from which the next step's is found, the 2D Shallow Shelf Approximation sea-glacier
+/// solver (Weertman 1957; Goodman and Pierrehumbert 2003), and the drift so far.
 pub struct Drift {
     faces: Vec<Face>,
     area: Vec<f64>,
     about: Vec<Vec<(usize, bool)>>,
     densities: (f64, f64),
+    gravity: f64,
     pressure: Vec<f64>,
+    glacier: SeaGlacierSolver,
+    glacier_u: Vec<f64>,
+    glacier_ice: Vec<f64>,
+    glacier_t: Vec<f64>,
+    glacier_t_eff: Vec<f64>,
+    glacier_t_base: f64,
+    glacier_max_ice: f64,
+    glacier_active: bool,
+    glacier_carried: f64,
+    glacier_held: f64,
+    glacier_solves: usize,
     carried: f64,
     held: f64,
     spent: f64,
@@ -52,11 +65,12 @@ pub struct Drift {
 impl Drift {
     /// The drift on a layout of `n_lat` latitudes and `n_lon` longitudes whose places' seas
     /// cover the shares `sea` of them, the places the shares `weight` of the sphere, on a body
-    /// of `radius` m spinning at `omega` rad/s, its sea's water and ice `densities`, kg/m³.
+    /// of `radius` m spinning at `omega` rad/s with surface gravity `gravity` m/s², its sea's
+    /// water and ice `densities`, kg/m³.
     pub fn new(
         (sea, weight): (&[f64], &[f64]),
         (n_lat, n_lon): (usize, usize),
-        (omega, radius): (f64, f64),
+        (omega, radius, gravity): (f64, f64, f64),
         densities: (f64, f64),
     ) -> Self {
         let n = n_lat * n_lon;
@@ -106,12 +120,36 @@ impl Drift {
         let area = (0..n)
             .map(|p| TAU * a * a * share(weight, p) * share(sea, p))
             .collect();
+        let ocean_faces: Vec<OceanFace> = faces
+            .iter()
+            .map(|f| OceanFace {
+                from: f.from,
+                to: f.to,
+                north: f.north,
+                length: f.length,
+                distance: f.distance,
+            })
+            .collect();
+        let glacier = SeaGlacierSolver::new((sea, weight), (n_lat, n_lon), radius, ocean_faces);
+        let glacier_u = vec![0.0; faces.len()];
         Self {
             faces,
             area,
             about,
             densities,
+            gravity,
             pressure: vec![0.0; n],
+            glacier,
+            glacier_u,
+            glacier_ice: Vec::new(),
+            glacier_t: Vec::new(),
+            glacier_t_eff: Vec::new(),
+            glacier_t_base: 0.0,
+            glacier_max_ice: 0.0,
+            glacier_active: false,
+            glacier_carried: 0.0,
+            glacier_held: 0.0,
+            glacier_solves: 0,
             carried: 0.0,
             held: 0.0,
             spent: 0.0,
@@ -133,6 +171,17 @@ impl Drift {
         (speed, self.spent, per(self.substeps), per(self.sweeps))
     }
 
+    /// The sea-glacier spreading through its steps so far (F446): mean glacier velocity across
+    /// active boundaries, m/s, and number of SSA solves performed.
+    pub fn glacier_summary(&self) -> (f64, usize) {
+        let speed = if self.glacier_held > 0.0 {
+            self.glacier_carried / self.glacier_held
+        } else {
+            0.0
+        };
+        (speed, self.glacier_solves)
+    }
+
     /// Drifts the ice `ice`, kg/m² of each place's sea, through a step of `dt` s under the
     /// wind's stress on it `stress`, N/m² east and north at each place: each boundary's free
     /// drift under the stress about it, slowed where the ice beyond it bears a pressure the
@@ -146,97 +195,187 @@ impl Drift {
     /// (M64: the snow on it), by the same shares of each place's: none where `riders` is
     /// not one to a place.
     pub fn step_with(&mut self, ice: &mut [f64], riders: &mut [f64], stress: &[[f64; 2]], dt: f64) {
+        self.step_with_glacier(ice, riders, stress, &[], 271.35, dt);
+    }
+
+    /// `step_with` combined with 2D SSA buoyancy-driven sea-glacier spreading (F446, Weertman
+    /// 1957; Goodman and Pierrehumbert 2003) using each place's ice surface temperature `t_top`, K,
+    /// and basal freezing temperature `t_base`, K. Both wind-driven pack-ice drift and viscous
+    /// sea-glacier spreading move `ice` and `riders` conservatively in one upwind advection pass.
+    pub fn step_with_glacier(
+        &mut self,
+        ice: &mut [f64],
+        riders: &mut [f64],
+        stress: &[[f64; 2]],
+        t_top: &[f64],
+        t_base: f64,
+        dt: f64,
+    ) {
         let n = self.area.len();
-        if ice.len() != n || stress.len() != n || dt <= 0.0 {
+        if ice.len() != n || dt <= 0.0 {
             return;
         }
+        let has_wind = stress.len() == n && stress.iter().any(|s| s[0] != 0.0 || s[1] != 0.0);
         let started = std::time::Instant::now();
         let (water, density) = self.densities;
-        let drag = water * SEA_ICE_WATER_DRAG;
-        let cover: Vec<f64> = ice
-            .iter()
-            .map(|&m| 1.0 - (-m.max(0.0) / SEA_ICE_COVER_MASS).exp())
-            .collect();
-        // Hibler's strength: the ice's mean thickness over the sea, weakened as its cover
-        // opens.
-        let strength: Vec<f64> = ice
-            .iter()
-            .zip(&cover)
-            .map(|(&m, &c)| {
-                SEA_ICE_STRENGTH * m.max(0.0) / density
-                    * (-SEA_ICE_STRENGTH_DECAY * (1.0 - c)).exp()
-            })
-            .collect();
-        // Each boundary's free drift across it, m/s, from the stress about it and the mass of
-        // the ice over its own area there; and how much the pressure on its two sides slows
-        // it, m/s per N/m, its drag taken at the free drift's speed.
-        let mut free = vec![0.0; self.faces.len()];
-        let mut give = vec![0.0; self.faces.len()];
-        for (f, face) in self.faces.iter().enumerate() {
-            let (p, q) = (face.from, face.to);
-            let (held, covered) = (ice[p].max(0.0) + ice[q].max(0.0), cover[p] + cover[q]);
-            if held <= 0.0 || covered <= 0.0 {
-                continue;
-            }
-            let tau = [
-                0.5 * (stress[p][0] + stress[q][0]),
-                0.5 * (stress[p][1] + stress[q][1]),
-            ];
-            let turn = held / covered * face.coriolis;
-            let (u, k) = free_drift(tau, drag, turn);
-            free[f] = if face.north { u[1] } else { u[0] };
-            let slows = k * k + turn * turn;
-            if slows > 0.0 {
-                give[f] = k / (slows * face.distance * 0.5 * covered);
+
+        // 1. Sea-glacier buoyancy spreading via 2D SSA (F446). Thick marine ice responds to the
+        // multi-year mean surface temperature (thermal skin depth ~3 m over a year), so filter
+        // short seasonal/diurnal skin swings with a 1-Earth-year thermal time constant, and reuse
+        // the cached quasi-static SSA velocity until significant ice thickness shifts by >5% or
+        // effective bulk surface temperature shifts by >5 K.
+        if self.glacier_t_eff.len() != n {
+            self.glacier_t_eff = (0..n)
+                .map(|k| t_top.get(k).copied().unwrap_or(t_base))
+                .collect();
+        } else {
+            let alpha = 1.0 - (-dt / (365.25 * 86_400.0)).exp();
+            for (k, te) in self.glacier_t_eff.iter_mut().enumerate() {
+                let tt = t_top.get(k).copied().unwrap_or(t_base);
+                *te += alpha * (tt - *te);
             }
         }
-        // The pressure the ice bears: at each place the one under which the ice its
-        // boundaries pass in and out balances, none where it would be drawn apart, its
-        // strength at most, beyond which it gives; in over-relaxed sweeps from the last
-        // step's, until no place's moves by SEA_ICE_PRESSURE_TOLERANCE of the strongest ice's
-        // strength, so that the pressure is the step's own and not the last's carried on.
-        let mut p = std::mem::take(&mut self.pressure);
-        p.resize(n, 0.0);
-        for (v, &s) in p.iter_mut().zip(&strength) {
-            *v = v.clamp(0.0, s);
-        }
-        let pressed: Vec<usize> = (0..n).filter(|&k| strength[k] > 0.0).collect();
-        let settled = SEA_ICE_PRESSURE_TOLERANCE * strength.iter().copied().fold(0.0, f64::max);
-        for _ in 0..SEA_ICE_PRESSURE_SWEEPS {
-            self.sweeps += 1;
-            let mut moved = 0.0f64;
-            for &k in &pressed {
-                let (mut out, mut stiff) = (0.0, 0.0);
-                for &(f, west) in &self.about[k] {
-                    let face = &self.faces[f];
-                    let w = free[f] - give[f] * (p[face.to] - p[face.from]);
-                    out += if west { w } else { -w } * face.length;
-                    stiff += give[f] * face.length;
+        let min_mass = SEA_GLACIER_MIN_THICKNESS_M * density;
+        let significant = (0.05 * self.glacier_max_ice).max(min_mass);
+        let cache_valid = self.glacier_active
+            && self.glacier_ice.len() == n
+            && self.glacier_t.len() == n
+            && (t_base - self.glacier_t_base).abs() <= 0.1
+            && (0..n).all(|k| {
+                if self.area[k] <= 0.0 {
+                    return true;
                 }
-                if stiff > 0.0 {
-                    let next = p[k] - SEA_ICE_PRESSURE_RELAXATION * out / stiff;
-                    let next = next.clamp(0.0, strength[k]);
-                    moved = moved.max((next - p[k]).abs());
-                    p[k] = next;
+                let old_m = self.glacier_ice[k];
+                let new_m = ice[k].max(0.0);
+                if old_m.max(new_m) < significant {
+                    return true;
+                }
+                if (new_m - old_m).abs() > 0.05 * old_m.max(significant) {
+                    return false;
+                }
+                (self.glacier_t_eff[k] - self.glacier_t[k]).abs() <= 5.0
+            });
+        let glacier_active = if cache_valid {
+            true
+        } else {
+            let active = self.glacier.solve(
+                ice,
+                (&self.glacier_t_eff, t_base),
+                self.gravity,
+                self.densities,
+                &Rheology::water(),
+                &mut self.glacier_u,
+            );
+            self.glacier_active = active;
+            if active {
+                self.glacier_t_base = t_base;
+                self.glacier_ice.resize(n, 0.0);
+                self.glacier_t.resize(n, t_base);
+                let mut max_m = 0.0f64;
+                for (k, &raw) in ice.iter().enumerate() {
+                    let m = raw.max(0.0);
+                    self.glacier_ice[k] = m;
+                    self.glacier_t[k] = self.glacier_t_eff[k];
+                    if self.area[k] > 0.0 && m > max_m {
+                        max_m = m;
+                    }
+                }
+                self.glacier_max_ice = max_m;
+                self.glacier_solves += 1;
+            }
+            active
+        };
+        if !has_wind && !glacier_active {
+            return;
+        }
+
+        // 2. Wind-driven pack-ice drift with Hibler compressive strength (F276).
+        let mut speed = if has_wind {
+            let drag = water * SEA_ICE_WATER_DRAG;
+            let cover: Vec<f64> = ice
+                .iter()
+                .map(|&m| 1.0 - (-m.max(0.0) / SEA_ICE_COVER_MASS).exp())
+                .collect();
+            let strength: Vec<f64> = ice
+                .iter()
+                .zip(&cover)
+                .map(|(&m, &c)| {
+                    SEA_ICE_STRENGTH * m.max(0.0) / density
+                        * (-SEA_ICE_STRENGTH_DECAY * (1.0 - c)).exp()
+                })
+                .collect();
+            let mut free = vec![0.0; self.faces.len()];
+            let mut give = vec![0.0; self.faces.len()];
+            for (f, face) in self.faces.iter().enumerate() {
+                let (p, q) = (face.from, face.to);
+                let (held, covered) = (ice[p].max(0.0) + ice[q].max(0.0), cover[p] + cover[q]);
+                if held <= 0.0 || covered <= 0.0 {
+                    continue;
+                }
+                let tau = [
+                    0.5 * (stress[p][0] + stress[q][0]),
+                    0.5 * (stress[p][1] + stress[q][1]),
+                ];
+                let turn = held / covered * face.coriolis;
+                let (u, k) = free_drift(tau, drag, turn);
+                free[f] = if face.north { u[1] } else { u[0] };
+                let slows = k * k + turn * turn;
+                if slows > 0.0 {
+                    give[f] = k / (slows * face.distance * 0.5 * covered);
                 }
             }
-            if moved <= settled {
-                break;
+            let mut p = std::mem::take(&mut self.pressure);
+            p.resize(n, 0.0);
+            for (v, &s) in p.iter_mut().zip(&strength) {
+                *v = v.clamp(0.0, s);
+            }
+            let pressed: Vec<usize> = (0..n).filter(|&k| strength[k] > 0.0).collect();
+            let settled = SEA_ICE_PRESSURE_TOLERANCE * strength.iter().copied().fold(0.0, f64::max);
+            for _ in 0..SEA_ICE_PRESSURE_SWEEPS {
+                self.sweeps += 1;
+                let mut moved = 0.0f64;
+                for &k in &pressed {
+                    let (mut out, mut stiff) = (0.0, 0.0);
+                    for &(f, west) in &self.about[k] {
+                        let face = &self.faces[f];
+                        let w = free[f] - give[f] * (p[face.to] - p[face.from]);
+                        out += if west { w } else { -w } * face.length;
+                        stiff += give[f] * face.length;
+                    }
+                    if stiff > 0.0 {
+                        let next = p[k] - SEA_ICE_PRESSURE_RELAXATION * out / stiff;
+                        let next = next.clamp(0.0, strength[k]);
+                        moved = moved.max((next - p[k]).abs());
+                        p[k] = next;
+                    }
+                }
+                if moved <= settled {
+                    break;
+                }
+            }
+            let wind_speed: Vec<f64> = self
+                .faces
+                .iter()
+                .enumerate()
+                .map(|(f, face)| free[f] - give[f] * (p[face.to] - p[face.from]))
+                .collect();
+            self.pressure = p;
+            wind_speed
+        } else {
+            vec![0.0; self.faces.len()]
+        };
+
+        if glacier_active {
+            for (w, &ug) in speed.iter_mut().zip(&self.glacier_u) {
+                *w += ug;
             }
         }
-        let speed: Vec<f64> = self
-            .faces
-            .iter()
-            .enumerate()
-            .map(|(f, face)| free[f] - give[f] * (p[face.to] - p[face.from]))
-            .collect();
-        self.pressure = p;
         // The ice each boundary carries from its upwind place, the share of that place's ice
         // a second, in steps that move no more than OCEAN_CFL of a place's ice, none more than
         // it holds.
         let mut leaving = vec![0.0; n];
-        let mut moving: Vec<(usize, usize, f64, f64)> = Vec::new();
-        for (face, &w) in self.faces.iter().zip(&speed) {
+        let mut moving: Vec<(usize, usize, f64, f64, f64)> = Vec::new();
+        for (f, (face, &w)) in self.faces.iter().zip(&speed).enumerate() {
             let (up, down) = if w > 0.0 {
                 (face.from, face.to)
             } else {
@@ -245,7 +384,12 @@ impl Drift {
             if w != 0.0 && self.area[up] > 0.0 {
                 let rate = w.abs() * face.length / self.area[up];
                 leaving[up] += rate;
-                moving.push((up, down, rate, w.abs()));
+                let ug = if glacier_active {
+                    self.glacier_u[f].abs()
+                } else {
+                    0.0
+                };
+                moving.push((up, down, rate, w.abs(), ug));
             }
         }
         let fastest = leaving.iter().copied().fold(0.0, f64::max);
@@ -273,12 +417,16 @@ impl Drift {
         for _ in 0..subs {
             moved.fill(0.0);
             moved_riders.fill(0.0);
-            for &(up, down, share, speed) in &moving {
+            for &(up, down, share, speed, ug) in &moving {
                 let carried = mass[up] * share;
                 moved[up] -= carried;
                 moved[down] += carried;
                 self.carried += carried * speed;
                 self.held += carried;
+                if ug > 0.0 {
+                    self.glacier_carried += carried * ug;
+                    self.glacier_held += carried;
+                }
                 if riding {
                     let rides = rode[up] * share;
                     moved_riders[up] -= rides;
@@ -391,7 +539,7 @@ mod tests {
         let mut drift = Drift::new(
             (&sea, &weight),
             (n_lat, n_lon),
-            (1.4e-4, 6.371e6),
+            (1.4e-4, 6.371e6, 9.81),
             (1_025.0, 917.0),
         );
         // Ice thinning eastward, its snow a tenth of it.
@@ -447,7 +595,7 @@ mod tests {
         let mut drift = Drift::new(
             (&sea, &weight),
             (n_lat, n_lon),
-            (0.0, a),
+            (0.0, a, 9.81),
             (1_025.0, density),
         );
         let start = 917.0;
@@ -530,7 +678,7 @@ mod tests {
         let mut drift = Drift::new(
             (&sea, &weight),
             (n_lat, n_lon),
-            (7.292e-5, 6.371e6),
+            (7.292e-5, 6.371e6, 9.81),
             (1_025.0, 917.0),
         );
         let mut ice: Vec<f64> = (0..n)
@@ -556,5 +704,169 @@ mod tests {
         for (p, &m) in ice.iter().enumerate() {
             assert!(m.is_finite() && m >= 0.0, "place {p}: {m}");
         }
+    }
+
+    /// F446: on a windless Snowball-like ocean with polar accumulation and equatorial melt
+    /// (Goodman and Pierrehumbert 2003), thick floating ice flows equatorward under its own
+    /// buoyancy via 2D SSA without wind, conserving mass (and riding snow) in a closed ocean
+    /// while leaving thin 2 m pack ice essentially stationary.
+    #[test]
+    fn thick_sea_glaciers_flow_from_poles_to_equator_without_wind_and_conserve_mass() {
+        let (n_lat, n_lon) = (37, 1);
+        let dphi = PI / (n_lat - 1) as f64;
+        let lat = |i: usize| -PI / 2.0 + dphi * i as f64;
+        let sea = vec![1.0; n_lat];
+        let weight: Vec<f64> = (0..n_lat)
+            .map(|i| {
+                let la = lat(i);
+                let (lo, hi) = (
+                    (la - 0.5 * dphi).max(-PI / 2.0),
+                    (la + 0.5 * dphi).min(PI / 2.0),
+                );
+                hi.sin() - lo.sin()
+            })
+            .collect();
+        let rho_i = 917.0;
+        let mut drift = Drift::new(
+            (&sea, &weight),
+            (n_lat, n_lon),
+            (7.292e-5, 6.371e6, 9.81),
+            (SEA_WATER_DENSITY, rho_i),
+        );
+        let area = drift.area.clone();
+        let total = |v: &[f64]| v.iter().zip(&area).map(|(m, a)| m * a).sum::<f64>();
+        let no_wind = vec![[0.0; 2]; n_lat];
+        let temps: Vec<f64> = (0..n_lat)
+            .map(|i| 255.0 - 25.0 * lat(i).sin().abs())
+            .collect();
+
+        // 1. Closed ocean conservation: a thick 500 m polar cap spreads equatorward over 500 yr
+        //    under zero wind, carrying riding snow proportionally and conserving total ice mass.
+        let mut ice: Vec<f64> = (0..n_lat)
+            .map(|i| {
+                if lat(i).abs().to_degrees() > 45.0 {
+                    500.0 * rho_i
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut snow: Vec<f64> = ice.iter().map(|&m| 0.05 * m).collect();
+        let ice_before = total(&ice);
+        let snow_before = total(&snow);
+        let yr = 365.25 * 86_400.0;
+        for _ in 0..750 {
+            drift.step_with_glacier(&mut ice, &mut snow, &no_wind, &temps, 271.35, 2.0 * yr);
+        }
+        let eq = n_lat / 2;
+        let eq_h = ice[eq] / rho_i;
+        let pole_h = ice[n_lat - 1] / rho_i;
+        let (g_speed, g_solves) = drift.glacier_summary();
+        println!(
+            "1500 yr Snowball sea-glacier spread: pole {pole_h:.1} m, equator {eq_h:.1} m, mean speed {:.1} m/yr ({g_solves} solves)",
+            g_speed * yr
+        );
+        assert!(eq_h > 30.0, "equator received too little sea-glacier ice: {eq_h:.2} m");
+        assert!(pole_h < 350.0, "polar ice did not thin by spreading: {pole_h:.2} m");
+        assert!(
+            pole_h > eq_h,
+            "spherical hoop stress broken: pole {pole_h:.1} m fell below equator {eq_h:.1} m"
+        );
+        assert!(((total(&ice) - ice_before) / ice_before).abs() < 1e-9);
+        assert!(((total(&snow) - snow_before) / snow_before).abs() < 1e-9);
+
+        // 2. Thin 2 m pack ice over 1 year with zero wind stays essentially untouched (< 1 mm).
+        let mut thin_drift = Drift::new(
+            (&sea, &weight),
+            (n_lat, n_lon),
+            (7.292e-5, 6.371e6, 9.81),
+            (SEA_WATER_DENSITY, rho_i),
+        );
+        let mut thin: Vec<f64> = (0..n_lat)
+            .map(|i| if lat(i).abs().to_degrees() > 60.0 { 2.0 * rho_i } else { 0.0 })
+            .collect();
+        let thin_start = thin.clone();
+        thin_drift.step_with_glacier(&mut thin, &mut [], &no_wind, &temps, 271.35, yr);
+        let thin_moved = thin
+            .iter()
+            .zip(&thin_start)
+            .map(|(a, b)| (a - b).abs() / rho_i)
+            .fold(0.0, f64::max);
+        assert!(thin_moved < 1e-3, "thin pack ice smeared by {thin_moved:.3e} m");
+    }
+
+    /// F446: a thick sea-glacier pile blocked directly eastward by a continental barrier spreads
+    /// laterally north and south around the obstacle into open water on its lee side without
+    /// crossing land and while conserving total ice mass (2D SSA geometry).
+    #[test]
+    fn thick_sea_glacier_spreads_laterally_around_a_blocking_coast() {
+        let (n_lat, n_lon) = (13, 16);
+        let n = n_lat * n_lon;
+        let dphi = PI / (n_lat - 1) as f64;
+        let lat = |i: usize| -PI / 2.0 + dphi * i as f64;
+        let mut sea = vec![1.0; n];
+        // Meridional land barrier across latitudes i = 5..=7 at longitude j = 4 (~5000 km).
+        for i in 5..=7 {
+            sea[i * n_lon + 4] = 0.0;
+        }
+        let weight: Vec<f64> = (0..n)
+            .map(|p| {
+                let la = lat(p / n_lon);
+                let (lo, hi) = (
+                    (la - 0.5 * dphi).max(-PI / 2.0),
+                    (la + 0.5 * dphi).min(PI / 2.0),
+                );
+                (hi.sin() - lo.sin()) / n_lon as f64
+            })
+            .collect();
+        let rho_i = 917.0;
+        let mut drift = Drift::new(
+            (&sea, &weight),
+            (n_lat, n_lon),
+            (0.0, 6.371e6, 9.81),
+            (SEA_WATER_DENSITY, rho_i),
+        );
+        let area = drift.area.clone();
+        let total = |v: &[f64]| v.iter().zip(&area).map(|(m, a)| m * a).sum::<f64>();
+        let no_wind = vec![[0.0; 2]; n];
+        let temps = vec![245.0; n];
+
+        // Thick 350 m ice pile tucked behind the west face of the barrier (j = 2..4, i = 5..=7).
+        let mut ice = vec![0.0; n];
+        for i in 5..=7 {
+            for j in 2..4 {
+                ice[i * n_lon + j] = 350.0 * rho_i;
+            }
+        }
+        let before = total(&ice);
+        let yr = 365.25 * 86_400.0;
+        for _ in 0..400 {
+            drift.step_with_glacier(&mut ice, &mut [], &no_wind, &temps, 271.35, 2.0 * yr);
+        }
+        let after = total(&ice);
+        // Land barrier cells must remain strictly zero.
+        for i in 5..=7 {
+            assert_eq!(ice[i * n_lon + 4], 0.0, "ice leaked onto land barrier");
+        }
+        // Ice must spread north & south around the barrier headlands (i = 4 and i = 8, j = 4)
+        // and reach the lee side east of the barrier (j = 5, i = 4..=8).
+        let north_headland = ice[8 * n_lon + 4] / rho_i;
+        let south_headland = ice[4 * n_lon + 4] / rho_i;
+        let lee_max = (4..=8)
+            .map(|i| ice[i * n_lon + 5] / rho_i)
+            .fold(0.0, f64::max);
+        let pile_center = ice[6 * n_lon + 3] / rho_i;
+        println!(
+            "800 yr coastal-barrier spread: pile {pile_center:.1} m, headlands N {north_headland:.1} m / S {south_headland:.1} m, lee {lee_max:.1} m"
+        );
+        assert!(pile_center < 200.0, "pile did not thin: {pile_center:.1} m");
+        assert!(north_headland > 10.0, "no flow past north headland: {north_headland:.2} m");
+        assert!(south_headland > 10.0, "no flow past south headland: {south_headland:.2} m");
+        assert!(
+            (north_headland - south_headland).abs() < 1e-2,
+            "broken N/S symmetry: {north_headland:.6} vs {south_headland:.6}"
+        );
+        assert!(lee_max > 0.5, "no lateral wrap into lee sea: {lee_max:.2} m");
+        assert!(((after - before) / before).abs() < 1e-9);
     }
 }

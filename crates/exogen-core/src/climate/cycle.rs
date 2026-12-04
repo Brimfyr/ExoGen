@@ -1356,17 +1356,21 @@ impl EnergyBalance {
         let water = ocean.map_or(0.0, |_| OCEAN_TRANSPORT_SHARE);
         let air_links = layout.air_links(self.transport, water);
         let mut inflow = vec![0.0; n];
-        // The sea ice's drift, where the year's wind is known on these places (F276).
-        let mut drift = ocean
-            .filter(|_| n > 0 && layout.n_lon > 0 && layout.wind.len() == steps * n)
-            .map(|o| {
-                let sea: Vec<f64> = places.iter().map(|p| p.sea).collect();
-                let weight: Vec<f64> = places.iter().map(|p| p.weight).collect();
-                let grid = (n / layout.n_lon, layout.n_lon);
-                let spin = (self.circulation.omega, self.circulation.radius);
-                let water = self.liquid.map_or(1_000.0, |l| l.liquid_density);
-                crate::drift::Drift::new((&sea, &weight), grid, spin, (water, o.density))
-            });
+        // The sea ice's drift and sea-glacier spreading on any ocean layout (F276, F446):
+        // wind-driven pack-ice drift runs when wind is available, while buoyancy-driven 2D SSA
+        // sea-glacier flow runs whenever thick floating marine ice develops.
+        let mut drift = ocean.filter(|_| n > 0 && layout.n_lon > 0).map(|o| {
+            let sea: Vec<f64> = places.iter().map(|p| p.sea).collect();
+            let weight: Vec<f64> = places.iter().map(|p| p.weight).collect();
+            let grid = (n / layout.n_lon, layout.n_lon);
+            let spin = (
+                self.circulation.omega,
+                self.circulation.radius,
+                self.surface_layer.gravity,
+            );
+            let water = self.liquid.map_or(1_000.0, |l| l.liquid_density);
+            crate::drift::Drift::new((&sea, &weight), grid, spin, (water, o.density))
+        });
         let (mut held, mut load) = (frost.map_or(0.0, |f| f.column), 0.0);
         if let Some(w) = warm.filter(|w| !w.places || w.rows.len() == n) {
             for (q, (r, p)) in runs.iter_mut().zip(places).enumerate() {
@@ -1405,6 +1409,13 @@ impl EnergyBalance {
         // ahead, the latest last, and the times it was (M64).
         let mut history = vec![[f64::NAN; 4]; n];
         let mut carries = vec![0; n];
+        let mut glacier_pass = 0usize;
+        let mut next_glacier_year = 2 * window;
+        let mut glacier_years_advanced = 0.0f64;
+        let mut sea_inflow_sum = vec![0.0; n];
+        let mut sea_melt_sum = vec![0.0; n];
+        let mut sea_stress_sum = vec![[0.0; 2]; n];
+        let ice_drag = (VON_KARMAN / (WIND_REFERENCE_HEIGHT / ICE_ROUGHNESS).ln()).powi(2);
         let seas = runs.iter().any(|r| r.sea.is_some());
         let most = match seas {
             true => years.max(self.ice_years),
@@ -1413,6 +1424,9 @@ impl EnergyBalance {
         for year in 0..most {
             range = (f64::MAX, f64::MIN);
             partials.clear();
+            sea_inflow_sum.fill(0.0);
+            sea_melt_sum.fill(0.0);
+            sea_stress_sum.fill([0.0; 2]);
             runs.iter_mut().for_each(Run::begin);
             for k in 0..steps {
                 // The air, from the ground under it as the last step left it: its land's, its
@@ -1653,7 +1667,28 @@ impl EnergyBalance {
                         }
                     });
                 if let (Some(drift), Some(ocean)) = (drift.as_mut(), ocean) {
-                    let wind = &layout.wind[k * n..(k + 1) * n];
+                    let has_wind = layout.wind.len() == steps * n;
+                    let wind = if has_wind {
+                        &layout.wind[k * n..(k + 1) * n]
+                    } else {
+                        &[]
+                    };
+                    for p in 0..n {
+                        sea_inflow_sum[p] += inflow[p];
+                        if let Some(sea) = &runs[p].sea {
+                            sea_melt_sum[p] += sea.surface_melt;
+                        }
+                    }
+                    if has_wind {
+                        let c = &self.circulation;
+                        for (p, (v, &t)) in wind.iter().zip(&air).enumerate() {
+                            let rho = c.pressure * c.molar_mass / (GAS_CONSTANT * t.max(1.0));
+                            let (u, w) = (v[0] as f64, v[1] as f64);
+                            let pull = rho * ice_drag * u.hypot(w);
+                            sea_stress_sum[p][0] += pull * u;
+                            sea_stress_sum[p][1] += pull * w;
+                        }
+                    }
                     self.drift_ice(drift, &mut runs, (wind, &air), dt, ocean);
                 }
                 let point = match (frost, highest, ceiling) {
@@ -1806,7 +1841,7 @@ impl EnergyBalance {
             // and its past years are carried with it, so that its window reads where it now
             // stands; no year it is carried in is a settled one.
             if self.hasten {
-                let (steady, most, agree, times) = CYCLE_ICE_HASTEN;
+                let (steady, max_step, agree, times) = CYCLE_ICE_HASTEN;
                 for (q, r) in runs.iter_mut().enumerate() {
                     let h = &mut history[q];
                     *h = [h[1], h[2], h[3], ice[q]];
@@ -1826,8 +1861,8 @@ impl EnergyBalance {
                     if !(moving && geometric && melted > last.abs() && carries[q] < times) {
                         continue;
                     }
-                    let ahead =
-                        (last * ratio / (1.0 - ratio)).clamp(-most * last.abs(), most * last.abs());
+                    let ahead = (last * ratio / (1.0 - ratio))
+                        .clamp(-max_step * last.abs(), max_step * last.abs());
                     sea.ice = (sea.ice + ahead).max(0.0);
                     *h = [f64::NAN; 4];
                     carries[q] += 1;
@@ -1835,6 +1870,172 @@ impl EnergyBalance {
                         *m += ahead;
                     }
                     ice_settled = false;
+                }
+                // F446: where perennial sea ice never reaches surface melting through the cycle
+                // (e.g. a tidally locked nightside or a Snowball ocean) and is still drifting or
+                // growing, advance its coupled thermodynamics, wind drift and 2D SSA sea-glacier
+                // spreading over multi-year horizons between full coupled climate cycles until it
+                // settles. Skip uncoupled windless bootstrap passes on worlds with an atmosphere.
+                let has_wind = layout.wind.len() == steps * n;
+                if let (Some(drift), Some(ocean)) = (drift.as_mut(), ocean)
+                    && (has_wind || self.circulation.pressure <= 0.0)
+                    && !ice_settled
+                    && glacier_pass < SEA_GLACIER_ASYNC_YEARS.len()
+                    && year >= next_glacier_year
+                    && year + 2 * window < most
+                {
+                    let (mut unsettled_area, mut unmelted_area) = (0.0, 0.0);
+                    let mut is_perennial = vec![false; n];
+                    for (q, r) in runs.iter().enumerate() {
+                        if r.sea.is_none() || ice_settles(&windows[q]) {
+                            continue;
+                        }
+                        let w_sea = places[q].weight * places[q].sea;
+                        let min_i = r.masses[1].iter().copied().fold(f32::MAX, f32::min) as f64;
+                        if ice[q] > SEA_ICE_COVER_MASS {
+                            unsettled_area += w_sea;
+                            if min_i > SEA_ICE_COVER_MASS
+                                && r.sea_hi < ocean.freezing - SEA_ICE_MELT_MARGIN_K
+                            {
+                                unmelted_area += w_sea;
+                                is_perennial[q] = true;
+                            }
+                        }
+                    }
+                    if unsettled_area > 0.0 && unmelted_area > 0.5 * unsettled_area {
+                        let inv_steps = 1.0 / steps as f64;
+                        let cycle_s = steps as f64 * dt;
+                        let horizon_s = SEA_GLACIER_ASYNC_YEARS[glacier_pass] * 365.25 * 86_400.0;
+                        let dt_sub = if has_wind {
+                            (horizon_s / 240.0).clamp(15.0 * 86_400.0, 90.0 * 86_400.0)
+                        } else {
+                            (horizon_s / 160.0).clamp(30.0 * 86_400.0, 2.0 * 365.25 * 86_400.0)
+                        };
+                        let n_sub = (horizon_s / dt_sub).ceil().max(1.0) as usize;
+                        let mut ice_m = vec![0.0; n];
+                        let mut snow_m = vec![0.0; n];
+                        let mut t_top = vec![ocean.freezing; n];
+                        let mut q_base = vec![ocean.base_flux; n];
+                        let mut fall_p = vec![0.0; n];
+                        let mut melt_rate = vec![0.0; n];
+                        let mut stress_bar = vec![[0.0; 2]; n];
+                        let mut is_melt_sink = vec![false; n];
+                        for (q, r) in runs.iter().enumerate() {
+                            if let Some(sea) = &r.sea {
+                                ice_m[q] = sea.ice.max(0.0);
+                                snow_m[q] = sea.snow.max(0.0);
+                                let mean_surf = r.sea_sum * inv_steps;
+                                t_top[q] = mean_surf.min(ocean.freezing);
+                                q_base[q] = ocean.base_flux + sea_inflow_sum[q] * inv_steps;
+                                melt_rate[q] = sea_melt_sum[q] / cycle_s;
+                                if !r.snowfall.is_empty() {
+                                    fall_p[q] = r.snowfall.iter().map(|&f| f.max(0.0) as f64).sum::<f64>()
+                                        / r.snowfall.len() as f64;
+                                }
+                                if has_wind {
+                                    stress_bar[q] = [
+                                        sea_stress_sum[q][0] * inv_steps,
+                                        sea_stress_sum[q][1] * inv_steps,
+                                    ];
+                                }
+                                let min_i =
+                                    r.masses[1].iter().copied().fold(f32::MAX, f32::min) as f64;
+                                if min_i <= 0.0 && mean_surf > ocean.freezing + 0.05 {
+                                    is_melt_sink[q] = true;
+                                }
+                            }
+                        }
+                        let floats = ocean.water / ocean.density - 1.0;
+                        let (snow_rho, snow_k) = ocean.snow;
+                        let mut prev = vec![0.0; n];
+                        let mut elapsed_s = 0.0;
+                        for _ in 0..n_sub {
+                            prev.copy_from_slice(&ice_m);
+                            for q in 0..n {
+                                if runs[q].sea.is_none() || is_melt_sink[q] {
+                                    continue;
+                                }
+                                if !is_perennial[q]
+                                    && !(ice_m[q] > 0.0
+                                        && (t_top[q] < ocean.freezing - 0.1
+                                            || melt_rate[q] > 0.0))
+                                {
+                                    continue;
+                                }
+                                // Implicit conductive growth/melt matching `sea_step`.
+                                let h0 = ice_m[q] / ocean.density;
+                                let b = ocean.conductivity * (snow_m[q] / snow_rho) / snow_k;
+                                let a = ocean.conductivity * (ocean.freezing - t_top[q]).max(0.0)
+                                    / (ocean.density * ocean.latent);
+                                let c = q_base[q] / (ocean.density * ocean.latent);
+                                let p_lin = h0 + b - c * dt_sub;
+                                let h1 = (0.5 * (p_lin + (p_lin * p_lin + 4.0 * a * dt_sub).sqrt())
+                                    - b)
+                                    .max(0.0);
+                                ice_m[q] = h1 * ocean.density;
+                                let cover = sea_ice_cover(ice_m[q]);
+                                snow_m[q] += fall_p[q] * cover * dt_sub;
+                                // Surface melt matching `sea_step` (snow melts before ice).
+                                let mut melted_sub = melt_rate[q] * dt_sub;
+                                let thawed = melted_sub.min(snow_m[q]);
+                                snow_m[q] -= thawed;
+                                melted_sub -= thawed;
+                                ice_m[q] = (ice_m[q] - melted_sub).max(0.0);
+                                if ice_m[q] <= 0.0 {
+                                    snow_m[q] = 0.0;
+                                } else if snow_m[q] > floats * ice_m[q] {
+                                    ice_m[q] = (ice_m[q] + snow_m[q]) / (1.0 + floats);
+                                    snow_m[q] = floats * ice_m[q];
+                                }
+                            }
+                            drift.step_with_glacier(
+                                &mut ice_m,
+                                &mut snow_m,
+                                &stress_bar,
+                                &t_top,
+                                ocean.freezing,
+                                dt_sub,
+                            );
+                            for q in 0..n {
+                                if is_melt_sink[q] {
+                                    ice_m[q] = 0.0;
+                                    snow_m[q] = 0.0;
+                                }
+                            }
+                            elapsed_s += dt_sub;
+                            let settled_sub = (0..n).all(|q| {
+                                if runs[q].sea.is_none() {
+                                    return true;
+                                }
+                                let rate = (ice_m[q] - prev[q]).abs() * (cycle_s / dt_sub);
+                                rate <= 0.5 * (share * ice_m[q]).max(least)
+                            });
+                            if settled_sub {
+                                break;
+                            }
+                        }
+                        for (q, r) in runs.iter_mut().enumerate() {
+                            if let Some(sea) = r.sea.as_mut() {
+                                let was_iced = sea.ice > 0.0;
+                                sea.ice = ice_m[q];
+                                sea.snow = snow_m[q];
+                                if sea.ice <= 0.0 && was_iced {
+                                    sea.t = ocean.freezing;
+                                    sea.surface = ocean.freezing;
+                                    sea.tops = [ocean.freezing, ocean.freezing];
+                                    sea.snow = 0.0;
+                                }
+                            }
+                        }
+                        for w in &mut windows {
+                            w.fill(f64::NAN);
+                        }
+                        history.fill([f64::NAN; 4]);
+                        glacier_pass += 1;
+                        glacier_years_advanced += elapsed_s / (365.25 * 86_400.0);
+                        next_glacier_year = year + 2 * window;
+                        ice_settled = false;
+                    }
                 }
             }
             settled_by = (year + 1, ice_settled);
@@ -1882,8 +2083,10 @@ impl EnergyBalance {
         }
         if let (Some(d), true) = (&drift, std::env::var_os("EXOGEN_DEBUG").is_some()) {
             let (speed, spent, subs, sweeps) = d.summary();
+            let (g_speed, g_solves) = d.glacier_summary();
             eprintln!(
-                "drift: the sea ice's mean speed {speed:.3} m/s; {spent:.2} s, {subs:.1} sub-steps and {sweeps:.1} sweeps a step"
+                "drift: the sea ice's mean speed {speed:.3} m/s; {spent:.2} s, {subs:.1} sub-steps and {sweeps:.1} sweeps a step; sea glaciers {:.2} m/yr ({g_solves} SSA solves, {glacier_pass} async passes / {glacier_years_advanced:.1} Earth yr)",
+                g_speed * 365.25 * 86_400.0
             );
         }
         // The surface pressure: the other gases' and the frost's gas's.
@@ -3080,6 +3283,7 @@ impl Run {
                 deep: t,
                 upwelled: 0.0,
                 tops: [t, t],
+                surface_melt: 0.0,
             }
         });
         let cap = frost

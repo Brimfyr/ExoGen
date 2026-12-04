@@ -3196,6 +3196,40 @@ pub const SEA_ICE_STRENGTH_DECAY: f64 = 20.0;
 pub const SEA_ICE_PRESSURE_RELAXATION: f64 = 1.7;
 pub const SEA_ICE_PRESSURE_SWEEPS: usize = 200;
 pub const SEA_ICE_PRESSURE_TOLERANCE: f64 = 1e-4;
+/// F446: Glen's flow law for polycrystalline volatile ices, strain rate = A(T) tau^n
+/// (Glen 1955; Cuffey and Paterson 2010, Table 3.4 for water ice: n = 3, A* = 3.5e-25 Pa^-3 s^-1
+/// at T* = 263.15 K, activation energy Q = 60 kJ/mol below T* and 115 kJ/mol above; Durham et al.
+/// 1999 / Turbet et al. 2017 for solid CO2: n = 5.6, A0 = 10^3.86 MPa^-5.6 s^-1, Q = 33 kJ/mol;
+/// Yamashita et al. 2010 / Umurhan et al. 2017 for solid N2: n = 2.2, Q = 3.5 kJ/mol).
+pub const GLACIER_WATER_EXPONENT: f64 = 3.0;
+pub const GLACIER_WATER_A_REF: f64 = 3.5e-25;
+pub const GLACIER_WATER_T_REF: f64 = 263.15;
+pub const GLACIER_WATER_Q_COLD: f64 = 60_000.0;
+pub const GLACIER_WATER_Q_WARM: f64 = 115_000.0;
+pub const GLACIER_CO2_EXPONENT: f64 = 5.6;
+pub const GLACIER_CO2_A_REF: f64 = 2.5396e-39;
+pub const GLACIER_CO2_T_REF: f64 = 194.65;
+pub const GLACIER_CO2_Q: f64 = 33_000.0;
+pub const GLACIER_N2_EXPONENT: f64 = 2.2;
+pub const GLACIER_N2_Q: f64 = 3_500.0;
+/// F446: 2D Shallow Shelf Approximation (SSA) sea-glacier solver (Weertman 1957; Goodman and
+/// Pierrehumbert 2003; Pollard and Kasting 2005): minimum regularized strain rate, s^-1;
+/// minimum basal drag speed, m/s (ensures SPD on landless aquaplanets); outer Picard passes,
+/// inner preconditioned CG iterations, and relative velocity tolerance; minimum ice thickness
+/// participating in SSA, m; and minimum area-integrated unconfined Weertman spreading speed
+/// sqrt(sum A_k e_dot_k^2), m/s (~158 m/yr unconfined, ~5-15 m/yr dragged), below which
+/// viscous sea-glacier creep is negligible beside thin pack-ice wind drift.
+pub const SEA_GLACIER_STRAIN_REG: f64 = 1e-16;
+pub const SEA_GLACIER_DRAG_REG: f64 = 1e-8;
+pub const SEA_GLACIER_PICARD: usize = 20;
+pub const SEA_GLACIER_CG_ITERS: usize = 240;
+pub const SEA_GLACIER_TOL: f64 = 1e-4;
+pub const SEA_GLACIER_MIN_THICKNESS_M: f64 = 0.01;
+pub const SEA_GLACIER_MIN_SPEED: f64 = 5e-6;
+/// F446: asynchronous perennial sea-ice / sea-glacier equilibration horizons, Earth years, used
+/// between coupled climate cycles when perennial non-melting sea ice has not yet reached steady
+/// state (e.g. short-orbit tidally locked worlds and Snowball sea glaciers).
+pub const SEA_GLACIER_ASYNC_YEARS: [f64; 4] = [5.0, 20.0, 100.0, 400.0];
 /// F278, F445: the rivers' erosion by nonlinear stream power, E = K_2 (A^m S)^2 (Howard 1994;
 /// Whipple and Tucker 1999; Baldwin, Whipple and Tucker 2003; Harel et al. 2016): m = 0.5 so
 /// concavity m/n = 0.5 with slope exponent n = 2 (the detachment-limited / stochastic-threshold

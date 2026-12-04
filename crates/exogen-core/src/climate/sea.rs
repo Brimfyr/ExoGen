@@ -616,6 +616,8 @@ pub(super) struct Sea {
     /// Its ice's top under its clear sky and under its clouds, K (M71), `surface` their
     /// radiation's mean by their shares.
     pub(super) tops: [f64; 2],
+    /// Surface melt of sea snow and ice in the last step, kg/m² (F446).
+    pub(super) surface_melt: f64,
 }
 
 
@@ -663,10 +665,11 @@ impl EnergyBalance {
         currents
     }
 
-    /// The sea ice's drift through a step (F276): the wind's stress on the ice at each place,
-    /// rho_a C_a |V| V at the density of the air over it, its drag the law of the wall's over
-    /// the ice's roughness; the ice the drift brings to open water melts in the water's warmth
-    /// over its freezing point, and a sea the drift leaves bare stands open at it.
+    /// The sea ice's drift and sea-glacier spreading through a step (F276, F446): the wind's
+    /// stress on the ice, rho_a C_a |V| V, against ocean drag, Coriolis and Hibler strength, plus
+    /// 2D Shallow Shelf Approximation buoyancy spreading for thick floating marine ice (Weertman
+    /// 1957; Goodman and Pierrehumbert 2003); ice brought to open water melts in the water's
+    /// warmth over its freezing point, and a sea left bare stands open at it.
     pub(super) fn drift_ice(
         &self,
         drift: &mut crate::drift::Drift,
@@ -682,25 +685,32 @@ impl EnergyBalance {
         if before.iter().all(|&m| m <= 0.0) {
             return;
         }
-        let drag = (VON_KARMAN / (WIND_REFERENCE_HEIGHT / ICE_ROUGHNESS).ln()).powi(2);
-        let c = &self.circulation;
-        let stress: Vec<[f64; 2]> = wind
+        let stress: Vec<[f64; 2]> = if wind.len() == runs.len() {
+            let drag = (VON_KARMAN / (WIND_REFERENCE_HEIGHT / ICE_ROUGHNESS).ln()).powi(2);
+            let c = &self.circulation;
+            wind.iter()
+                .zip(air)
+                .map(|(v, &t)| {
+                    let rho = c.pressure * c.molar_mass / (GAS_CONSTANT * t.max(1.0));
+                    let (u, w) = (v[0] as f64, v[1] as f64);
+                    let pull = rho * drag * u.hypot(w);
+                    [pull * u, pull * w]
+                })
+                .collect()
+        } else {
+            vec![[0.0; 2]; runs.len()]
+        };
+        let t_top: Vec<f64> = runs
             .iter()
-            .zip(air)
-            .map(|(v, &t)| {
-                let rho = c.pressure * c.molar_mass / (GAS_CONSTANT * t.max(1.0));
-                let (u, w) = (v[0] as f64, v[1] as f64);
-                let pull = rho * drag * u.hypot(w);
-                [pull * u, pull * w]
-            })
+            .map(|r| r.sea.as_ref().map_or(ocean.freezing, |s| s.surface))
             .collect();
         let mut ice = before.clone();
-        // The snow on the ice drifts with it (M64).
+        // The snow on the ice drifts and flows with it (M64, F446).
         let mut snow: Vec<f64> = runs
             .iter()
             .map(|r| r.sea.as_ref().map_or(0.0, |s| s.snow.max(0.0)))
             .collect();
-        drift.step_with(&mut ice, &mut snow, &stress, dt);
+        drift.step_with_glacier(&mut ice, &mut snow, &stress, &t_top, ocean.freezing, dt);
         for (((r, &was), &now), &riding) in runs.iter_mut().zip(&before).zip(&ice).zip(&snow) {
             let Some(sea) = r.sea.as_mut() else {
                 continue;
@@ -769,6 +779,7 @@ impl EnergyBalance {
         let (frozen, frozen_air) = sun.split(open + (ice - open) * cover);
         let (bare, bare_air) = sun.split(open);
         if sea.ice <= 0.0 {
+            sea.surface_melt = 0.0;
             let (r, slope) = self.ground_radiation(sea.t, air, vapour);
             let gain = bare - r + exchange * (air - sea.t) - dried;
             let t = sea.t + dt * gain / (ocean.capacity + dt * (slope + exchange));
@@ -840,6 +851,7 @@ impl EnergyBalance {
             tops[0] = tops[1];
         }
         let top = emitted.max(0.0).powf(0.25);
+        sea.surface_melt = melted;
         // Its snow melts before its ice (M64).
         let thawed = melted.min(sea.snow);
         sea.snow -= thawed;

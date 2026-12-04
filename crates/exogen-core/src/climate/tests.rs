@@ -407,6 +407,7 @@ fn snow_on_a_sea_s_ice_insulates_it_melts_first_and_floods_it() {
         deep: f,
         upwelled: 0.0,
         tops: [surface, surface],
+        surface_melt: 0.0,
     };
     let step = |s: &mut Sea, lit: f64, air: f64, fall: f64| {
         eb.sea_step(
@@ -618,6 +619,7 @@ fn a_sea_s_ice_stands_in_two_states_under_its_clouds() {
             deep: ocean.freezing,
             upwelled: 0.0,
             tops: [250.0, 250.0],
+            surface_melt: 0.0,
         };
         let contact = Contact::default();
         for _ in 0..60 {
@@ -709,6 +711,7 @@ fn a_sea_s_ice_under_its_clouds_takes_their_heat_by_night() {
             deep: ocean.freezing,
             upwelled: 0.0,
             tops: [250.0, 250.0],
+            surface_melt: 0.0,
         };
         let contact = Contact::default();
         for _ in 0..60 {
