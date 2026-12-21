@@ -8,7 +8,7 @@ ExoGen produces texture sets (albedo, height, materials, masks, climate and ice 
 
 In development, not yet released. The design and the full roadmap are in [PLAN.md](PLAN.md); progress milestone by milestone is in the phase reports, [docs/phase-reports/](docs/phase-reports/).
 
-**Now:** 5C, water and ice at work. The [gate review][water-gate] found that rivers follow grid diagonals on smooth slopes.
+**Now:** 5C, water and ice at work. The [gate review][water-gate] shows corrected river directions on early-wet Mars and a remaining problem with deep, parallel cuts.
 
 [water-gate]: docs/phase-reports/phase-5.md#phase-5c-gate-review
 

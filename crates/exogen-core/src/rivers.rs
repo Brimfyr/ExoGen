@@ -5,10 +5,9 @@
 //!
 //! The water the land sheds through its year, its rain and its snow's melt past what its ground
 //! gives back to the air, runs down the terrain to the sea or to the lowest ground of a closed
-//! basin. The basins are found as the priority flood finds them (Barnes et al. 2014, 2020): a
-//! flood from the sea and from every pit, each cell taken in the order of its height by the
-//! basin that reached it first and draining to the cell it was reached from, the lowest pass
-//! between two basins where they meet; the basins merge at their passes in the order of the
+//! basin. Each river follows the local descent with the transverse error of its upstream
+//! path (F449). Its destination gives each cell its basin. The lowest saddle between two
+//! basins gives their pass. The basins merge at their passes in the order of the
 //! passes' heights, each merger the basin of the two together above its pass, so that the
 //! basins nest within one another to the one that spills to the sea. In each a lake stands
 //! where what it is brought, its catchment's runoff and what spills into it, balances what its
@@ -20,24 +19,15 @@
 
 use crate::fields::Field;
 use crate::grid::CubeSphere;
-use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashMap};
+use std::cmp::Reverse;
+use std::collections::HashMap;
 
-/// A cell no basin has taken yet; a cell no lake covers.
+mod flow;
+
+/// A cell no lake covers, or an unset basin index.
 pub const NONE: u32 = u32::MAX;
 /// The sea's basin.
 const SEA: u32 = 0;
-/// The cells about a cell the water may run to.
-const AROUND: [(i32, i32); 8] = [
-    (1, 0),
-    (-1, 0),
-    (0, 1),
-    (0, -1),
-    (1, 1),
-    (1, -1),
-    (-1, 1),
-    (-1, -1),
-];
 
 /// The rivers and the lakes of a year's runoff (F277): the water each cell's river carries
 /// down from it, m³/s, none at sea or in a lake; the lakes' depth, m; and the year in brief.
@@ -64,25 +54,7 @@ pub struct Summary {
     pub mouth: [f64; 3],
 }
 
-/// A cell's height and its index, ordered by height, then index.
-#[derive(Clone, Copy, PartialEq)]
-struct Key(f32, u32);
-
-impl Eq for Key {}
-
-impl PartialOrd for Key {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Key {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.total_cmp(&other.0).then(self.1.cmp(&other.1))
-    }
-}
-
-/// The hash of a pair of basins' key, multiplied through as the Fx hash does it: the flood
+/// The hash of a pair of basins' key, multiplied through as the Fx hash does it. The scan
 /// keeps the lowest pass between each pair in a map whose order nothing reads, the passes
 /// sorted after (M110: the map's default hash some 16 percent of the flood's time).
 #[derive(Default)]
@@ -158,8 +130,8 @@ struct Lake {
 }
 
 /// The drainage of a year's runoff (F277, F278): each cell's receiver, the cell its water runs
-/// to, itself at sea and at a dry pit; the cells in the order the flood took them, each after
-/// its receiver; the lake that covers each cell, NONE where none does, and each lake's level, m;
+/// to, itself at sea and at a dry pit; the cells in ascending order of height on land after
+/// the sea, each after its receiver; the lake over each cell, NONE where none, and lake level, m;
 /// the lakes' depth at each cell, m, and the share of each cell they cover (F434); the water
 /// each land cell carries down, kg/s; each full lake's outlet, the cells either side of its
 /// pass, its own first, and what it spills over it, kg/s (F278); and the year in brief.
@@ -173,7 +145,7 @@ pub struct Drainage {
     pub carried: Vec<f64>,
     pub outlets: Vec<(u32, u32, f64)>,
     pub summary: Summary,
-    /// The flood's basins, the basins at the top in the order they settle, each spilling into
+    /// The basins, the basins at the top in the order they settle, each spilling into
     /// one settled after it; each cell's pit; and each pit's basin at the top and its place in
     /// the walk down the basins (F278).
     pub(crate) basins: Vec<Basin>,
@@ -217,8 +189,8 @@ pub fn from_drainage(grid: CubeSphere, sea: &[bool], drainage: &Drainage, densit
     }
 }
 
-/// The drainage of a year's runoff on a grid (F277), as `route` reads it: the basins of the
-/// flood, their lakes and the rivers between them.
+/// The drainage of a year's runoff on a grid (F277, F449). `route` reads
+/// the basins, their lakes and the rivers between them.
 pub fn drain(
     grid: CubeSphere,
     height: &[f32],
@@ -231,7 +203,7 @@ pub fn drain(
     let area = |k: usize| areas[k % areas.len()] * radius * radius;
     let around = |k: usize| {
         let c = grid.cell(k);
-        AROUND.map(|(di, dj)| grid.index(grid.neighbor(c, di, dj)))
+        flow::RING.map(|(di, dj)| grid.index(grid.neighbor(c, di, dj)))
     };
     // What each cell sheds as land, kg/s, and what it gains as a lake over that, at most none.
     let shed: Vec<f32> = (0..n)
@@ -247,45 +219,31 @@ pub fn drain(
         .map(|k| ((gain[k] as f64 * area(k) - shed[k] as f64).min(0.0)) as f32)
         .collect();
 
-    // The flood: from the sea and every pit, each cell in the order of its height taken by the
-    // basin that reached it first, draining to the cell it was reached from; where two basins
-    // meet, the lowest pass between them.
-    let mut label = vec![NONE; n];
-    let mut receiver = vec![NONE; n];
-    let mut order: Vec<u32> = Vec::with_capacity(n);
-    let mut heap = BinaryHeap::new();
-    for k in (0..n).filter(|&k| sea[k]) {
-        (label[k], receiver[k]) = (SEA, k as u32);
-        order.push(k as u32);
-    }
-    for k in (0..n).filter(|&k| sea[k]) {
-        for m in around(k) {
-            if label[m] == NONE {
-                (label[m], receiver[m]) = (SEA, k as u32);
-                heap.push(Reverse(Key(height[m], m as u32)));
-            }
-        }
-    }
+    // Route first, then construct the watersheds from the paths the water
+    // actually follows. Changing the receiver alone would give a lake the
+    // old catchment, and deliver its sediment down a different river.
+    let (receiver, order) = flow::paths(grid, height, sea, &areas);
+    let mut label = vec![SEA; n];
     let mut pits = 0u32;
-    for k in 0..n {
-        if label[k] == NONE && around(k).iter().all(|&m| height[m] >= height[k]) {
+    for &k in &order {
+        let k = k as usize;
+        let r = receiver[k] as usize;
+        if r != k {
+            label[k] = label[r];
+        } else if !sea[k] {
             pits += 1;
-            (label[k], receiver[k]) = (pits, k as u32);
-            heap.push(Reverse(Key(height[k], k as u32)));
+            label[k] = pits;
         }
     }
+    // The lowest pass across each watershed divide. Keep the tie break on
+    // cell indices independent of the order in which edges are examined.
     let mut passes: HashMap<u64, (f32, u32, u32), std::hash::BuildHasherDefault<PairHash>> =
         HashMap::default();
-    while let Some(Reverse(Key(h, k))) = heap.pop() {
-        let k = k as usize;
-        order.push(k as u32);
+    for k in 0..n {
         let l = label[k];
         for m in around(k) {
-            if label[m] == NONE {
-                (label[m], receiver[m]) = (l, k as u32);
-                heap.push(Reverse(Key(height[m], m as u32)));
-            } else if label[m] != l {
-                let level = h.max(height[m]);
+            if label[m] != l {
+                let level = height[k].max(height[m]);
                 let (lo, hi, a, b) = if l < label[m] {
                     (l, label[m], k as u32, m as u32)
                 } else {
@@ -317,7 +275,7 @@ pub fn drain(
     for &k in &order {
         let k = k as usize;
         // The sea's cells, taken first whatever their heights (a lake its history keeps over a
-        // plateau among them), pass no level: only the flood's, by height, meet the passes.
+        // plateau among them), pass no level. Only inland catchments meet the passes.
         if label[k] == SEA {
             continue;
         }
@@ -710,6 +668,84 @@ mod tests {
             .collect();
         let sea = heights.iter().map(|&h| h < 0.0).collect();
         (heights, sea)
+    }
+
+    /// F449. On a height field linear in the direction vector, the true
+    /// downhill path is the great circle through the start and the low pole.
+    /// Require an error bounded in cells as the mesh is refined. Checking the
+    /// entire path catches both a single preferred diagonal and snapping to
+    /// the local steepest neighbour without the upstream displacement.
+    #[test]
+    fn rivers_follow_rotated_slopes_across_face_edges() {
+        use crate::geom::{cross, normalize};
+        use crate::grid::Cell;
+
+        for size in [64, 128, 256] {
+            let grid = CubeSphere::new(size);
+            let start = Cell {
+                face: 0,
+                i: size / 2,
+                j: size / 2,
+            };
+            let n = grid.cell_count();
+            let rain = vec![1e-5; n];
+            let gain = vec![0.0; n];
+            for degrees in [15.0_f64, 30.0, 45.0, 75.0, 155.0, 210.0, 305.0] {
+                let (s, c) = degrees.to_radians().sin_cos();
+                let pole = [0.0, c, s];
+                let normal = normalize(cross(grid.center(start), pole));
+                let (height, sea) = terrain(grid, |d| 5_000.0 * (0.94 - dot(d, pole)));
+                let d = drain(grid, &height, &sea, (&rain, &gain), (3_389_500.0, 1_000.0));
+                let mut k = grid.index(start);
+                let mut worst = 0.0_f64;
+                while !sea[k] {
+                    let off = dot(grid.center(grid.cell(k)), normal).asin().abs();
+                    worst = worst.max(off / grid.delta());
+                    let m = d.receiver[k] as usize;
+                    assert!(height[m] < height[k], "stalled at {k}");
+                    k = m;
+                }
+                assert_ne!(grid.cell(k).face, start.face);
+                assert!(
+                    worst < 2.0,
+                    "size {size}, bearing {degrees}°, off by {worst:.3} cells"
+                );
+                assert!((d.summary.to_sea / d.summary.runoff - 1.0).abs() < 1e-8);
+            }
+        }
+    }
+
+    /// A stream approaching the shore can turn toward either of two
+    /// neighbours. The deeper diagonal is farther away. Its extra metre
+    /// of drop is too little to turn the stream that far.
+    #[test]
+    fn a_shallow_diagonal_cannot_capture_a_steeper_channel() {
+        use crate::grid::Cell;
+
+        let grid = CubeSphere::new(32);
+        let c = Cell {
+            face: 0,
+            i: 16,
+            j: 16,
+        };
+        let index = |i, j| grid.index(grid.neighbor(c, i, j));
+        let mut height = vec![110.0; grid.cell_count()];
+        height[index(0, 0)] = 100.0;
+        height[index(1, 0)] = 90.0;
+        height[index(1, 1)] = 89.0;
+        let mut sea = vec![true; grid.cell_count()];
+        for i in -1..=1 {
+            for j in -1..=1 {
+                sea[index(i, j)] = false;
+            }
+        }
+        let mut rain = vec![0.0; grid.cell_count()];
+        rain[index(0, 0)] = 1e-5;
+        let gain = vec![0.0; grid.cell_count()];
+        let d = drain(grid, &height, &sea, (&rain, &gain), (1e6, 1000.0));
+        assert_eq!(d.receiver[index(0, 0)] as usize, index(1, 0));
+        assert_eq!(d.carried[index(1, 0)], d.carried[index(0, 0)]);
+        assert_eq!(d.carried[index(1, 1)], 0.0);
     }
 
     /// F277: a cone of an island under an even runoff sheds all of it to the sea, no lake on
