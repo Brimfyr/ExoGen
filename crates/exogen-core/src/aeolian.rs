@@ -3,7 +3,10 @@
 
 //! Wind capable of starting grains from a loose, dry bed (F451). These are tests
 //! of the wind at the climate's places, before asking what material is exposed.
-//! No change to the bed, no impact threshold and no estimate of mass in flight.
+//! See [supply] for the separate accounting of grains in the bed (F452).
+//! No impact threshold or estimate of mass in flight.
+
+pub mod supply;
 
 use crate::climate::Cycle;
 use crate::constants::GAS_CONSTANT;

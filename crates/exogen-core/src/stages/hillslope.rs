@@ -43,15 +43,27 @@ impl Budget {
     }
 }
 
-/// The wet share of soil mobility. Runoff is kg/m²/s. A year oscillating between
+/// The weathered skin within bedrock (F448, F452), m. Square-root growth
+/// at steady flux, normalised to lunar gardening over the Solar System's age.
+pub(crate) fn weathered_depth(diffusivity: f64, age_gyr: f64) -> f64 {
+    LAVA_COVER_DEPTH
+        * (diffusivity * age_gyr.max(0.0) / (DIFFUSIVITY_LUNAR * SOLAR_SYSTEM_AGE_GYR)).sqrt()
+}
+
+/// The thawed share of the year. A year oscillating between
 /// its two temperature extremes is above the liquid's melting point for this
 /// fraction of the cycle. A one-kelvin transition regularises an isothermal year.
-fn wet_share(runoff: f64, min: f64, max: f64, liquid: &Volatile) -> f64 {
+pub(crate) fn thaw_fraction(min: f64, max: f64, melting: f64) -> f64 {
     let amplitude = (0.5 * (max - min)).max(RAIN_SNOW_WIDTH);
-    let thaw = ((liquid.t_triple - 0.5 * (min + max)) / amplitude)
+    ((melting - 0.5 * (min + max)) / amplitude)
         .clamp(-1.0, 1.0)
         .acos()
-        / std::f64::consts::PI;
+        / std::f64::consts::PI
+}
+
+/// The wet share of soil mobility. Runoff is kg/m²/s.
+fn wet_share(runoff: f64, min: f64, max: f64, liquid: &Volatile) -> f64 {
+    let thaw = thaw_fraction(min, max, liquid.t_triple);
     let depth = runoff.max(0.0) * YEAR / liquid.liquid_density;
     thaw * depth / (depth + HILLSLOPE_RUNOFF)
 }
@@ -231,9 +243,7 @@ impl Mesh {
     // lunar gardening depth after the age of the Solar System. This estimates
     // mobile material within bedrock and adds no height or mass to the field.
     fn mobile(&self, loose: f32, age_gyr: f64) -> f64 {
-        let skin = LAVA_COVER_DEPTH
-            * (self.gardening * age_gyr.max(0.0) / (DIFFUSIVITY_LUNAR * SOLAR_SYSTEM_AGE_GYR))
-                .sqrt();
+        let skin = weathered_depth(self.gardening, age_gyr);
         -(-(loose.max(0.0) as f64 + skin) / HILLSLOPE_ACTIVE_DEPTH).exp_m1()
     }
 

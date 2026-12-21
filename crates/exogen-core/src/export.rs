@@ -743,6 +743,7 @@ pub fn export(
         "sidecar.json",
         "features.json",
         "aeolian.json",
+        "grain_supply.exr",
     ]
     .iter()
     .map(|n| n.to_string())
@@ -766,6 +767,7 @@ pub fn export(
         })?;
     }
     let mut maps = BTreeMap::new();
+    let grain_totals = export_grains(out, settings, graph.f64("body.radius"), &mut maps)?;
 
     // Datum.
     let datum = graph.str("output.datum").to_string();
@@ -2376,7 +2378,7 @@ pub fn export(
             },
         );
     }
-    let mut stage_outputs = BTreeMap::new();
+    let mut stage_outputs = grain_totals;
     stage_outputs.insert("sea_level_m".to_string(), out.sea_level);
     stage_outputs.insert("ocean_fraction".to_string(), out.ocean_fraction);
     let (mean_t, equator_t, poles_t) = crate::climate::bands(&out.temperature);
@@ -2843,6 +2845,100 @@ fn retry<T, E>(mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
             result => return result,
         }
     }
+}
+
+/// F452. Sum on the native sphere in fixed chunk order. Apply the same
+/// linear footprint to each mass, including the zeros on the other side
+/// of the coast. This keeps both budgets additive across fractional pixels.
+fn export_grains(
+    out: &FinishOutput,
+    settings: &ExportSettings,
+    radius: f64,
+    maps: &mut BTreeMap<String, MapInfo>,
+) -> Result<BTreeMap<String, f64>, ExportError> {
+    use rayon::prelude::*;
+
+    const CHANNELS: [(&str, &str); 10] = [
+        ("deposited_dust", "source, segregated surface dust"),
+        ("sediment", "source, fines and sand within loose regolith"),
+        (
+            "weathered",
+            "source, fines and sand within weathered bedrock",
+        ),
+        ("dust", "exposed grains below 62.5 µm"),
+        ("fine_sand", "exposed sand from 62.5 to 250 µm"),
+        ("coarse_sand", "exposed sand from 250 µm to 2 mm"),
+        ("wet", "held by unfrozen pore liquid"),
+        ("frozen", "held by caps, seasonal ice or frozen pores"),
+        ("submerged", "under the sea or a lake"),
+        ("buried", "below the active layer"),
+    ];
+    const CHUNK: usize = 4096;
+    let grid = out.grid;
+    let mut cells = vec![[0.0f32; 10]; grid.cell_count()];
+    let partials: Vec<[f64; 10]> = cells
+        .par_chunks_mut(CHUNK)
+        .enumerate()
+        .map(|(block, cells)| {
+            let mut sum = [0.0; 10];
+            for (offset, cell) in cells.iter_mut().enumerate() {
+                let k = block * CHUNK + offset;
+                let area = grid.cell_area(grid.cell(k)) * radius * radius;
+                let budget = out.grain_column(k).budget();
+                for (total, value) in sum.iter_mut().zip(budget) {
+                    *total += area * value;
+                }
+                *cell = budget.map(|v| v as f32);
+            }
+            sum
+        })
+        .collect();
+    let width = settings.width.max(4);
+    let size = (width, width / 2);
+    let mut totals = BTreeMap::new();
+    let mut channels = Vec::new();
+    let mut planes = Vec::new();
+    let mut maximum = 0.0f64;
+    for (j, &(name, holds)) in CHANNELS.iter().enumerate() {
+        let total: f64 = partials.iter().map(|sum| sum[j]).sum();
+        totals.insert(format!("grain_{name}_kg"), total);
+        let plane: Vec<f32> = cells.par_iter().map(|cell| cell[j]).collect();
+        let drawn = crate::shares::over_cells(&grid, &plane);
+        let values = to_equirectangular(&grid, &drawn, size.0, size.1);
+        let (min, max) = min_max(&values);
+        maximum = maximum.max(max as f64);
+        channels.push(ChannelInfo {
+            name: name.into(),
+            holds: holds.into(),
+            unit: "kg/m²".into(),
+            min: min as f64,
+            max: max as f64,
+        });
+        planes.push(values);
+    }
+    let file = "grain_supply.exr";
+    write_exr_channels(
+        &settings.dir.join(file),
+        size,
+        "grain_supply",
+        &CHANNELS.map(|(name, _)| name),
+        &planes,
+    )?;
+    let units = "kg/m² of total area, annual mean cover (F452). Deposited dust + sediment + weathered = dust + fine sand + coarse sand + wet + frozen + submerged + buried. Wind activity is separate.";
+    maps.insert(
+        "grain_supply".into(),
+        MapInfo {
+            file: file.into(),
+            encoding: "float32 EXR, named channels".into(),
+            units: units.into(),
+            min: 0.0,
+            max: maximum,
+            channels,
+            ..Default::default()
+        },
+    );
+    totals.insert("grain_solid_density_kg_m3".into(), out.grains.density_kg_m3);
+    Ok(totals)
 }
 
 fn min_max(v: &[f32]) -> (f32, f32) {

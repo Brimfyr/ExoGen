@@ -419,6 +419,7 @@ pub(crate) struct HydrologyOut {
     pub wind: Option<[Field<f32>; 3]>,
     pub wind_summary: Option<crate::wind::Summary>,
     pub aeolian: crate::aeolian::Diagnostic,
+    pub grains: crate::aeolian::supply::Supply,
     pub water: Option<[Field<f32>; 2]>,
     pub water_vapour: Option<&'static str>,
     pub water_summary: Option<crate::moisture::Summary>,
@@ -498,6 +499,13 @@ pub(crate) fn run_hydrology(
     let moisture = state
         .water_air
         .and_then(|air| state.cycle.moisture_over(&air, &heights, drains.as_ref()));
+    let grains = crate::aeolian::supply::Supply::new(
+        graph,
+        moisture
+            .as_ref()
+            .zip(state.water_air)
+            .map(|(m, air)| (m, air.vapour.t_triple)),
+    );
     // Over the ground's shape the grid resolves (F422): the cells about each cell read as
     // samples of the ground within it, as the maps read them (ADR 0008), its slope theirs. Over
     // each cell's own ground, the relief at the cells' own scale lifted the air cell by cell and
@@ -882,6 +890,7 @@ pub(crate) fn run_hydrology(
         wind,
         wind_summary,
         aeolian,
+        grains,
         water,
         water_vapour,
         water_summary,

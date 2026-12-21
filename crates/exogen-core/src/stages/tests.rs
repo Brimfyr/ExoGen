@@ -72,6 +72,32 @@ fn mars_s_crust_steps_nowhere_at_its_basins_rims(body: &Body) {
     assert!(most < 30e3, "the crust steps {most} m between cells");
 }
 
+/// F452 on the final bed, including sub-sea and lake sediments.
+fn check_grain_inventory(body: &Body) {
+    let out = &body.out.finish;
+    let mut mass = 0.0;
+    for k in 0..out.grid.cell_count() {
+        let column = out.grain_column(k);
+        let budget = column.budget();
+        assert!(budget.iter().all(|m| m.is_finite() && *m >= 0.0));
+        let source: f64 = budget[..3].iter().sum();
+        let held_and_free: f64 = budget[3..].iter().sum();
+        assert!((source - held_and_free).abs() < 1e-10 * source.max(1.0));
+        let sea = out.layers.liquid.as_slice()[k] > 0.0;
+        let lake = out
+            .rivers
+            .as_ref()
+            .is_some_and(|r| r.lakes.as_slice()[k] > 0.0);
+        if sea || lake {
+            assert_eq!(budget[3..8], [0.0; 5]);
+        } else {
+            assert_eq!(budget[8], 0.0);
+        }
+        mass += source * out.grid.cell_area(out.grid.cell(k));
+    }
+    assert!(mass > 0.0);
+}
+
 /// F451 at the real cycle's places, including the windless control below.
 fn check_grain_winds(body: &Body) {
     let crate::aeolian::Diagnostic::Year {
@@ -113,6 +139,7 @@ fn mars_s_body() {
     let body = Body::of("Mars");
     crate::testkit::checks(&[
         ("seasonal_grain_winds: Mars", &|| check_grain_winds(&body)),
+        ("grain_inventory: Mars", &|| check_grain_inventory(&body)),
         ("mars_raises_a_rise_with_shields_and_a_canyon", &|| {
             mars_raises_a_rise_with_shields_and_a_canyon(&body)
         }),
@@ -286,6 +313,10 @@ fn the_moon_the_earth_like_and_mercury() {
         || rayon::join(|| Body::of("Earth"), || Body::of("Mercury")),
     );
     crate::testkit::checks(&[
+        ("grain_inventory: Earth and Moon", &|| {
+            check_grain_inventory(&earth);
+            check_grain_inventory(&moon);
+        }),
         ("seasonal_grain_winds: Earth and Moon", &|| {
             check_grain_winds(&earth);
             assert!(matches!(
@@ -382,6 +413,7 @@ fn titan_s_body() {
     let body = Body::of("Titan");
     crate::testkit::checks(&[
         ("seasonal_grain_winds: Titan", &|| check_grain_winds(&body)),
+        ("grain_inventory: Titan", &|| check_grain_inventory(&body)),
         ("the_year_s_lakes_stand_where_the_finish_s_do: Titan", &|| {
             the_year_s_lakes_stand_where_the_finish_s_do("Titan", &body)
         }),

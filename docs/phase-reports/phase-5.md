@@ -15,18 +15,53 @@ The findings continue Phase 4F's numbering from F234.
 | Milestone | Work | Evidence to review |
 | --- | --- | --- |
 | **[M121 · When can grains move?](#the-hundred-and-twenty-first-milestone-seasonal-winds-and-grain-thresholds) · Complete** | Test four grain classes against the winds at each climate step. Keep the effect of assumed gusts separate. | The Earth-like crosses threshold for all four classes. Mars and Titan cross only under the gust assumption. The Moon has no wind. All 206 existing maps match. |
-| **M122 · Where is material available?** | Trace fine dust and sand back to loose deposits and weathering of the local substrate. Track exposed, wet, frozen and buried material separately. Track transfers between regolith and dust so each grain contributes to surface height once. | Show the available mass per unit area, its sources and the mass held under cover. Limit removal to the exposed stock. Reconcile material and height before and after each transfer. |
+| **[M122 · Where is material available?](#the-hundred-and-twenty-second-milestone-available-dust-and-sand) · Complete** | Trace dust and sand back to loose deposits and weathered bed. Separate exposed stock from wet, frozen, submerged and buried material. | The four inventories balance. Repeated withdrawals stop at the exposed mass. Exchanging fines between regolith and dust preserves solid height. All 206 existing maps match. |
 | **M123 · Where does it settle?** | Move available grains downwind, allowing different travel and settling behaviour for sand and fine dust. Start on a smooth slope and a crater, then repeat on the same planets and seeds. | Balance material removed, in transit and deposited by grain class using cell areas. Rotate the wind across cube faces and repeat at several resolutions. Compare the windward surface, lee and crater floor for artificial stripes or steps. |
 
-M122 can proceed with material accounting. Keep exposed stock separate from the wind's ability to move it. Before M123 uses a transport rate, revisit the onset of motion and the limits of the gust model on Mars and Titan.
+M123 can test transport under controlled winds. Before applying rates on Mars and Titan, check the thresholds for starting and sustaining motion and the limits of the gust model. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-twenty-second milestone. Available dust and sand
+
+**21 December 2026 · F452.** At each finished cell, estimate the mass of dust and sand in existing deposits and in the mechanically weathered part of the bed. Separate the exposed grains from those buried, submerged, frozen or held by pore liquid. The inventory reads the final bed after the processes that cut and fill it. The coarse history, the climate solve, wind diagnostic and surface layers are unchanged. The finish cache advances to 276.
+
+**Sources.** A segregated dust layer contains fines only. Loose regolith contains all sizes, as does the weathered skin that F448 estimates from impact gardening and the local time since resurfacing. That skin lies inside bedrock. Counting it as a new layer would raise the surface a second time. Thicknesses use the existing solid densities of 2,800 kg/m³ for rock and 920 kg/m³ for ice. The light 200 µm test grain in M121 probes a different density in the finer sand interval. It adds no mass here.
+
+**How much is fine enough?** The deposits have a thickness but no measured size distribution. As a first estimate, take the mass fraction finer than diameter d to be √(d / dₘₐₓ) up to dₘₐₓ = 0.5 m. Dust below 62.5 µm takes 1.118% of the unsorted mass, sand up to 250 µm another 1.118%, and sand from there to 2 mm takes 4.088%. Coarser debris stays in place. See [F452 in the parameter notes](../parameters.md#surface-processes) for the crushing law, grain boundaries and assumptions.
+
+**Cover.** Fill the existing 0.5 m active depth from the surface down, including large fragments. Anything deeper is buried. Within the active depth count sea and lake beds as submerged, even under ice. On land use the permanent caps and the seasonal ice window. Remove the climate lake contribution from mean wetness before partitioning the remaining ground between dry, wet and frozen pores. Cold, dry grains can remain exposed. Annual averages cannot tell whether wind and exposed grains coincide in a particular season.
+
+### Matched grain inventories
+
+The same four renders as M121, at 1,024 × 512 with 1,024 cells per face edge and draft climate. All entries are **kg/m² over the entire surface**, integrated on the native sphere with exact cell areas. Each row balances two ways. Loose sediment and weathered bed supply the total. Exposed dust, exposed sand and the four protected reserves account for it. All four segregated dust layers start empty.
+
+| World (seed) | Loose | Weathered | Total | Exposed dust | Exposed sand | Wet | Frozen | Submerged | Buried |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mars (1048) | 15.48 | 1,018.86 | 1,034.35 | 13.90 | 64.72 | 0 | 9.88 | 0 | 945.85 |
+| Titan (18) | 108.49 | 77.47 | 185.97 | 3.52 | 16.39 | 7.31 | 0.0006 | 1.86 | 156.88 |
+| Earth-like (11) | 6,167.05 | 1,718.92 | 7,885.97 | 0.75 | 3.48 | 6.82 | 6.64 | 70.85 | 7,797.42 |
+| Moon (10) | 2,029.80 | 938.33 | 2,968.13 | 15.65 | 72.89 | 0 | 0 | 0 | 2,879.59 |
+
+- **Present-day Mars.** The mean exposed stock is 78.62 kg/m². About 76% of the mapped surface lies within 0.1% of the dry limit of 88.54 kg/m². Once the weathered bed fills the active depth, further weathering adds to the buried reserve. That explains the broad, uniform band in the exposed maps. The stock alone says little about the thickness of a dust mantle.
+- **Titan.** The exposed stock averages 19.92 kg/m² globally, 26.0 kg/m² within 20° of the equator and 6.2 kg/m² poleward of 60°. The deposit around 30° E, 30° N contains over 110,000 kg/m² in one projected pixel, almost entirely buried. At least 79% of the exposed mass globally comes from the weathered substrate in this model. To obtain this lower bound, subtract all the sediment grains from the exposed stock in each pixel, keep positive remainders and integrate with pixel area. The result depends on counting ice fragments. It cannot establish an organic sand supply or a dune direction. Methane and lake calibration stay parked.
+- **Controls.** The Earth-like has the most grains at depth and the least exposed, 4.23 kg/m². Seas and lakes cover 70.85 kg/m² of the active stock and wet or frozen ground holds another 13.46 kg/m². The Moon has 88.54 kg/m² exposed and over 99.9% of the mapped area within 0.1% of the dry limit. Its wind activity remains zero.
+
+**Sensitivity.** The active depth and the largest fragment are separate assumptions even though both use 0.5 m here. Hold the depth fixed and change the largest fragment to 0.125 or 2 m. All four estimated exposed masses double or halve respectively. This simple scaling holds because none of the beds starts with segregated dust. The absolute masses and the equal amounts of dust and finer sand depend directly on the grading.
+
+**Transfer check.** Start a square metre of rock with 20 cm of loose sediment above 60 cm of weathered bed, one quarter ice cover, half of the remainder damp and three quarters of the year thawed. The column contains 141.670 kg of dust and sand. Separating 2.348 kg of fines into the dust layer and mixing half back preserves solid height. Removing the exposed dust and sand takes 33.204 kg and lowers the solid surface by 11.859 mm. A second request for every size takes zero. All 108.466 kg under cover stay in place. Keep the depleted inventory across transport steps. Reconstructing the initial mix from thickness would create fresh grains after selective removal.
+
+**Verification.** The ten channels of `grain_supply.exr` share one linear footprint. The difference between the two sums was below 3 × 10⁻¹⁵ of total mass on each native sphere. Across all exported pixels the largest difference divided by the source mass, with a 1 kg/m² floor, was below 4.5 × 10⁻⁷. Land and submerged stocks stayed within their respective sea and lake mask shares allowing for 8-bit rounding. The Moon preview at 256 × 128 gave a byte-identical EXR and identical native totals with one and four workers.
+
+All 206 pre-existing maps, four feature catalogues and four wind diagnostics matched M121 byte for byte. Only the new map, density and mass totals were added to the parsed sidecars. The release runs passed 536 fast tests, 586 whole-body tests and both dedicated cloud tests. The Earth-like cloud test still reports the known unsettled sea ice. Clippy passed for the workspace and both feature sets. All three roadmap checks passed again after the plan update. The format check still proposes the same edits in 28 inherited files.
+
+**Next.** In M123, use controlled winds across a slope and crater. Test depletion, travel and deposition by size, check area-weighted mass balance including material in flight, then rotate the wind and change resolution. Revisit intermittent onset, continued saltation, splash and storm uncertainty before inferring planetary transport rates from M121.
 
 ## The hundred-and-twenty-first milestone. Seasonal winds and grain thresholds
 
 **21 December 2026 · F451.** Measure the opportunity to start grains from rest. At each climate place the finish reads the last wind year after the caps and seasonal pressure have settled. Both the wind and its air temperature are means across the sampled tilts at the same time step. The coarse history, the climate solve and the physical layers are unchanged. The finish cache advances to 275.
 
-**What is measured.** Compare the friction speed of each resolved 10 m wind with the threshold for a hypothetical loose, dry bed under the local air density, viscosity and surface drag. The four test beds are identical on all bodies. Dust, fine sand and coarse sand have diameters of 40, 125 and 500 µm and density 3,000 kg/m³. Light sand is 200 µm at 1,000 kg/m³. The maps include winds over water and ice. M122 will determine whether any material is available there.
+**What is measured.** Compare the friction speed of each resolved 10 m wind with the threshold for a hypothetical loose, dry bed under the local air density, viscosity and surface drag. The four test beds are identical on all bodies. Dust, fine sand and coarse sand have diameters of 40, 125 and 500 µm and density 3,000 kg/m³. Light sand is 200 µm at 1,000 kg/m³. The maps include winds over water and ice. M122 accounts separately for material under cover.
 
 The sidecar points to `aeolian.json` at the climate's own resolution. Each grain at each place has a fraction of the full year above threshold, the resultant of those downwind unit vectors, and the corresponding double-angle resultant. Two equally strong seasons blowing in opposite directions can have an active fraction of one, zero net direction and a clear axis. Calm air gives zero for all three. The export also records how much of the year falls inside the law, its mean threshold there and the largest ratio of resolved friction speed to simultaneous threshold. See [F451 in the parameter notes](../parameters.md#surface-processes) for units and the data layout.
 
@@ -53,7 +88,7 @@ Standard presets at 1,024 × 512 with 1,024 cells per face edge and draft climat
 
 The 206 existing PNG and EXR maps and all four feature catalogues were byte-identical to the 5C baselines (seeds 1048, 18, 11 and 10 in table order). The only change to the parsed sidecars was the link to the diagnostic. The release runs passed all 531 fast tests, 581 whole-body tests and both dedicated cloud tests. Clippy passed for the workspace and both feature sets. The roadmap's three checks passed again after the plan update. The workspace format check still reports the same edits in 28 files as before M121.
 
-**Next.** M122 can establish supply, burial and exposure independently. Before using crossing frequencies for transport in M123, test how well initiation, continued saltation and splash can be constrained across atmospheres. The present gust sensitivity alone would give no reliable transport rate on either target body.
+**Follow-up.** M122 established supply, burial and exposure independently. Before using crossing frequencies for transport in M123, test how well initiation, continued saltation and splash can be constrained across atmospheres. The present gust sensitivity alone would give no reliable transport rate on either target body.
 
 ## The first milestone: the star's light on any body
 

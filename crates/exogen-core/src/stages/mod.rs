@@ -255,6 +255,8 @@ pub struct FinishOutput {
     pub wind_summary: Option<crate::wind::Summary>,
     /// Wind above grain thresholds on the cycle's own grid (F451).
     pub aeolian: crate::aeolian::Diagnostic,
+    /// Inputs to the grain inventory at each finished cell (F452).
+    pub grains: crate::aeolian::supply::Supply,
     /// The waves the year's wind raises on the liquid (F428), none without wind or liquid.
     pub waves: Option<crate::waves::Waves>,
     /// The cliffs the waves cut at the liquid's level and the platforms at their feet (F430),
@@ -495,7 +497,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 275;
+pub const FINISH_VERSION: u64 = 276;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -3364,6 +3366,7 @@ pub fn finish(
         wind: hydro.wind,
         wind_summary: hydro.wind_summary,
         aeolian: hydro.aeolian,
+        grains: hydro.grains,
         waves: hydro.waves,
         coast: hydro.coast,
         water: hydro.water,
