@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Brimfyr
 
-//! Interpolated bodies (principle 15, audit V1): sweeps of a continuous input between two
-//! reference bodies, read on the parameter graph, so that a class of feature can be seen to
-//! come in by degrees where a named physical threshold is crossed, or to switch on at a cut.
+//! Interpolated bodies (principles 15 and 17, audit V1). Sweep inputs through the
+//! graph and through individual processes. Check where features grow continuously
+//! and where a physical threshold changes the response.
 
 #[cfg(test)]
 mod tests {
@@ -268,6 +268,230 @@ mod tests {
         }
         let [_, degree, domes] = last.unwrap();
         assert_eq!((degree, domes), (1.0, 0.0));
+    }
+
+    /// V1, 5C. Flood the same smooth relief on Earth- and Venus-sized spheres.
+    /// A uniformly distributed height in [-D, D] has wet area fraction f when
+    /// the liquid volume is f² D times the surface area. Test the integrated
+    /// volume as well as the shoreline, which is sampled at cell centres.
+    #[test]
+    fn a_liquid_inventory_floods_the_same_relief_on_different_worlds() {
+        use crate::fields::Field;
+        use crate::grid::CubeSphere;
+        use std::f64::consts::PI;
+
+        let grid = CubeSphere::new(48);
+        let d = 1_000.0;
+        let height = Field::from_fn(grid, |_, [x, y, z]| {
+            (d * (x + 2.0 * y + 3.0 * z) / 14f64.sqrt()) as f32
+        });
+        for name in ["Venus", "Earth"] {
+            let (g, _) = preset(name).unwrap().to_graph();
+            let radius = g.f64("body.radius");
+            let area = 4.0 * PI * radius.powi(2);
+            let mut previous = 0.0;
+            for step in 0..=20 {
+                let expected = step as f64 / 20.0;
+                let depth = d * expected.powi(2);
+                let level = height.fill_level(radius, depth * area);
+                let (mut fraction, mut volume) = (0.0, 0.0);
+                for c in grid.cells() {
+                    let h = level - height.get(c) as f64;
+                    if h > 0.0 {
+                        let a = grid.cell_area(c) / (4.0 * PI);
+                        fraction += a;
+                        volume += h * a;
+                    }
+                }
+                eprintln!("{name} {depth:.1} m, wet {fraction:.5}, recovered {volume:.5} m");
+                assert!((volume - depth).abs() < 1e-7);
+                assert!((fraction - expected).abs() < 0.01);
+                assert!(if step == 0 {
+                    fraction == 0.0
+                } else {
+                    fraction > previous
+                });
+                previous = fraction;
+            }
+        }
+    }
+
+    /// F431. Move through the whole range of absorbed sunlight at the same
+    /// fraction of saturation. Methane and water must obey the same scaling.
+    #[test]
+    fn a_column_rains_by_degrees_from_dim_to_bright_ground() {
+        use crate::constants::{RAIN_SATURATION_ONSET, RAIN_SUNLIGHT_REFERENCE};
+        use crate::moisture::Air;
+
+        for (name, species, temperature) in [("Titan", "CH4", 94.0), ("Earth", "H2O", 288.0)] {
+            let (g, _) = preset(name).unwrap().to_graph();
+            let air = Air::from_graph(&g, 1.0, 0.0).unwrap();
+            assert_eq!(air.vapour.name, species);
+            let saturated = air.saturated_column(temperature);
+            let column = RAIN_SATURATION_ONSET * saturated;
+            let reference = air.rain(column, saturated);
+            assert!(reference > 0.0);
+            for n in 0..=16 {
+                let fraction = 2f64.powi(n - 16);
+                let power = fraction * RAIN_SUNLIGHT_REFERENCE;
+                let rate = air.rain_over(column, saturated, Air::rain_time_under(power));
+                eprintln!(
+                    "{name} {power:.4} W/m², relative rain {:.7}",
+                    rate / reference
+                );
+                assert!((rate / reference / fraction - 1.0).abs() < 1e-10);
+            }
+        }
+    }
+
+    /// F445. Give an island increasing runoff from zero. One short erosion
+    /// step keeps its slopes effectively fixed. At n = 2 and m = 1/2 the
+    /// initial incision rate is proportional to the runoff depth per year.
+    #[test]
+    fn incision_grows_from_dry_land_under_water_and_methane() {
+        use crate::constants::*;
+        use crate::fields::LayerSet;
+        use crate::fluvial::{erode_over, erodibility};
+        use crate::grid::CubeSphere;
+
+        let grid = CubeSphere::new(16);
+        let mut island = LayerSet::new(grid);
+        let radius = 2.0e6;
+        for (k, z) in island.bedrock.as_mut_slice().iter_mut().enumerate() {
+            let angle = grid.center(grid.cell(k))[2].acos();
+            *z = (radius * 0.003 * (0.7 - angle)) as f32;
+        }
+        let sea: Vec<_> = island.bedrock.as_slice().iter().map(|&z| z < 0.0).collect();
+        let gain = vec![0.0; grid.cell_count()];
+        for name in ["Titan", "Earth"] {
+            let (g, _) = preset(name).unwrap().to_graph();
+            let density = g.f64("volatiles.liquid_density");
+            let strength = crate::cliffs::rock_strength(g.str("materials.bedrock"));
+            let k2 = erodibility(density, g.f64("body.gravity"), strength);
+            let mut first = 0.0;
+            for step in 0..=8 {
+                let depth = step as f64 * FLUVIAL_REFERENCE_RUNOFF / 4.0;
+                let runoff = vec![(depth * density / YEAR) as f32; grid.cell_count()];
+                let moved = erode_over(
+                    grid,
+                    &mut island.clone(),
+                    &sea,
+                    (&runoff, &gain),
+                    (radius, density, 0.0),
+                    (2.0e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, k2),
+                    None,
+                    (100.0, 1),
+                    None,
+                );
+                eprintln!("{name} {depth:.4} m/yr, incision {:.6e} m/yr", moved.rate);
+                if step == 0 {
+                    assert_eq!(moved.cut, 0.0);
+                    continue;
+                }
+                assert!(moved.rate > 0.0 && moved.to_sea > 0.0);
+                assert!((moved.cut - moved.laid - moved.to_sea).abs() < 1e-6 * moved.cut);
+                if step == 1 {
+                    first = moved.rate;
+                }
+                assert!((moved.rate / first / step as f64 - 1.0).abs() < 0.01);
+            }
+        }
+    }
+
+    /// F447. Hold stress geometry fixed and warm the bed through its own
+    /// pressure melting point. The cold cutoff removes only the exponential
+    /// tail. A common yield stress sets the freeboard limit at every gravity.
+    #[test]
+    fn ice_slides_and_calves_under_the_same_laws_across_worlds() {
+        use crate::constants::{GLACIER_ICE_CLIFF_YIELD, GLACIER_SLIDE_CUTOFF_K};
+        use crate::glaciers::Rheology;
+
+        for species in ["H2O", "CO2", "N2", "CH4", "NH3"] {
+            let ice = Rheology::for_species(species);
+            for gravity in [0.62, 1.35, 2.5, 3.72, 6.0, 9.81, 15.0] {
+                let cliff = ice.calving_cliff_limit(gravity);
+                let stress = cliff * ice.density * gravity;
+                assert!((stress / GLACIER_ICE_CLIFF_YIELD - 1.0).abs() < 1e-12);
+                let melt = ice.melt_temp(500.0, gravity);
+                let speed = |deficit| ice.sliding_speed(500.0, 0.01, gravity, melt - deficit, 0.0);
+                let warm = speed(0.0);
+                assert!(warm > 0.0 && warm.is_finite());
+                assert_eq!(speed(GLACIER_SLIDE_CUTOFF_K + 0.01), 0.0);
+                assert!(speed(GLACIER_SLIDE_CUTOFF_K - 0.01) / warm < 0.001);
+                let mut previous = 0.0;
+                for step in (0..=28).rev() {
+                    let fraction = speed(step as f64 * 0.5) / warm;
+                    assert!(fraction > previous && fraction - previous < 0.25);
+                    previous = fraction;
+                }
+                assert_eq!(previous, 1.0);
+                eprintln!(
+                    "{species} g {gravity:.2}, cliff {cliff:.2} m, warm speed {warm:.5e} m/s"
+                );
+            }
+        }
+    }
+
+    /// F448. A trace deposit over hard rock cannot immediately behave as
+    /// deep sediment. Check both vertical resistance and wave contact
+    /// through the same active depth. Waves begin to cut at the force limit.
+    #[test]
+    fn a_deposit_changes_infiltration_and_coastal_retreat_together() {
+        use crate::cliffs::shore;
+        use crate::constants::*;
+        use crate::ground::Profile;
+
+        let (rho, g, wave) = (1_025.0, 9.81, 4.0);
+        let strength = CLIFF_ROCK_STRENGTH;
+        let mut previous = (0.0, 0.0);
+        for step in 0..=128 {
+            let share = step as f64 / 128.0;
+            let depth = share * HILLSLOPE_ACTIVE_DEPTH;
+            let intake =
+                Profile::of(depth, GROUND_CRYSTALLINE_PERMEABILITY, false, (1.0, 1.0)).intake();
+            let (platform, cliff, _, _) = shore(
+                (wave, 8.0),
+                (0.0, 10_000.0),
+                (100.0, depth),
+                strength,
+                (rho, g),
+            );
+            let force = rho * g * wave;
+            let contact = share * force / CLIFF_LOOSE_STRENGTH + (1.0 - share) * force / strength;
+            assert_eq!(platform > 0.0, contact > CLIFF_THRESHOLD);
+            assert!(platform >= previous.1 && cliff <= depth + 1e-12);
+            assert!(intake > previous.0);
+            if step > 0 {
+                assert!(intake / previous.0 < 1.1);
+            }
+            if step % 16 == 0 || (previous.1 == 0.0 && platform > 0.0) {
+                eprintln!(
+                    "cover {depth:.5} m, permeability {intake:.5e} m², platform {platform:.3} m"
+                );
+            }
+            previous = (intake, platform);
+        }
+        assert_eq!(previous.0, GROUND_LOOSE_PERMEABILITY);
+        assert!(previous.1 > 0.0);
+    }
+
+    /// F448. The old pressure switch in impact gardening used to increase
+    /// the rate tenfold just above 1 kPa, even without a surface liquid.
+    #[test]
+    #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
+    fn thin_air_cannot_switch_on_wet_erosion_in_impact_gardening() {
+        let mut previous: Option<f64> = None;
+        let (mut g, _) = preset("Mars").unwrap().to_graph();
+        for pressure in [950.0, 990.0, 999.0, 1_000.0, 1_001.0, 1_010.0, 1_050.0] {
+            g.set("atmosphere.surface_pressure", pressure).unwrap();
+            let rate = g.f64("cratering.diffusivity");
+            eprintln!("{pressure:.0} Pa, gardening {rate:.6} m²/Myr");
+            assert!(rate.is_finite() && rate > 0.0);
+            if let Some(last) = previous {
+                assert!((rate / last - 1.0).abs() < 0.01);
+            }
+            previous = Some(rate);
+        }
     }
 
     /// Prints the derived nodes the switches read along each sweep.

@@ -908,7 +908,7 @@ Planned on 2026-10-31, after Phase 4F's close: climate first, the weather model 
 
 #### 5C: Water and ice at work
 
-**State:** Under way since 2026-11-02 (the user: "Start with 5C").
+**State:** Under way since 2026-11-02. [Gate reviewed 2026-12-21](docs/phase-reports/phase-5.md#phase-5c-gate-review), awaiting acceptance.
 
 Its items run in the order they stand, each reading those before it.
 
@@ -946,7 +946,7 @@ Its items run in the order they stand, each reading those before it.
 - The equator's peak under the uniform transport; the vapour's latent heat carried with its warmth (Frierson et al. 2007; Roe et al. 2015), its own later milestone, every wet body's finish with it.
 - The tropics' rain a third over Earth's and the storm tracks' four tenths under; a wide tropical continent's west coast arid.
 - The trades at two thirds of Earth's stress, no equatorial easterlies, the westerlies at 42°: the air above the friction layer that feeds it its momentum (Stevens et al. 2002) and the heat engine's work (1.3 W/m² where 1.9 to 2.5); the sea's overturning waits on them, a third of Earth's water across 10°.
-- TRAPPIST-1e under its own clouds: its land under its star drier and its albedo at THAI's lowest; its night's ice now equilibrates under coupled wind drift and 2D SSA sea-glacier spreading (F446, M116: ~31 m behind blocking continents, 525 yr async on the aquaplanet); its locked night's ice cloud thin, without the day's vapour its night's boundary layer mixes in.
+- TRAPPIST-1e under its own clouds still has dry land under the star and thin nightside ice cloud. Its nightside sea ice equilibrates under coupled wind drift and 2D SSA spreading (F446, M116). At the 5C gate the separate aquaplanet averaged 255.1 K with albedo 0.285 and 65% of the dayside open. It remains warmer than the THAI Hab 1 models.
 - The polar night's clouds keep -0.9 W/m² from space where the Arctic Ocean's +14; the polar winter's downward infrared against the Arctic's; the polar ice unsettled under the own-clouds tier. The Earth-like's polar sea ice 5.1 m by the end of its winter, over the Arctic's 0.5 to 4.4, its check held under 5.5 m (M113): what grows it past the Arctic's, to find.
 - The upper stratosphere some 35 K warm (carbon dioxide's line cores, to Phase 6G's column); the star's own spectrum and the clouds' bands (to Phase 6R's lights).
 - The air's profile against the measured ones (F404): Earth's mean against ERA-Interim's annual global mean (the US Standard Atmosphere, a mid-latitude profile, some 6 K colder at 5 km) within 1 K to 700 hPa and 1 to 5 K warm from 600 to 250 (M93; 5 to 6 before); its warmest tenth's air 9 to 13 K warm over a ground 3.6 K warm (the equator's peak, above), its coldest tenth's 6 to 9 K cold below 600 hPa over its cold ground; at 100 hPa 9 K warm, the stratosphere's floor the cell's tropopause everywhere where ERA's stands at 192 K over the tropics and 220 over the poles (the stratosphere's own overturning); 14 to 63 K warm from 30 to 60 km. The clouds' sky reads the column's own air since M97 (F410; its gravest wave 45.9 m/s where 44 to 53), its tropopause at its skin where the air comes down to it, so that the lifted air's floor at the cell's cold point stays above its clouds' tops. Under the stated law the Earth-like's mid-latitudes' air at 700 hPa 1.6 to 1.9 K under ERA's, its clear sky over 60 to 70 degrees 10.8 W/m² under CERES's, its polar sea ice 4.6 m (M93). Venus's air from 40 to 55 km 16 to 51 K cold on its ground's adiabat, the stable layer its windows' radiative transport holds (Lebonnois et al. 2015); in its own radiative zone above, within 24 K of Pioneer Venus's probes from 60 to 80 km (M94; 36 to 54 K cold at its skin before). Titan's tropopause 12 K cold and some 15 km high, its stratosphere to 130 km 10 to 28 K warm. Mars's 22 to 31 K cold from 15 to 30 km (its dust, 5D) and some 50 to 85 K warm above 60 km. The Rayleigh coefficients by the inverse fourth power, 2.6 percent under Bodhaine's at 440 nm.
@@ -963,6 +963,8 @@ Its items run in the order they stand, each reading those before it.
 - The clouds' water anchored on the microwave measurements with the measured patchiness (2026-11-19, offline): 1.5 to 1.9 times CERES's light, the more in the tropics; the measured spread of thickness moves it by 10 to 25 percent.
 
 **Gate:** an Earth-like's deserts and rain shadows in the right places; the locked ocean world's lobate ice margins over land and calving fronts at open coasts; valley networks on the early-wet Mars's old terrain; Titan's polar seas.
+
+The review distinguishes the three calving cells touching the open ocean from 39 beside isolated pools. Titan meets the combined sea-and-lake check through its polar lakes. The common-level sea alone lacks that polar concentration. The 1 December calibration deferral stands.
 
 #### 5D: Dust, sand and chemistry
 

@@ -185,6 +185,8 @@ Phase 1 implements the graph mechanism and the groups star, orbit, body, rotatio
 | volatiles.frost_points | map species to K | derived | F25 inverted at the species partial pressure | |
 | volatiles.seasonal_caps | bool | derived | True when a condensable's frost point lies inside the seasonal temperature swing | |
 
+For a finished map use the sidecar's `stage_outputs.ocean_fraction` and `stage_outputs.sea_ice_fraction`. Both divide area by the whole surface of the body. The second counts sea cells with more than half ice cover at the snapshot. For a nonzero ocean fraction, the share of the ocean outside that ice mask is `1 − sea_ice_fraction / ocean_fraction`. The coast classification uses a separate threshold. A sea neighbour with less than 90% cover permits calving.
+
 ## tectonics
 
 | id | unit | kind | default or derivation | source |

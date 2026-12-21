@@ -8,7 +8,9 @@ ExoGen produces texture sets (albedo, height, materials, masks, climate and ice 
 
 In development, not yet released. The design and the full roadmap are in [PLAN.md](PLAN.md); progress milestone by milestone is in the phase reports, [docs/phase-reports/](docs/phase-reports/).
 
-**Now:** 5C, water and ice at work.
+**Now:** 5C, water and ice at work. The [gate review][water-gate] is ready for a decision.
+
+[water-gate]: docs/phase-reports/phase-5.md#phase-5c-gate-review
 
 | Phase | What it builds | State |
 |---|---|---|

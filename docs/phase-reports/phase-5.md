@@ -1477,6 +1477,71 @@ How it went:
 - **The checks.** Whole-body: `the_sky_reads_its_column_s_own_air` (the sky's air its column's own to its tropopause and held above, under its cell's air alike; every layer under the tropopause over its skin and falling at least the share; Earth's tropics within 2.5 K of ERA-Interim from 850 to 200 hPa; the tropopause over 300 K at its skin within 160 to 200 hPa, over 306 K where the lapse slows, under the cell's air over 271.1 K within 220 to 320 hPa; the wave's largest step halved as the step is); `the_equatorial_waves_reach_as_earth_s` back to 44 to 62 m/s from M93's 40.
 - **The invariants.** Five bugs planted, each caught: the sky on its convection's adiabat again; no lid at the skin; no lid where the lapse slows; the higher of the two lids; the air not held above its tropopause.
 
+## Phase 5C gate review
+
+**21 December 2026 · Recommendation to accept with recorded limits.** The dry belts, rain shadows and ancient valleys are present. The locked world's inland lobe is small and only three calving cells face the connected ocean. Titan passes the existing combined liquid check through its lakes. The common-level sea by itself does not show the required polar concentration. Titan's calibration remains parked. Phase 5C awaits review before Phase 5D begins.
+
+The reference is M118 (`5de77dc`). The Earth-like, continental TRAPPIST-1e and Titan used full climate. The two Early-wet Mars finishes used draft climate to match M118. Each used 1,024 cells per cube face edge. Areas use native cell solid angles. Paired ridge crossings use the exported fields. The whole-body test fixtures use their own settings and their numbers are identified separately.
+
+### Earth-like deserts and rain shadows
+
+On the finished grid, excluding seas and lakes, precipitation falls below one fifth of potential evaporation over 36.1% of the land at 15–30° latitude, 12.3% within 10° of the equator and 0.5% at 40–60°, combining hemispheres. The dry belt is clear. The wide tropical continent's west coast still dries too far toward the equator. The year's mean global precipitation and evaporation are 1,128.99 and 1,129.00 kg/m². Internal drainage covers 26.7% of the land and the median wave platform is 167 m.
+
+In the controlled ridge test the windward side gets 2.35 times the lee's precipitation. On the full map the windward flank is wetter at six of nine crossings. The averages are 941 mm/yr windward and 742 in the lee. Changing the distance on each side from 180 km to 150 or 220 km gives nine of ten or six of nine respectively. This is a small, geographically clustered sample. It supports a rain shadow in the aggregate with local reversals.
+
+The selection uses wind and terrain before reading rainfall. On the 1,024 × 512 export, smooth height with a one-pixel Gaussian standard deviation. Within 60° of the equator, take east–west crests at least 250 m above both endpoints, with the eastward wind component larger in magnitude than the northward one and at least 2 m/s in magnitude. Require that component to keep its sign along the crossing and all samples to have at least 95% land and less than 1 m of ice. Keep the highest qualifying crest per 2° square. Average rain at 40, 60, 80 and 100% of the distance to each endpoint, rounding to the nearest pixel.
+
+### Locked world with continents
+
+The full TRAPPIST-1e map has a small inland lobe near 18° E. The 50 m ice contour reaches 56.53° S, about 28–34 km farther toward the equator than at 16.4° E and 19.6° E. Each reading is the median of 11 meridians within 0.1° of the stated longitude. The 100 and 200 m contours also protrude. In the controlled glacier test the margin reaches 8.0° farther down the valley than over the adjacent ridge. The corresponding difference on the smooth bed is 1.1°.
+
+**Open coasts pass narrowly.** Of 25,302 coastal cells, 16,467 are shelf grounding lines and 42 are tagged as calving fronts. The classifier requires at least 1 m of grounded ice and a sea neighbour below 90% ice cover for water ice. Only three cells near 36.9° W, 49.7° N touch the connected open ocean. All belong to the main local ice sheet. They carry 1.59–3.54 m of ice. The other 39 touch isolated pools of 1–18 cells and account for the high median cliff of 111 m.
+
+For this check, follow side-sharing sea cells on the north cube face. The same three fronts reach the large component spanning the face when requiring zero sea ice in every traversed cell. Allowing diagonal connections leaves the count unchanged. The 6.35 km³/yr calving flux is a sum over the glacier solver's grid. It cannot establish how much ice those three cells discharge. A separate diagnostic for the connected ocean would make this distinction visible in future runs.
+
+The full map averages 245.83 K. Sea covers 74.02% of the planet and sea ice above half cover occupies 59.75% of the planet, leaving 19.28% of the ocean outside that ice mask. The M118 draft's 59.04% also used the whole planet as denominator, leaving 20.25% of its ocean outside the mask. The M118 report below has been corrected.
+
+### Early-wet Mars
+
+The embedded example at 1.25 AU was wet from 0.352 to 0.804 Gyr after formation. Two climate years informed the coarse history. Both finishes used that history, the same seed and the same sequence of events. In the control, only the runoff field `Worn.shed` entering the detailed fossil pass was zeroed. That pass cut zero in the control and 442,494 km³ in the normal run over 2 Myr. Of that cut, 383,405 km³ settled in basins and 59,089 km³ reached the sea.
+
+A branching network survives near 20° W, 5° N. Within 22–17° W, 2–10° N, select cells more than 5 m lower than the control with identical last resurfacing times no later than the wet epoch's end. The largest eight-connected group has 180 cells, a north–south span of 352 km and a median lowering of 32.6 m. Its surface dates to 0.598 Gyr after formation. The mean depression below the local surface (Gaussian filter, two-cell standard deviation) grew from 12.5 to 53.0 m. Later relief partly obscures the branches and some follow the grid. Across the body, only 45.0% of the area more than 5 m lower has matching old surface ages. Later eruptions, impacts and slope transport respond to the changed bed. Counting every final difference as a valley would overstate the evidence.
+
+### Titan
+
+The existing test, `titan_s_lakes_stand_poleward`, combines seas and lakes. It requires 6–30% liquid north of 50° and under 3% within 30° of the equator. The whole-body fixture gave 22.7% and 1.61%. The standard map below uses the area of each latitude band, including both land and liquid. The masks have no overlap on the native grid.
+
+| Latitude | Common-level sea | Basin lakes | Either |
+| --- | ---: | ---: | ---: |
+| 50–90° N | 1.03% | 20.89% | 21.92% |
+| 30° S–30° N | 1.63% | 0.03% | 1.66% |
+| 50–90° S | 0.64% | 21.15% | 21.79% |
+
+The combined measure passes because the lakes concentrate toward the poles. The common-level sea alone covers a larger fraction of the equatorial band than either polar band. The model still misses the observed hemispheric difference of about 12% north and 0.3% south ([Birch, Hayes and Perron 2025](https://arxiv.org/abs/2502.02556)). These are total area fractions. M113's 17.8% southern lake figure used land alone.
+
+The terrain-aware run gives 9.90 and 9.17 kg/m² per year of rain beyond 60° north and south. The separate climate fixture without terrain still gives 29.5 and 27.7. The temperature difference between the equator (within 10°) and poles (beyond 80°) is 0.70 K. The 1 December decision to park Titan's calibration stands.
+
+### Cloud checks and remaining limits
+
+Both dedicated tests passed within their existing limits. The Earth-like averaged 288.7 K with albedo 0.306. Its sea ice had yet to settle after 80 years. The separate prescribed-cloud test still gives 5.1 m of polar ice, heavy tropical rain (5.37 mm/day within 15° of the equator), weak trades and weak ocean overturning.
+
+The locked aquaplanet with its own clouds averaged 255.1 K globally and 273.1 K on the dayside, with albedo 0.285 and 65% of the dayside open. Under the prescribed law it averaged 255.4 K, with 82% of the dayside open. Both remain warm against the 232–246 K global range in [THAI Hab 1, Sergeev et al. 2022](https://iopscience.iop.org/article/10.3847/PSJ/ac6cf2). This benchmark has no continents. Its open fraction uses the illuminated hemisphere alone.
+
+### Checks across physical regimes
+
+Six tests in `sweeps.rs` extend the checks for principles 15 and 17. All passed and each caught its assigned fault in a separate test copy. No production code, parameters, cache versions or existing tolerances changed.
+
+| Vary | Expected behaviour | Fault detected |
+| --- | --- | --- |
+| 21 liquid inventories on two sphere sizes | For heights uniform on [−D, D], a global layer of depth Df² wets fraction f. Recover the volume independently. | 5% error in fill radius |
+| 17 sunlight levels for methane and water | At fixed saturation ratio, rain follows absorbed power over a factor of 65,536. | Sunlight scaling removed |
+| Nine runoff rates from 0 to 540 mm/yr | No dry incision. On the same island, initial incision grows with runoff and the sediment balances. | Runoff clipped at 270 mm/yr |
+| Five ices, seven gravities and 29 bed temperatures | Sliding increases toward melt. Just inside the 15 K cutoff the speed is below 0.1% of its warm value. Limiting freeboard gives the same yield stress. | Whole-degree temperature steps |
+| 129 deposit depths from 0 to 0.5 m | Infiltration grows smoothly. A 4 m wave cuts a platform once contact exceeds the force threshold. | Any trace counted as deep cover |
+| Seven pressures from 950 to 1,050 Pa on dry Mars | Gardening stays at 7.531 m²/Myr through 1 kPa. | Former tenfold step restored |
+
+The release runs passed 521 of 521 selected fast tests, 571 of 571 with whole-body enabled and both dedicated own-clouds tests. The selections overlap and skipped 111, 61 and 624 tests respectively. The three roadmap checks passed after the status update. Clippy passed for the workspace and both feature sets with warnings denied. The changed Rust file passes rustfmt. The workspace formatting check still reports the same 29 files as at M118.
+
 ## The hundred-and-eighteenth milestone. Hillslope creep and failures
 
 **F448.** Scarps, crater rims and the flanks of volcanoes can now lose material to lower ground. Each transfer debits the source and credits its neighbour by the same solid volume, divided by each cell's own area. Loose material goes first. Any remaining cut breaks up the substrate, and the deposit enters the receiving cell's regolith. Rivers, ice and later eruptions work on that changed surface.
@@ -1512,7 +1577,7 @@ How it went:
 | TRAPPIST-1e, continental | 35 | 2 | 0.09 | 6.4 | 1.01 |
 | Pluto | 14,992 | 8,632 | 1,899.87 | 33.5 | 5.62 |
 
-**Reading the map differences.** The Early-wet Mars river pass at 0.80 Gyr cut 442,494 km³ against 505,606 in M117 and delivered 59,089 km³ to the sea against 51,077. The later canyon catalogue changed from 13 to 17 entries, including a new canyon centred on 14.2° N, 146.6° W. On the Moon, near 51.9° S, 17.1° E, a 78 km crater now overlaps an older 87 km crater. The Moon's gardening rate barely changed. On Pluto the same inventories of methane and nitrogen ice collect in thicker caps over smaller areas. The continental locked world stays at 246.52 K to two decimal places. Its sea ice covers 59.04% of the sea against 58.92% in M117.
+**Reading the map differences.** The Early-wet Mars river pass at 0.80 Gyr cut 442,494 km³ against 505,606 in M117 and delivered 59,089 km³ to the sea against 51,077. The later canyon catalogue changed from 13 to 17 entries, including a new canyon centred on 14.2° N, 146.6° W. On the Moon, near 51.9° S, 17.1° E, a 78 km crater now overlaps an older 87 km crater. The Moon's gardening rate barely changed. On Pluto the same inventories of methane and nitrogen ice collect in thicker caps over smaller areas. The continental locked world stays at 246.52 K to two decimal places. At the snapshot its sea ice covers 59.04% of the **planet** against 58.92% in M117. The ocean covers 74.03% of the planet, leaving 20.25% of that ocean open by the half-cover rule.
 
 **The largest difference on Earth.** At 88.1° S, 126.0° E the lake mask changed from 126/255 to 128/255. Under ADR 0009 that pixel crossed the half-cover threshold, switching the exported elevation from the high land to the lake side of the shore. The high ground persists in the next pixels. That accounts for a 10.1 km jump in the comparison even though individual hillslope passes moved less than 0.15 m vertically on this world.
 
