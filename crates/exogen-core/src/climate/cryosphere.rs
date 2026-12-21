@@ -530,7 +530,12 @@ impl Sweep {
     /// here, where by its share of ground in where the edge stands (F266): counted by its
     /// share, a coast's places, open by a share of sea past the open sea's edge, kept a
     /// blank spot in the ice where it met the land.
-    pub(super) fn signed(&self, k: usize, corners: &[(usize, f64)], at: f64) -> Option<(f64, f64, f64)> {
+    pub(super) fn signed(
+        &self,
+        k: usize,
+        corners: &[(usize, f64)],
+        at: f64,
+    ) -> Option<(f64, f64, f64)> {
         let base = k * self.places;
         let (mut total, mut holds) = (0.0, 0.0);
         let (mut edge, mut thin, mut weight) = (0.0, 0.0, 0.0);
@@ -909,4 +914,3 @@ pub(super) fn window_between(
         at,
     }
 }
-

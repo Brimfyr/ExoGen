@@ -22,8 +22,8 @@ pub mod flexure;
 pub mod fluvial;
 pub mod geom;
 pub mod glaciers;
-pub mod ground;
 pub mod grid;
+pub mod ground;
 pub mod insolation;
 pub mod mantle;
 pub mod moisture;
@@ -42,6 +42,7 @@ pub mod spharm;
 pub mod spin;
 pub mod stages;
 pub mod surface_layer;
+mod sweeps;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod thermal;
@@ -49,7 +50,6 @@ pub mod units;
 pub mod validate;
 pub mod waves;
 pub mod wind;
-mod sweeps;
 
 /// Version of the engine, written into project files and sidecars.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -204,7 +204,10 @@ fn early_wet_mars_carved_ancient_valleys_then_froze_dry(body: &Body) {
     assert!(w.years_solved >= 2, "years solved {}", w.years_solved);
     assert!(w.cut > 1e15, "loop cut {:.3e} m³", w.cut);
     let held: f64 = w.held.iter().sum();
-    assert!(held < 1e12, "sediment still held at loop end: {held:.3e} m³");
+    assert!(
+        held < 1e12,
+        "sediment still held at loop end: {held:.3e} m³"
+    );
 
     // 2. Loop rivers integrated ancient drainage over the coarse terrain toward the wet-era sea.
     let last = &lo.keyframes.last().expect("last keyframe").layers;
@@ -385,12 +388,14 @@ fn the_moon_the_earth_like_and_mercury() {
         ("the_earth_like_s_finish_runs_under_its_own_clouds", &|| {
             the_earth_like_s_finish_runs_under_its_own_clouds(&earth)
         }),
-        ("the_year_s_lakes_stand_where_the_finish_s_do: Earth", &|| {
-            the_year_s_lakes_stand_where_the_finish_s_do("the Earth-like", &earth)
-        }),
-        ("the_earth_like_s_land_drains_to_its_sea_as_earth_s", &|| {
-            the_earth_like_s_land_drains_to_its_sea_as_earth_s(&earth)
-        }),
+        (
+            "the_year_s_lakes_stand_where_the_finish_s_do: Earth",
+            &|| the_year_s_lakes_stand_where_the_finish_s_do("the Earth-like", &earth),
+        ),
+        (
+            "the_earth_like_s_land_drains_to_its_sea_as_earth_s",
+            &|| the_earth_like_s_land_drains_to_its_sea_as_earth_s(&earth),
+        ),
         ("the_ground_s_year_balances: Earth", &|| {
             the_ground_s_year_balances("the Earth-like", &earth)
         }),
@@ -414,13 +419,16 @@ fn titan_s_body() {
     crate::testkit::checks(&[
         ("seasonal_grain_winds: Titan", &|| check_grain_winds(&body)),
         ("grain_inventory: Titan", &|| check_grain_inventory(&body)),
-        ("the_year_s_lakes_stand_where_the_finish_s_do: Titan", &|| {
-            the_year_s_lakes_stand_where_the_finish_s_do("Titan", &body)
-        }),
+        (
+            "the_year_s_lakes_stand_where_the_finish_s_do: Titan",
+            &|| the_year_s_lakes_stand_where_the_finish_s_do("Titan", &body),
+        ),
         ("the_ground_s_year_balances: Titan", &|| {
             the_ground_s_year_balances("Titan", &body)
         }),
-        ("titan_s_lakes_stand_poleward", &|| titan_s_lakes_stand_poleward(&body)),
+        ("titan_s_lakes_stand_poleward", &|| {
+            titan_s_lakes_stand_poleward(&body)
+        }),
         ("titan_s_rivers_wore_its_history", &|| {
             titan_s_rivers_wore_its_history(&body)
         }),
@@ -443,7 +451,9 @@ fn titan_s_rivers_wore_its_history(body: &Body) {
     let radius = body.graph.f64("body.radius");
     let closed = |height: &[f32], sea: &[bool]| {
         let water = (w.shed.as_slice(), w.gain.as_slice());
-        crate::rivers::route(grid, height, sea, water, (radius, w.density)).summary.closed
+        crate::rivers::route(grid, height, sea, water, (radius, w.density))
+            .summary
+            .closed
     };
     let last = &lo.keyframes.last().expect("its last keyframe").layers;
     let height = last.height();
@@ -594,7 +604,10 @@ fn the_year_s_lakes_stand_where_the_finish_s_do(name: &str, body: &Body) {
 /// it for the sea, a third of its land closed.
 fn the_earth_like_s_land_drains_to_its_sea_as_earth_s(body: &Body) {
     let rivers = &body.out.finish.rivers.as_ref().expect("its rivers").summary;
-    println!("the Earth-like: {:.1}% of its land drains to no sea", 100.0 * rivers.closed);
+    println!(
+        "the Earth-like: {:.1}% of its land drains to no sea",
+        100.0 * rivers.closed
+    );
     assert!((0.1..0.3).contains(&rivers.closed), "{}", rivers.closed);
 }
 
@@ -642,8 +655,7 @@ fn the_icy_moons_bodies() {
 #[test]
 #[ignore = "diagnostic: the lid through time and the floods' loads"]
 fn print_loads() {
-    let names =
-        std::env::var("EXOGEN_BODY").unwrap_or_else(|_| "Moon,Mercury,Mars,Venus".into());
+    let names = std::env::var("EXOGEN_BODY").unwrap_or_else(|_| "Moon,Mercury,Mars,Venus".into());
     let quality = std::env::var("EXOGEN_QUALITY").unwrap_or_else(|_| "preview".into());
     for name in names.split(',') {
         let g = preset_graph(name, &quality);
@@ -814,8 +826,7 @@ fn print_thrusts() {
                                 w[0][2] * along - rise.center[2],
                             ];
                             let on = dot(o, o).sqrt().max(1e-12);
-                            let step =
-                                [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
+                            let step = [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
                             let sn = dot(step, step).sqrt().max(1e-12);
                             // Within 30 degrees of round: the step's share outward under sin 30.
                             if (dot(o, step) / (on * sn)).abs() < 0.5 {
@@ -1065,7 +1076,10 @@ fn the_rivers_lay_their_load_on_the_sea_floor(body: &Body) {
         e.to_sea, e.floor, e.carried_on, e.over, e.sank
     );
     let kept = e.floor + e.over;
-    assert!(e.to_sea > 0.0 && ((kept - e.to_sea) / e.to_sea).abs() < 1e-6, "{e:?}");
+    assert!(
+        e.to_sea > 0.0 && ((kept - e.to_sea) / e.to_sea).abs() < 1e-6,
+        "{e:?}"
+    );
     assert!(most < 0.5, "{most}");
 }
 
@@ -1158,10 +1172,7 @@ fn the_sea_stands_through_the_loop_as_its_history_keeps_it() {
     let (mut dry, mut wet) = (0, 0);
     for k in &lo.keyframes {
         let volume = crate::fields::det_sum(grid.cell_count(), |c| {
-            k.layers.liquid.as_slice()[c] as f64
-                * grid.cell_area(grid.cell(c))
-                * radius
-                * radius
+            k.layers.liquid.as_slice()[c] as f64 * grid.cell_area(grid.cell(c)) * radius * radius
         });
         let layer = history.eval(k.time_gyr);
         let expected = layer * 4.0 * std::f64::consts::PI * radius * radius;
@@ -1198,7 +1209,10 @@ fn the_sea_stands_through_the_loop_as_its_history_keeps_it() {
         assert_eq!(past.depth(d, h, 0.5 * onset), 0.0, "cell {k}");
         worst = worst.max((past.depth(d, h, now.time_gyr) - l as f64).abs());
     }
-    assert!(worst < 1.0, "the past's present against the loop's sea: {worst} m");
+    assert!(
+        worst < 1.0,
+        "the past's present against the loop's sea: {worst} m"
+    );
 }
 
 /// F412: the Earth-like's deep sea floor keeps fewer craters than its land: of craters
@@ -1760,7 +1774,10 @@ fn venus_s_ridges_keep_to_its_lows(body: &Body) {
         let k = (((s.time_gyr - formed) / 0.05) as usize).min(4);
         by_age[k] += s.length / length;
     }
-    eprintln!("Venus's thrusts by 50 Myr since their ground's overturn: {by_age:.2?}, {:.0} km", length / 1e3);
+    eprintln!(
+        "Venus's thrusts by 50 Myr since their ground's overturn: {by_age:.2?}, {:.0} km",
+        length / 1e3
+    );
     let grid = venus.grid;
     let height = venus.keyframes.last().unwrap().layers.bedrock.as_slice();
     let (mut sum, mut area) = (0.0, 0.0);
@@ -1789,9 +1806,7 @@ fn venus_s_ridges_keep_to_its_lows(body: &Body) {
         "{below} of {all} below the mean"
     );
     if below * 10 <= all * 8 {
-        eprintln!(
-            "KNOWN SHORTFALL (F293): {below} of {all} below the mean, four fifths wanted"
-        );
+        eprintln!("KNOWN SHORTFALL (F293): {below} of {all} below the mean, four fifths wanted");
     }
 }
 
@@ -2108,7 +2123,14 @@ fn mars_raises_a_rise_with_shields_and_a_canyon(body: &Body) {
 #[test]
 #[ignore]
 fn print_crater_relaxation() {
-    for name in ["Ganymede", "Callisto", "Europa", "Enceladus", "Mimas", "Miranda"] {
+    for name in [
+        "Ganymede",
+        "Callisto",
+        "Europa",
+        "Enceladus",
+        "Mimas",
+        "Miranda",
+    ] {
         let g = preset_graph(name, "standard");
         let thermal = ThermalHistory::from_graph(&g);
         let Some(shell_at) = ice_shell_history(&g, &thermal) else {
@@ -2140,7 +2162,10 @@ fn print_crater_relaxation() {
                     format!("{:.0} km {s:.2}", d / 1e3)
                 })
                 .collect();
-            println!("  formed {before} Ga, kept at twice the diameter: {}", kept.join(", "));
+            println!(
+                "  formed {before} Ga, kept at twice the diameter: {}",
+                kept.join(", ")
+            );
         }
     }
 }
@@ -2166,13 +2191,8 @@ fn print_lane_relaxation() {
             .lanes
             .iter()
             .map(|l| {
-                let s = relaxation::survival_since(
-                    l.groove_spacing,
-                    l.time_gyr,
-                    age,
-                    &*shell_at,
-                    1.0,
-                );
+                let s =
+                    relaxation::survival_since(l.groove_spacing, l.time_gyr, age, &*shell_at, 1.0);
                 (s, l.groove_spacing, l.time_gyr)
             })
             .collect();
@@ -2206,7 +2226,11 @@ fn print_tessera_strain() {
     let rec = out.loop_output.resurfacing.as_ref().unwrap();
     let n = rec.score.len();
     let tessera: Vec<usize> = (0..n).filter(|&k| rec.score[k] > rec.threshold).collect();
-    println!("event {:.3} Gyr, {} tessera cells of {n}", rec.time_gyr, tessera.len());
+    println!(
+        "event {:.3} Gyr, {} tessera cells of {n}",
+        rec.time_gyr,
+        tessera.len()
+    );
     let q = |v: &mut Vec<f32>, f: f64| {
         if v.is_empty() {
             return 0.0;
@@ -2304,8 +2328,7 @@ fn venus_renews_its_surface_and_keeps_tessera(body: &Body) {
             let cell = grid.cell(k);
             let other = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(di, dj)| {
                 let u = units[grid.index(grid.neighbor(cell, di, dj))];
-                (u == crate::units::UNIT_TESSERA || u == crate::units::UNIT_LAVA)
-                    && u != units[k]
+                (u == crate::units::UNIT_TESSERA || u == crate::units::UNIT_LAVA) && u != units[k]
             });
             if other {
                 contact += 1;
@@ -2327,8 +2350,7 @@ fn venus_renews_its_surface_and_keeps_tessera(body: &Body) {
         let (mut inliers, mut embayed, mut near) = (0usize, 0usize, 0usize);
         for (k, &unit) in units.iter().enumerate() {
             let d = grid.center(grid.cell(k));
-            let s =
-                crate::grid::projection::sample_bilinear(&coarse, &score, d) - rec.threshold;
+            let s = crate::grid::projection::sample_bilinear(&coarse, &score, d) - rec.threshold;
             if s.abs() > 300.0 {
                 continue;
             }
@@ -2367,9 +2389,7 @@ fn venus_renews_its_surface_and_keeps_tessera(body: &Body) {
     );
     let plains_age = plains_age / plains.max(1) as f64;
     let tessera_older = (0..units.len())
-        .filter(|&k| {
-            units[k] == crate::units::UNIT_TESSERA && (ages[k] as f64) < plains_age - 0.1
-        })
+        .filter(|&k| units[k] == crate::units::UNIT_TESSERA && (ages[k] as f64) < plains_age - 0.1)
         .count();
     assert!(
         tessera_older > 0,
@@ -2844,26 +2864,37 @@ fn print_rock_relaxation() {
             .as_ref()
             .and_then(|m| m.last_overturn_of(0.5));
         let after: Vec<f64> = overturn
-            .map(|o| [0.005, 0.02, 0.05, 0.1, 0.3].iter().map(|d| o + d).collect())
+            .map(|o| {
+                [0.005, 0.02, 0.05, 0.1, 0.3]
+                    .iter()
+                    .map(|d| o + d)
+                    .collect()
+            })
             .unwrap_or_default();
         for crust in crusts {
-        for from in [0.1, 0.5, 1.0, 3.5, 4.0].into_iter().chain(after.clone()) {
-            let steps = 200;
-            let dt = (age - from) / steps as f64;
-            let kept: Vec<String> = [300e3, 1_000e3, 3_000e3]
-                .iter()
-                .map(|&w| {
-                    let mut k = 1.0;
-                    for i in 0..steps {
-                        let t = from + (i as f64 + 0.5) * dt;
-                        k *= relaxation::survival(w, dt, &crust_at(t, crust, None));
-                    }
-                    format!("{:.0} km {:.3}", w / 1e3, k)
-                })
-                .collect();
-            let s = crust_at(from, crust, None);
-            println!("{name} crust {:.0} km from {from} Gyr (base {:.0} K, lid {:.0} km): {}", crust / 1e3, s.basal_temperature, s.elastic / 1e3, kept.join(", "));
-        }
+            for from in [0.1, 0.5, 1.0, 3.5, 4.0].into_iter().chain(after.clone()) {
+                let steps = 200;
+                let dt = (age - from) / steps as f64;
+                let kept: Vec<String> = [300e3, 1_000e3, 3_000e3]
+                    .iter()
+                    .map(|&w| {
+                        let mut k = 1.0;
+                        for i in 0..steps {
+                            let t = from + (i as f64 + 0.5) * dt;
+                            k *= relaxation::survival(w, dt, &crust_at(t, crust, None));
+                        }
+                        format!("{:.0} km {:.3}", w / 1e3, k)
+                    })
+                    .collect();
+                let s = crust_at(from, crust, None);
+                println!(
+                    "{name} crust {:.0} km from {from} Gyr (base {:.0} K, lid {:.0} km): {}",
+                    crust / 1e3,
+                    s.basal_temperature,
+                    s.elastic / 1e3,
+                    kept.join(", ")
+                );
+            }
         }
     }
 }
@@ -2880,7 +2911,12 @@ fn moon_height_spectrum_has_a_terrain_like_slope(body: &Body) {
     // The rows within 40 degrees of the equator, every fourth.
     let rows: Vec<Vec<f64>> = (width / 4 - 113..=width / 4 + 113)
         .step_by(4)
-        .map(|y| row[y * width..(y + 1) * width].iter().map(|v| *v as f64).collect())
+        .map(|y| {
+            row[y * width..(y + 1) * width]
+                .iter()
+                .map(|v| *v as f64)
+                .collect()
+        })
         .collect();
     let slope = mean_spectral_slope(&rows, 4, 128);
     assert!(slope < -1.3 && slope > -3.8, "spectral slope {slope}");

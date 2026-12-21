@@ -5253,16 +5253,12 @@ mod tests {
     /// per-stream readers bit-for-bit across table bounds and inversion depths.
     #[test]
     fn outgoing_stream_readers_match_bit_for_bit() {
-        let mut table = Outgoing::from_points(&[
-            (100.0, 0.72),
-            (200.0, 0.61),
-            (300.0, 0.48),
-            (400.0, 0.35),
-        ])
-        .with_streams(
-            &[(100.0, 0.45), (200.0, 0.30), (300.0, 0.14), (400.0, 0.05)],
-            &[(100.0, 0.50), (200.0, 0.68), (300.0, 0.84), (400.0, 0.94)],
-        );
+        let mut table =
+            Outgoing::from_points(&[(100.0, 0.72), (200.0, 0.61), (300.0, 0.48), (400.0, 0.35)])
+                .with_streams(
+                    &[(100.0, 0.45), (200.0, 0.30), (300.0, 0.14), (400.0, 0.05)],
+                    &[(100.0, 0.50), (200.0, 0.68), (300.0, 0.84), (400.0, 0.94)],
+                );
         table.cold = vec![
             [-0.0021, 0.0008, -0.0055],
             [-0.0017, 0.0005, -0.0049],
@@ -5282,8 +5278,9 @@ mod tests {
                         let col: Vec<f64> = out.cold.iter().map(|c| c[i]).collect();
                         out.read(&col, t) * cold.max(0.0)
                     };
-                    let ref_up =
-                        (out.share(t) - out.window(t) + ref_cold(0)).max(0.0) * SIGMA_SB * t.powi(4);
+                    let ref_up = (out.share(t) - out.window(t) + ref_cold(0)).max(0.0)
+                        * SIGMA_SB
+                        * t.powi(4);
                     let ref_win = (out.window(t) + ref_cold(1)).clamp(0.0, 1.0);
                     let ref_dn =
                         (out.read(&out.down, t) + ref_cold(2)).max(0.0) * SIGMA_SB * t.powi(4);

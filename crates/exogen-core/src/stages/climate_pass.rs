@@ -48,9 +48,12 @@ pub(crate) fn sea_share(
     level: f64,
 ) -> Option<Field<f32>> {
     (has_ocean && level.is_finite()).then(|| {
-        let wet = Field::from_fn(grid, |c, _| {
-            if layers.liquid.get(c) > 0.0 { 1.0 } else { 0.0 }
-        });
+        let wet = Field::from_fn(
+            grid,
+            |c, _| {
+                if layers.liquid.get(c) > 0.0 { 1.0 } else { 0.0 }
+            },
+        );
         crate::climate::coarsen(&wet, CubeSphere::new(CLIMATE_FACE_SIZE))
     })
 }
@@ -207,10 +210,13 @@ pub(crate) fn run_climate_and_caps(
         .as_slice()
         .iter()
         .filter(|h| h.is_finite())
-        .fold((f64::MAX, f64::MIN), |(a, b), &h| (a.min(h as f64), b.max(h as f64)));
+        .fold((f64::MAX, f64::MIN), |(a, b), &h| {
+            (a.min(h as f64), b.max(h as f64))
+        });
     let reach = (reach.0 <= reach.1).then_some((reach.0, reach.1 + TRAP_HEADROOM));
-    let mut traps =
-        balance.traps_reaching(&climate, &ground, &cycle, &ices, &heights, &downscale, reach);
+    let mut traps = balance.traps_reaching(
+        &climate, &ground, &cycle, &ices, &heights, &downscale, reach,
+    );
     // How much warmer each cell's year peaks at its own height and slope than at its place's
     // (F282): a working liquid's ice stands where its own ground keeps it frozen. Its height
     // and slope the land's shape the grid resolves (F423), the land cells about it read as
@@ -246,7 +252,8 @@ pub(crate) fn run_climate_and_caps(
     let precip_sia: Option<Field<f32>> = water_air.as_ref().and_then(|air| {
         let coarse_grid = climate.temperature.grid();
         let place_h = loop_rivers::place_heights(&cycle, &above, coarse_grid);
-        let drains = loop_rivers::drains_of(graph, (grid, body_radius), air, layers, &cycle, full_sea);
+        let drains =
+            loop_rivers::drains_of(graph, (grid, body_radius), air, layers, &cycle, full_sea);
         let m = cycle.moisture_over(air, &place_h, Some(&drains))?;
         let above_sia = if grid == sia_grid {
             above.clone()
@@ -711,7 +718,10 @@ pub(crate) fn run_hydrology(
         }
         _ => None,
     };
-    if let (Some(c), true) = (&mut coast, state.sea_level.is_finite() && !state.laid.is_empty()) {
+    if let (Some(c), true) = (
+        &mut coast,
+        state.sea_level.is_finite() && !state.laid.is_empty(),
+    ) {
         let n = grid.cell_count();
         let sea_frozen: Vec<bool> = match state.cycle.seas.as_ref() {
             Some(seas) => {
@@ -1077,13 +1087,10 @@ pub(crate) fn run_downscale(
                 let densities = (frost_density, caps::ice_density("H2O"));
                 let ground = (&shape, &layers.liquid, sea_level);
                 let rain = hydro.water.as_ref().map(|w| &w[0]);
-                let [freeze, melt, peak, at, kind] = state.downscale.seasons(
-                    cryo,
-                    &state.cycle.mean,
-                    ground,
-                    densities,
-                    rain,
-                );
+                let [freeze, melt, peak, at, kind] =
+                    state
+                        .downscale
+                        .seasons(cryo, &state.cycle.mean, ground, densities, rain);
                 // Each ice with what an engine draws it by (F253), and each cell's place among
                 // them from 1.
                 let mut ices = Vec::new();
@@ -1332,7 +1339,11 @@ fn run_glacial_erosion(
     let sliding_caps: Vec<&caps::Cap> = state
         .laid
         .iter()
-        .filter(|cap| cap.sia.as_ref().is_some_and(|s| s.fastest_sliding_m_yr > 1e-4))
+        .filter(|cap| {
+            cap.sia
+                .as_ref()
+                .is_some_and(|s| s.fastest_sliding_m_yr > 1e-4)
+        })
         .collect();
     let intensity = graph.f64("multiplier.erosion_intensity");
     if sliding_caps.is_empty() || intensity <= 0.0 {
@@ -1342,10 +1353,8 @@ fn run_glacial_erosion(
     let gravity = graph.f64("body.gravity");
     let heat_flux = graph.f64("interior.surface_heat_flux").max(0.0);
     let rock_strength = crate::cliffs::rock_strength(graph.str("materials.bedrock"));
-    let hold = stress::StressField::flexural_wavelength(
-        graph.f64("interior.elastic_thickness"),
-        gravity,
-    );
+    let hold =
+        stress::StressField::flexural_wavelength(graph.f64("interior.elastic_thickness"), gravity);
     let (crust, mantle) = if ice::is_ice_surface(graph) {
         (DENSITY_CRUST_ICE, DENSITY_ICE)
     } else {

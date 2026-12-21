@@ -199,7 +199,6 @@ pub(crate) fn read_table(values: &[f64], levels: &[f64], lat: f64, thin: f64, lo
     if log { v.exp() } else { v }
 }
 
-
 impl EnergyBalance {
     /// Where each ice would last (F240): every cell of the climate's grid runs a column of
     /// the ice through its year at its height's pressure, `heights` m above the datum's air
@@ -386,7 +385,13 @@ impl EnergyBalance {
     /// An ice's trap at a place through the tilts' mean (F240), and its warmest at any: the
     /// frost's own gas's ice's growth, kg/m² a year, every other ice's year-mean saturation
     /// pressure over it, Pa, at the place's own pressure.
-    pub(super) fn trap_value(&self, ground: &Ground, cycle: &Cycle, cell: &TrapCell, ice: &Ice) -> (f64, f64) {
+    pub(super) fn trap_value(
+        &self,
+        ground: &Ground,
+        cycle: &Cycle,
+        cell: &TrapCell,
+        ice: &Ice,
+    ) -> (f64, f64) {
         let frost = cycle.frost.as_ref();
         let own = frost.filter(|f| f.species == ice.species);
         let n = cycle.tilts.len().max(1) as f64;
@@ -439,7 +444,11 @@ impl EnergyBalance {
     /// its days; a resonant body's orbits along its path. Returns the steps' sunlight, their
     /// flux and declination where the days are run, the step's length and the cycle's in
     /// years.
-    pub(super) fn trap_sun(&self, cell: &TrapCell, eps: f64) -> (Vec<f64>, Vec<(f64, f64)>, f64, f64) {
+    pub(super) fn trap_sun(
+        &self,
+        cell: &TrapCell,
+        eps: f64,
+    ) -> (Vec<f64>, Vec<(f64, f64)>, f64, f64) {
         match self.sky.resonance {
             None => {
                 let sun: Vec<(f64, f64)> = (0..CYCLE_YEAR_STEPS)
@@ -645,5 +654,4 @@ impl EnergyBalance {
             None => column.step(t, work, dt, own, self.heat_flux, shed),
         }
     }
-
 }

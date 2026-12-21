@@ -411,4 +411,3 @@ pub(crate) fn surface_normal(
         d[2] - gx * east[2] - gy * north[2],
     ])
 }
-

@@ -523,12 +523,7 @@ impl Sky {
     /// The clear air's `(air_up_over, window_over)` at `t` K over a ground `cold` K under it
     /// (M71), with `dry_x` = `ln(vapour) / ln(VAPOUR_DRY)` when vapour differs from 1 (M69).
     #[inline]
-    fn clear_up_and_window_over(
-        &self,
-        t: f64,
-        cold: f64,
-        dry_x: Option<f64>,
-    ) -> (f64, f64) {
+    fn clear_up_and_window_over(&self, t: f64, cold: f64, dry_x: Option<f64>) -> (f64, f64) {
         let (law_up, law_win) = self.clear.air_up_and_window_over(t, cold);
         match dry_x {
             Some(x) => {
@@ -2301,10 +2296,7 @@ mod tests {
                                     * (near * sigma(at(base))
                                         + (1.0 - near)
                                             * (mid * sigma(at(mid_base))
-                                                + (1.0 - mid)
-                                                    * ca
-                                                    * ea
-                                                    * sigma(at(anvil_base))));
+                                                + (1.0 - mid) * ca * ea * sigma(at(anvil_base))));
                                 (o - clr, d)
                             }
                         };

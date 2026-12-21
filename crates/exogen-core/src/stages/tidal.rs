@@ -876,7 +876,11 @@ mod tests {
                 let lat = -1.5 + 3.0 * (i as f64 + 0.5) / 12.0;
                 let lon = std::f64::consts::PI * (j as f64 + 0.5) / 12.0;
                 let q = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
-                most = most.max(e.reorientation((spin, tidal), (turned, tidal), q).principal().0);
+                most = most.max(
+                    e.reorientation((spin, tidal), (turned, tidal), q)
+                        .principal()
+                        .0,
+                );
             }
         }
         assert!(most > 5.0 * ICE_CRACK_STRESS, "{most}");

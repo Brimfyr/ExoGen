@@ -537,7 +537,9 @@ impl ShellMap {
         }
         let taper = 0.5 * (1.0 + (std::f64::consts::PI * x).cos());
         // The cells cluster: from twice their width down to half of it.
-        let structure = self.noise.fbm(d, 0.5 * self.structure_frequency, 3, 2.0, 0.5);
+        let structure = self
+            .noise
+            .fbm(d, 0.5 * self.structure_frequency, 3, 2.0, 0.5);
         (taper * (1.0 + CONVECTION_STRUCTURE * structure)).clamp(0.0, 1.0)
     }
 

@@ -52,7 +52,6 @@ use crate::params::derive::physics::{
     water_column,
 };
 
-
 mod column;
 mod cryosphere;
 mod cycle;
@@ -393,7 +392,6 @@ impl Frost {
     }
 }
 
-
 /// `rows`, a value at each place of a layout of `n_lat` latitudes and `n_lon` longitudes, held
 /// only where `own`, the rest given the mean of their neighbours that hold or were given one,
 /// spreading from the places that hold it until all hold one (F273): so that read smoothly
@@ -469,7 +467,6 @@ pub fn ice_brightening(teff: f64) -> f64 {
         1.0
     }
 }
-
 
 impl EnergyBalance {
     pub fn from_graph(graph: &ParamGraph) -> Self {
@@ -940,9 +937,7 @@ impl EnergyBalance {
                 averaged = true;
             }
         }
-        if !averaged
-            && let Some(deck) = deck
-        {
+        if !averaged && let Some(deck) = deck {
             light.rayleigh = sky.rayleigh_at(sun.mu);
             light.cloud = deck.reflectance(sun.mu);
             light.sea = sea_albedo_at(sun.mu, 1.0 - cover);
@@ -1307,7 +1302,6 @@ impl EnergyBalance {
             caps: caps.cloned(),
         }
     }
-
 }
 
 /// The most an ice of the frost's own gas would grow by anywhere, kg/m² a year, and the
@@ -1512,7 +1506,6 @@ pub fn air_column(
     }
     Some(column)
 }
-
 
 /// What the air over a place exchanges with its ground reads of the year's wind and moisture
 /// (F269): its wind's speed through the weather about it over the stated SURFACE_WIND_SPEED
@@ -1900,7 +1893,6 @@ impl Clouds {
     }
 }
 
-
 /// A field's area-weighted mean over the body, and over the cells within ten degrees of the
 /// equator and beyond eighty of latitude.
 pub fn bands(f: &Field<f32>) -> (f64, f64, f64) {
@@ -2089,4 +2081,3 @@ impl DownAt {
         (SIGMA_SB * t.powi(4) - down, 4.0 * SIGMA_SB * t.powi(3))
     }
 }
-

@@ -4509,7 +4509,9 @@ mod tests {
     fn a_thick_cold_gas_condenses_out_of_early_mars_s_history() {
         let preset = |name: &str| crate::presets::preset(name).unwrap().to_graph().0;
         let mars = preset("Mars");
-        let mars_t = mars.curve("atmosphere.surface_temperature_history").unwrap();
+        let mars_t = mars
+            .curve("atmosphere.surface_temperature_history")
+            .unwrap();
         let mars_max_t = mars_t.points.iter().map(|p| p.1).fold(0.0f64, f64::max);
         assert!(
             mars_max_t < 245.0,

@@ -143,9 +143,8 @@ fn a_ground_its_frost_leaves_bare_settles_under_its_sunlight() {
 /// of its own warmth.
 #[test]
 fn a_frozen_body_s_air_holds_its_ice_s_vapour() {
-    let of = |name: &str| {
-        EnergyBalance::from_graph(&crate::presets::preset(name).unwrap().to_graph().0)
-    };
+    let of =
+        |name: &str| EnergyBalance::from_graph(&crate::presets::preset(name).unwrap().to_graph().0);
     let (mars, earth) = (of("Mars"), of("Earth"));
     assert!(
         (195.0..225.0).contains(&mars.vapour_most),
@@ -262,9 +261,8 @@ fn a_cell_s_air_is_handed_on_part_of_the_way() {
 /// Earth's latent heat some 80 (Wild et al. 2013); none on a body without its liquid.
 #[test]
 fn a_wet_surface_dries_under_an_unsaturated_air() {
-    let of = |name: &str| {
-        EnergyBalance::from_graph(&crate::presets::preset(name).unwrap().to_graph().0)
-    };
+    let of =
+        |name: &str| EnergyBalance::from_graph(&crate::presets::preset(name).unwrap().to_graph().0);
     let (earth, mars) = (of("Earth"), of("Mars"));
     let c = |humidity: f64, breeze: f64| Contact {
         breeze,
@@ -330,8 +328,7 @@ fn the_ground_exchanges_with_its_air_as_its_stability_lets_it() {
         }
         let dried = |t: f64| eb.drying(air, t, &c);
         if eb.liquid.is_some() {
-            let (under, at, over) =
-                (dried(neutral - 3.0), dried(neutral), dried(neutral + 3.0));
+            let (under, at, over) = (dried(neutral - 3.0), dried(neutral), dried(neutral + 3.0));
             assert!(
                 0.0 < under && under < at && at < over,
                 "{name}: {under} {at} {over}"
@@ -692,9 +689,8 @@ fn a_sea_s_ice_under_its_clouds_takes_their_heat_by_night() {
     let ocean = Ocean::from_graph(&graph).expect("a water sea");
     let air = 255.0;
     let deck = sky.deck(&crate::clouds::kinds(0.0, 0.0, 0.95, 4.0, 0.95), air, 1.0);
-    let dark = |deck: Option<&crate::clouds::Deck>| {
-        eb.light_under((0.0, 0.0), (air, 1.0, 245.0), deck)
-    };
+    let dark =
+        |deck: Option<&crate::clouds::Deck>| eb.light_under((0.0, 0.0), (air, 1.0, 245.0), deck);
     let night = dark(Some(&deck));
     println!(
         "a night under the deck: cover {:.2}, its clouds send {:.1} W/m² down",
@@ -1038,9 +1034,7 @@ fn print_titan_s_year() {
                 let a: f64 = cycle
                     .air
                     .iter()
-                    .map(|t| {
-                        (0..steps).map(|k| t[k * n + p]).sum::<f64>() / steps.max(1) as f64
-                    })
+                    .map(|t| (0..steps).map(|k| t[k * n + p]).sum::<f64>() / steps.max(1) as f64)
                     .sum::<f64>()
                     / tilts;
                 w += site.weight;
@@ -1592,9 +1586,8 @@ fn the_tropical_lands_year() {
     let graph = crate::presets::preset("Earth").unwrap().to_graph().0;
     let grid = CubeSphere::new(CLIMATE_FACE_SIZE);
     // The wide continent about longitude 0, the narrow about 145 east.
-    let land = |lon: f64, lat: f64| {
-        lat.abs() < 30.0 && (lon.abs() < 35.0 || (lon - 145.0).abs() < 15.0)
-    };
+    let land =
+        |lon: f64, lat: f64| lat.abs() < 30.0 && (lon.abs() < 35.0 || (lon - 145.0).abs() < 15.0);
     let share = Field::from_fn(grid, |_, d| {
         let (lon, lat) = lon_lat_from_direction(d);
         if land(lon.to_degrees(), lat.to_degrees()) {
@@ -1753,8 +1746,7 @@ fn the_tropical_lands_year() {
 fn the_locked_land_s_year() {
     let graph = locked_ocean_world();
     let grid = CubeSphere::new(CLIMATE_FACE_SIZE);
-    let away =
-        |lon: f64, lat: f64| (lat.cos() * lon.cos()).clamp(-1.0, 1.0).acos().to_degrees();
+    let away = |lon: f64, lat: f64| (lat.cos() * lon.cos()).clamp(-1.0, 1.0).acos().to_degrees();
     let share = Field::from_fn(grid, |_, d| {
         let (lon, lat) = lon_lat_from_direction(d);
         if away(lon, lat) < 25.0 { 0.0 } else { 1.0 }
@@ -1963,8 +1955,7 @@ fn the_earth_like_s_sea_overturns_under_its_trades(y: &Year, again: &Again) {
         exported += away;
     }
     // What the band between takes away, W/m² of the band.
-    let band =
-        2.0 * std::f64::consts::TAU * currents.radius.powi(2) * (11f64.to_radians()).sin();
+    let band = 2.0 * std::f64::consts::TAU * currents.radius.powi(2) * (11f64.to_radians()).sin();
     let export = exported / band;
     println!(
         "its cells take {export:.1} W/m² away from 11 south to 11 north (Klinger and Marotzke's 11.6)"
@@ -2547,8 +2538,8 @@ const CERES_BY_LATITUDE: [(f64, f64); 18] = [
 /// CERES EBAF 4.1's clouds' effect in the light by ten degrees of latitude from the south
 /// pole, W/m², 2001 to 2018, its clear sky the whole region's (the research notes).
 const CERES_LIGHT_BY_LATITUDE: [f64; 18] = [
-    -2.9, -8.6, -46.3, -69.9, -67.1, -53.5, -41.4, -42.2, -46.7, -54.0, -35.6, -34.6, -44.1,
-    -51.2, -49.5, -33.8, -22.6, -15.6,
+    -2.9, -8.6, -46.3, -69.9, -67.1, -53.5, -41.4, -42.2, -46.7, -54.0, -35.6, -34.6, -44.1, -51.2,
+    -49.5, -33.8, -22.6, -15.6,
 ];
 
 /// M73: with its air aloft at its cell's rising air's stability, the Earth-like's sky over
@@ -2591,9 +2582,8 @@ fn the_earth_like_s_sky_sends_what_ceres_measures_by_latitude(again: &Again) {
     let clear = |t: f64, ts: f64, v: f64| {
         let cold = (t - ts).max(0.0);
         let x = v.max(1e-6).ln() / VAPOUR_DRY.ln();
-        let olr = |o: &Outgoing| {
-            o.air_up_over(t, cold) + o.window_over(t, cold) * SIGMA_SB * ts.powi(4)
-        };
+        let olr =
+            |o: &Outgoing| o.air_up_over(t, cold) + o.window_over(t, cold) * SIGMA_SB * ts.powi(4);
         olr(&sky.clear) + x * (olr(&sky.clear_dry) - olr(&sky.clear))
     };
     let mut zones = [[0.0f64; 4]; 18];
@@ -2787,9 +2777,8 @@ fn against_ceres(y: &Year, again: &Again) -> Against {
     let plain = EnergyBalance::from_graph(&y.graph);
     let sky = own.sky.clone().expect("the sky it ran under");
     let eb = plain.under(std::sync::Arc::new(sky.clone()));
-    let air =
-        crate::moisture::Air::from_graph(&y.graph, plain.transport, OCEAN_TRANSPORT_SHARE)
-            .expect("an air");
+    let air = crate::moisture::Air::from_graph(&y.graph, plain.transport, OCEAN_TRANSPORT_SHARE)
+        .expect("an air");
     let heights = vec![0.0; cycle.sites.len()];
     let wet = cycle.moisture(&air, &heights).expect("its moisture");
     let vapours = cycle.vapours(&wet);
@@ -2820,9 +2809,8 @@ fn against_ceres(y: &Year, again: &Again) -> Against {
             }
             let all = eb.light_over(&day, (a, v, wind, t_sea), Some(deck));
             let clear = eb.light_over(&day, (a, v, wind, t_sea), None);
-            let open = s.weight
-                * s.sea.clamp(0.0, 1.0)
-                * (1.0 - sea_ice_cover(cycle.masses[1][q] as f64));
+            let open =
+                s.weight * s.sea.clamp(0.0, 1.0) * (1.0 - sea_ice_cover(cycle.masses[1][q] as f64));
             if open <= 0.0 {
                 continue;
             }
@@ -3014,9 +3002,8 @@ fn the_earth_like_s_polar_night_stands_under_its_inversion(y: &Year, again: &Aga
     let plain = EnergyBalance::from_graph(&y.graph);
     let sky = own.sky.clone().expect("the sky it ran under");
     let eb = plain.under(std::sync::Arc::new(sky.clone()));
-    let air =
-        crate::moisture::Air::from_graph(&y.graph, plain.transport, OCEAN_TRANSPORT_SHARE)
-            .expect("an air");
+    let air = crate::moisture::Air::from_graph(&y.graph, plain.transport, OCEAN_TRANSPORT_SHARE)
+        .expect("an air");
     let heights = vec![0.0; cycle.sites.len()];
     let wet = cycle.moisture(&air, &heights).expect("its moisture");
     let vapours = cycle.vapours(&wet);
@@ -3170,9 +3157,7 @@ fn a_year_under_its_own_clouds_is_under_its_own(graph: &ParamGraph, own: &OwnClo
     assert_eq!(own.cells.last().copied(), sky.cell());
     assert_eq!(sky.cell().is_some(), cell.is_some(), "{cell:?}");
     if let Some((kept, cell)) = sky.cell().zip(cell) {
-        println!(
-            "its sky kept the stability of a cell's air at {kept:.2} K, its own {cell:.2}"
-        );
+        println!("its sky kept the stability of a cell's air at {kept:.2} K, its own {cell:.2}");
         assert!((cell - kept).abs() < 1.0, "{kept} {cell}");
     }
     let mine = (own.cycle)
@@ -3588,12 +3573,7 @@ fn mars_s_equator_swings_through_its_days(year: &Year) {
 /// sea's by their shares, within a few kelvin of its steady balance and the gate's 5 K of
 /// Earth's. A wet body's `cycle` its year at its own wind (M59), its air's saturation its
 /// moisture's, where its wet ground dries as well as warms its air.
-fn a_thick_atmosphere_keeps_its_steady_mean(
-    name: &str,
-    within: f64,
-    year: &Year,
-    cycle: &Cycle,
-) {
+fn a_thick_atmosphere_keeps_its_steady_mean(name: &str, within: f64, year: &Year, cycle: &Cycle) {
     let mean = surface_mean(cycle, &year.graph);
     let (steady, ..) = bands(&year.climate.temperature);
     // KNOWN (M59): Titan's moisture keeps its ground wet everywhere, its rain some 380
@@ -3870,8 +3850,7 @@ fn print_transport_response() {
 #[test]
 #[ignore = "diagnostic: the cold traps"]
 fn print_traps() {
-    let names =
-        std::env::var("EXOGEN_BODY").unwrap_or_else(|_| "Mars,Earth,Pluto,Triton".into());
+    let names = std::env::var("EXOGEN_BODY").unwrap_or_else(|_| "Mars,Earth,Pluto,Triton".into());
     for name in names.split(',') {
         let graph = crate::presets::preset(name).unwrap().to_graph().0;
         let eb = EnergyBalance::from_graph(&graph);
@@ -3917,12 +3896,7 @@ fn print_traps() {
 /// water ice, Kieffer et al. 1976); Earth's a pole; Pluto's methane its low latitudes,
 /// which its tilt of 120° leaves the least of the year's sunlight (Sputnik Planitia's
 /// 25° north, Hamilton et al. 2016).
-fn each_ice_finds_its_coldest_trap(
-    name: &str,
-    species: &str,
-    (lo, hi): (f64, f64),
-    year: &Year,
-) {
+fn each_ice_finds_its_coldest_trap(name: &str, species: &str, (lo, hi): (f64, f64), year: &Year) {
     let traps = year.traps();
     let (lat, _, vapour) = traps.coldest(species).unwrap();
     let lat = if name == "Earth" { -lat.abs() } else { lat };
@@ -4635,8 +4609,7 @@ fn an_ice_s_window_is_its_longest_run() {
 fn the_ices_come_and_go_with_the_seasons_on_mars(year: &Year) {
     let cycle = &year.cycle;
     let cryo = cycle.cryosphere.as_ref().expect("Mars's frost");
-    let at =
-        |lat: f64, sea: bool| cryo.at(direction_from_lon_lat(0.0, f64::to_radians(lat)), sea);
+    let at = |lat: f64, sea: bool| cryo.at(direction_from_lon_lat(0.0, f64::to_radians(lat)), sea);
     let (north, south) = (at(70.0, false), at(-70.0, false));
     println!("Mars 70° north {north:?}, south {south:?}");
     assert!(north.peak > 100.0 && !north.perennial(), "{north:?}");
@@ -4874,8 +4847,8 @@ fn print_seas() {
         bands(&climate.temperature).0
     );
     for lat in [
-        -90.0, -80.0, -75.0, -70.0, -65.0, -60.0, -55.0, -45.0, -30.0, 0.0, 30.0, 45.0, 55.0,
-        60.0, 65.0, 70.0, 75.0, 80.0, 90.0,
+        -90.0, -80.0, -75.0, -70.0, -65.0, -60.0, -55.0, -45.0, -30.0, 0.0, 30.0, 45.0, 55.0, 60.0,
+        65.0, 70.0, 75.0, 80.0, 90.0,
     ] {
         println!(
             "Earth {lat:5.0}°: sea {:6.1} K ({:6.1} to {:6.1}), ice now {:8.1} kg/m², {:4.2} of the year; land {:6.1} ({:6.1} to {:6.1}); steady {:6.1}",
@@ -4983,8 +4956,7 @@ fn print_seas() {
             let d = direction_from_lon_lat(lon.to_radians(), lat.to_radians());
             (seas.mean_at(d), seas.cover_at(d))
         };
-        let (meridian, equator, across) =
-            (read(distance, 0.0), read(0.0, distance), read(x, x));
+        let (meridian, equator, across) = (read(distance, 0.0), read(0.0, distance), read(x, x));
         println!(
             "locked {distance}° from the substellar point (cos {cos:.3}): meridian {:.1} K cover {:.2}, equator {:.1} K cover {:.2}, diagonal {:.1} K cover {:.2}",
             meridian.0, meridian.1, equator.0, equator.1, across.0, across.1
@@ -5060,9 +5032,7 @@ fn a_polar_crater_s_floor_never_sees_the_sun(year: &Year) {
     let share = moon.shade(&mut t, &height, &climate.absorbed, &shade);
     let floor = at(&t, -90.0, 0.0);
     let lit = at(&t, -60.0, 0.0);
-    println!(
-        "shadowed {share:.2e} of the body, the polar floor {floor:.1} K, at 60° {lit:.1} K"
-    );
+    println!("shadowed {share:.2e} of the body, the polar floor {floor:.1} K, at 60° {lit:.1} K");
     assert!(share > 0.0, "no shadow");
     assert!((25.0..75.0).contains(&floor), "polar floor {floor}");
     assert!(lit > 150.0, "60° floor {lit}");
@@ -5429,8 +5399,7 @@ fn a_year_lets_out_what_it_absorbs(name: &str, year: &Year, cycle: &Cycle) {
 /// from its air: its contrast from its equator to its poles some four times its stated
 /// wind's.
 fn titan_s_ground_stands_farther_from_its_air(year: &Year, again: &Again) {
-    let ((_, equator, poles), (_, e1, p1)) =
-        (bands(&again.cycle.mean), bands(&year.cycle.mean));
+    let ((_, equator, poles), (_, e1, p1)) = (bands(&again.cycle.mean), bands(&year.cycle.mean));
     let (titan, stated) = (equator - poles, e1 - p1);
     println!("Titan: contrast {titan:.2} K where {stated:.2} at the stated wind");
     // KNOWN (M59): its air's deficit under saturation dries its wet ground and cools it
@@ -5820,9 +5789,7 @@ fn the_earth_like_s_snow_comes_and_goes(again: &Again) {
         .iter()
         .fold((0.0f64, 1.0f64), |(a, b), &c| (a.max(c), b.min(c)));
     let (mean, _, _) = bands(&year.mean);
-    println!(
-        "the northern land's snow covers from {least:.3} to {most:.3}; the mean {mean:.2} K"
-    );
+    println!("the northern land's snow covers from {least:.3} to {most:.3}; the mean {mean:.2} K");
     assert!(most > 0.2 && least < 0.6 * most, "{least} {most}");
     assert!((mean - 288.0).abs() < 5.0, "{mean}");
     // F277: under the year's snowpack the land's bucket takes its rain and its snow's melt,
@@ -6471,9 +6438,7 @@ fn a_place_past_the_guide_s_edge_draws_no_square() {
         }
     }
     let edge = depth_at(63.0, 45.0);
-    println!(
-        "about the lone place: at most {most:.3} of its ice; by the edge at 63 deg {edge:.3}"
-    );
+    println!("about the lone place: at most {most:.3} of its ice; by the edge at 63 deg {edge:.3}");
     assert!(most < 0.02, "{most}");
     assert!(edge > 0.5, "{edge}");
 }
@@ -6536,9 +6501,7 @@ fn a_cell_of_both_kinds_stands_at_the_guide_s_edge() {
             most = most.max((depth - guided).abs());
         }
     }
-    println!(
-        "{mixed} points between places of both kinds, at most {most:.4} off the guided edge"
-    );
+    println!("{mixed} points between places of both kinds, at most {most:.4} off the guided edge");
     assert!(mixed > 1000, "{mixed}");
     assert!(most < 1e-9, "{most}");
 }
@@ -6593,9 +6556,7 @@ fn a_coast_s_place_past_the_guide_s_edge_holds_its_ice_by_its_land() {
         let at = |f: f64| {
             [(f, 0.0), (-f, 0.0), (0.0, f), (0.0, -f)]
                 .iter()
-                .map(|&(dlat, dlon)| {
-                    depth_at(lat + dlat * step, lon + dlon * TAU / n_lon as f64)
-                })
+                .map(|&(dlat, dlon)| depth_at(lat + dlat * step, lon + dlon * TAU / n_lon as f64))
                 .fold(0.0, f64::max)
         };
         let ends = (0..=100)

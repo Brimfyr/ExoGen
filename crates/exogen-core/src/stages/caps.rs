@@ -449,16 +449,16 @@ pub fn lay(
             ice.volatile.liquid_density
         };
         let (sia_res, mb_for_erosion): (crate::glaciers::SiaResult, Vec<f64>) = if melts {
-            let ref_vp = crate::params::derive::physics::vapour_pressure(ice.volatile, 255.0)
-                .max(1e-30);
+            let ref_vp =
+                crate::params::derive::physics::vapour_pressure(ice.volatile, 255.0).max(1e-30);
             let t_max_bed: Vec<f64> = (0..sia_n)
                 .into_par_iter()
                 .map(|k| {
                     let c = sia_grid.cell(k);
                     let d = sia_grid.center(c);
                     let own = warmer_sia.map_or(0.0, |w| w.as_slice()[k] as f64);
-                    let tm = ice.volatile.t_triple
-                        - (sample_monotone(&coarse, &stands, d) as f64 - own);
+                    let tm =
+                        ice.volatile.t_triple - (sample_monotone(&coarse, &stands, d) as f64 - own);
                     tm.max(t_mean_bed[k])
                 })
                 .collect();
@@ -595,8 +595,7 @@ pub fn lay(
         // Equilibrate floating ice shelves fed by grounding-line outflow over frozen bays.
         let shelf_field = if melts && sea_level_now.is_finite() {
             if let Some(seas_ref) = seas {
-                let basal_melt =
-                    seas_ref.ocean.base_flux / (rho * seas_ref.ocean.latent.max(1.0));
+                let basal_melt = seas_ref.ocean.base_flux / (rho * seas_ref.ocean.latent.max(1.0));
                 let shelf_h = mesh.spread_shelves(
                     &sea_sia,
                     &sea_frozen_sia,
@@ -678,9 +677,7 @@ pub fn lay(
                 .map(|(_, &a)| a)
                 .sum();
             let covered_cells = thickness.iter().filter(|&&t| t > 0.0).count();
-            let shelf_max = shelf_field
-                .as_ref()
-                .map_or(0.0f32, |f| f.min_max().1);
+            let shelf_max = shelf_field.as_ref().map_or(0.0f32, |f| f.min_max().1);
             eprintln!(
                 "caps: {} lays {laid:.3} m of its {gel:.3} m over {covered_cells} places, {:.2}% of the body, at most {thickest:.0} m thick (SIA max slide {fastest_sliding_m_yr:.1} m/yr, calve {calving_km3_yr:.0} km³/yr, shelf inflow {shelf_inflow_km3_yr:.0} km³/yr, shelf max {shelf_max:.0} m)",
                 ice.species,

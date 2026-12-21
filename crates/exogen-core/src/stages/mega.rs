@@ -94,7 +94,11 @@ pub fn emplace(
     // floats against.
     let total: f64 = geo.iter().map(|(_, a)| a).sum();
     let mean_of = |v: &[f32]| -> f64 {
-        v.iter().zip(&geo).map(|(&h, (_, a))| h as f64 * a).sum::<f64>() / total
+        v.iter()
+            .zip(&geo)
+            .map(|(&h, (_, a))| h as f64 * a)
+            .sum::<f64>()
+            / total
     };
     let mean_ground = mean_of(layers.bedrock.as_slice());
     let mean_crust = mean_of(layers.crust_thickness.as_slice());
@@ -132,11 +136,8 @@ pub fn emplace(
     // The ejecta levels the ground only over the hollows it can fill (F169): the relief
     // shorter than that width it buries by its thickness, the longer it drapes.
     let longest = levelling.length(at_rim).min(radius);
-    let lows = crate::stages::relaxation::low_passes(
-        &layers.bedrock,
-        grid.delta() * body_radius,
-        longest,
-    );
+    let lows =
+        crate::stages::relaxation::low_passes(&layers.bedrock, grid.delta() * body_radius, longest);
     let time = rec.time_gyr as f32;
     let cells: Vec<CellWrite> = (0..n)
         .map(|k| {
@@ -150,11 +151,9 @@ pub fn emplace(
             let buried = if lows.is_empty() || ejecta[k] <= 0.0 {
                 b
             } else {
-                let l = crate::stages::relaxation::blend_levels(
-                    &lows,
-                    levelling.length(ejecta[k]),
-                    k,
-                ) as f64;
+                let l =
+                    crate::stages::relaxation::blend_levels(&lows, levelling.length(ejecta[k]), k)
+                        as f64;
                 let relief = b - l;
                 l + relief * burial_factor(relief, ejecta[k])
             };
@@ -320,7 +319,8 @@ mod tests {
             let d = grid.center(grid.cell(k));
             layers.crust_thickness.as_mut_slice()[k] = crust0 as f32;
             // Rough old ground, some 1 km either way.
-            layers.bedrock.as_mut_slice()[k] = (1e3 * (7.0 * d[0]).sin() * (5.0 * d[1]).cos()) as f32;
+            layers.bedrock.as_mut_slice()[k] =
+                (1e3 * (7.0 * d[0]).sin() * (5.0 * d[1]).cos()) as f32;
             layers.unit_id.as_mut_slice()[k] = UNIT_PRIMORDIAL;
         }
         let area = |k: usize| grid.cell_area(grid.cell(k)) * body_radius * body_radius;
@@ -335,9 +335,20 @@ mod tests {
         let before = volume(&layers);
         let center = crate::geom::normalize([0.2, 0.5, 0.8]);
         let rec = record(center, 1.8 * body_radius, 1.4);
-        emplace(&mut layers, &grid, body_radius, &rec, floor, airy, &Levelling::rings());
+        emplace(
+            &mut layers,
+            &grid,
+            body_radius,
+            &rec,
+            floor,
+            airy,
+            &Levelling::rings(),
+        );
         let after = volume(&layers);
-        assert!((after - before).abs() < 1e-3 * before, "{before:.4e} {after:.4e}");
+        assert!(
+            (after - before).abs() < 1e-3 * before,
+            "{before:.4e} {after:.4e}"
+        );
 
         let at = |theta: f64, phi: f64| {
             let (east, north) = local_basis(center);
@@ -356,7 +367,10 @@ mod tests {
             .map(|(_, &b)| b as f64)
             .collect();
         let mean = floor_cells.iter().sum::<f64>() / floor_cells.len() as f64;
-        let spread = floor_cells.iter().map(|b| (b - mean).abs()).fold(0.0, f64::max);
+        let spread = floor_cells
+            .iter()
+            .map(|b| (b - mean).abs())
+            .fold(0.0, f64::max);
         assert!(spread < 1.0, "{spread}");
         assert!((mean + airy * (crust0 - floor)).abs() < 150.0, "{mean}");
         // The rim's crust the thickest, thinning outward, never below the old.

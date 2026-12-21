@@ -2097,10 +2097,8 @@ mod tests {
         let water = crate::params::derive::physics::volatile("H2O").unwrap();
         let flow = water.liquid_density * gravity / viscosity(water, 285.0);
         let pressure = gravity / GROUND_CRUST_GRAVITY;
-        let profile = vec![
-            Profile::of(0.0, GROUND_VOLCANIC_PERMEABILITY, false, (flow, pressure));
-            n
-        ];
+        let profile =
+            vec![Profile::of(0.0, GROUND_VOLCANIC_PERMEABILITY, false, (flow, pressure)); n];
         // Moderate recharge so the water table mound sits at ~4000-7000 m under the 12000 m cone
         // (depth d* ~ 5000 m > knee, H - d* > d*, triggering the nonlinear Picard oscillation).
         let r = 1.5e-10;
@@ -2133,6 +2131,9 @@ mod tests {
             "Picard failed to settle within GROUND_PASSES: {} rounds",
             out.rounds
         );
-        assert!(err < 1e-4, "mass error {err:.2e} ({out_flux:.3e} vs {fed:.3e})");
+        assert!(
+            err < 1e-4,
+            "mass error {err:.2e} ({out_flux:.3e} vs {fed:.3e})"
+        );
     }
 }

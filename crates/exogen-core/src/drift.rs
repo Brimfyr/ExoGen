@@ -766,8 +766,14 @@ mod tests {
             "1500 yr Snowball sea-glacier spread: pole {pole_h:.1} m, equator {eq_h:.1} m, mean speed {:.1} m/yr ({g_solves} solves)",
             g_speed * yr
         );
-        assert!(eq_h > 30.0, "equator received too little sea-glacier ice: {eq_h:.2} m");
-        assert!(pole_h < 350.0, "polar ice did not thin by spreading: {pole_h:.2} m");
+        assert!(
+            eq_h > 30.0,
+            "equator received too little sea-glacier ice: {eq_h:.2} m"
+        );
+        assert!(
+            pole_h < 350.0,
+            "polar ice did not thin by spreading: {pole_h:.2} m"
+        );
         assert!(
             pole_h > eq_h,
             "spherical hoop stress broken: pole {pole_h:.1} m fell below equator {eq_h:.1} m"
@@ -783,7 +789,13 @@ mod tests {
             (SEA_WATER_DENSITY, rho_i),
         );
         let mut thin: Vec<f64> = (0..n_lat)
-            .map(|i| if lat(i).abs().to_degrees() > 60.0 { 2.0 * rho_i } else { 0.0 })
+            .map(|i| {
+                if lat(i).abs().to_degrees() > 60.0 {
+                    2.0 * rho_i
+                } else {
+                    0.0
+                }
+            })
             .collect();
         let thin_start = thin.clone();
         thin_drift.step_with_glacier(&mut thin, &mut [], &no_wind, &temps, 271.35, yr);
@@ -792,7 +804,10 @@ mod tests {
             .zip(&thin_start)
             .map(|(a, b)| (a - b).abs() / rho_i)
             .fold(0.0, f64::max);
-        assert!(thin_moved < 1e-3, "thin pack ice smeared by {thin_moved:.3e} m");
+        assert!(
+            thin_moved < 1e-3,
+            "thin pack ice smeared by {thin_moved:.3e} m"
+        );
     }
 
     /// F446: a thick sea-glacier pile blocked directly eastward by a continental barrier spreads
@@ -860,13 +875,22 @@ mod tests {
             "800 yr coastal-barrier spread: pile {pile_center:.1} m, headlands N {north_headland:.1} m / S {south_headland:.1} m, lee {lee_max:.1} m"
         );
         assert!(pile_center < 200.0, "pile did not thin: {pile_center:.1} m");
-        assert!(north_headland > 10.0, "no flow past north headland: {north_headland:.2} m");
-        assert!(south_headland > 10.0, "no flow past south headland: {south_headland:.2} m");
+        assert!(
+            north_headland > 10.0,
+            "no flow past north headland: {north_headland:.2} m"
+        );
+        assert!(
+            south_headland > 10.0,
+            "no flow past south headland: {south_headland:.2} m"
+        );
         assert!(
             (north_headland - south_headland).abs() < 1e-2,
             "broken N/S symmetry: {north_headland:.6} vs {south_headland:.6}"
         );
-        assert!(lee_max > 0.5, "no lateral wrap into lee sea: {lee_max:.2} m");
+        assert!(
+            lee_max > 0.5,
+            "no lateral wrap into lee sea: {lee_max:.2} m"
+        );
         assert!(((after - before) / before).abs() < 1e-9);
     }
 }

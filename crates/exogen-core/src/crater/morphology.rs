@@ -718,8 +718,15 @@ mod tests {
             }
             assert!(depth < 1.35 * target + 1.0, "{t}: {w} m deep {depth}");
         }
-        println!("lunar levelling: 10 m {:.0}, 100 m {:.0}, 1 km {:.0}, 3 km {:.0}, 10 km {:.0}, 30 km {:.0} m",
-            l.length(10.0), l.length(100.0), l.length(1e3), l.length(3e3), l.length(1e4), l.length(3e4));
+        println!(
+            "lunar levelling: 10 m {:.0}, 100 m {:.0}, 1 km {:.0}, 3 km {:.0}, 10 km {:.0}, 30 km {:.0} m",
+            l.length(10.0),
+            l.length(100.0),
+            l.length(1e3),
+            l.length(3e3),
+            l.length(1e4),
+            l.length(3e4)
+        );
         assert!(l.length(1e3) > 3e3 && l.length(1e3) < 1.5e4);
         assert_eq!(Levelling::rings().length(1e3), f64::INFINITY);
     }
@@ -734,7 +741,12 @@ mod tests {
             assert!((t - deg).abs() < 0.3, "{eff}: {t}");
         }
         let t = 20f64.to_radians();
-        for (deg, e, tol) in [(20.0, 1.10, 0.005), (15.0, 1.25, 0.02), (10.0, 1.71, 0.07), (30.0, 1.01, 0.01)] {
+        for (deg, e, tol) in [
+            (20.0, 1.10, 0.005),
+            (15.0, 1.25, 0.02),
+            (10.0, 1.71, 0.07),
+            (30.0, 1.01, 0.01),
+        ] {
             let got = ellipticity_for(f64::to_radians(deg), t);
             assert!((got - e).abs() < tol, "{deg}: {got}");
         }

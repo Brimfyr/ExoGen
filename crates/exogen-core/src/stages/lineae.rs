@@ -1121,13 +1121,7 @@ impl Cracks {
     /// retention age, in the body's frame as it stands: later terrains renew over the
     /// older fractures and later fractures cut the older terrains, in the order they
     /// formed.
-    fn reorientations(
-        &self,
-        present: f64,
-        spacing: f64,
-        cell: f64,
-        rng: &Rng,
-    ) -> Vec<Linea> {
+    fn reorientations(&self, present: f64, spacing: f64, cell: f64, rng: &Rng) -> Vec<Linea> {
         let mut out = Vec::new();
         let Some(pole) = self.shell_map.pole else {
             return out;
@@ -1178,17 +1172,16 @@ impl Cracks {
             // Each open fracture's points, every few steps, and its reach, rad.
             let mut opened: Vec<(Vec<[f64; 3]>, f64)> = Vec::new();
             for (_, n, p) in sites {
-                let relieved = opened.iter().any(|(points, reach)| {
-                    points.iter().any(|q| angle_between(*q, p) < *reach)
-                });
+                let relieved = opened
+                    .iter()
+                    .any(|(points, reach)| points.iter().any(|q| angle_between(*q, p) < *reach));
                 if relieved {
                     continue;
                 }
                 // A heavy tail of widths (F78), as deep for its width as a ridge stands.
                 let u = rng.uniform(bin, 4 * n + 1);
                 let width = (w_lo.powf(k) + u * (w_hi.powf(k) - w_lo.powf(k))).powf(1.0 / k);
-                let relief =
-                    LINEA_RELIEF_SHARE * width * (0.6 + 0.8 * rng.uniform(bin, 4 * n + 2));
+                let relief = LINEA_RELIEF_SHARE * width * (0.6 + 0.8 * rng.uniform(bin, 4 * n + 2));
                 let id = (FRACTURE_BIN << 32) | n | ((r as u64) << 48);
                 let rules = TraceRules {
                     polar: false,
@@ -1272,7 +1265,11 @@ impl Cracks {
                     d = [-d[0], -d[1], -d[2]];
                 }
                 let x = i as f64 * spacing / wobble_length;
-                let d = rotate(d, p, wobble * noise.fbm([x, side as f64, 0.5], 1.0, 2, 2.0, 0.5));
+                let d = rotate(
+                    d,
+                    p,
+                    wobble * noise.fbm([x, side as f64, 0.5], 1.0, 2, 2.0, 0.5),
+                );
                 let Some(d) = self.steer(p, d, rules) else {
                     break;
                 };

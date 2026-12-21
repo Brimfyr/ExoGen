@@ -2605,7 +2605,10 @@ fn historical_working_liquid(c: &Ctx) -> &'static str {
     let composition = c.map("atmosphere.composition");
     let mut best: (&'static str, f64) = ("none", 0.0);
     for &(t, mean) in &temperatures.points {
-        let p = pressures.eval(t).max(0.0).min(bulk_cap_pressure(composition, mean));
+        let p = pressures
+            .eval(t)
+            .max(0.0)
+            .min(bulk_cap_pressure(composition, mean));
         let mut states = BTreeMap::new();
         let mut epoch_inv = BTreeMap::new();
         for s in VOLATILE_SPECIES {
@@ -2668,7 +2671,10 @@ pub fn volatiles_liquid_history(c: &Ctx) -> Value {
         .points
         .iter()
         .map(|&(t, mean)| {
-            let p = pressures.eval(t).max(0.0).min(bulk_cap_pressure(composition, mean));
+            let p = pressures
+                .eval(t)
+                .max(0.0)
+                .min(bulk_cap_pressure(composition, mean));
             let standing: f64 = species
                 .iter()
                 .map(|s| {

@@ -476,7 +476,12 @@ impl Margin {
     /// The ice behind the edge about a point (M59): `value` at the places under ice along the
     /// edge, smoothed along it as its position is (`behind`), by how far the places about the
     /// point stand at the edge; for the rest `own`, the places' own about it.
-    pub(super) fn behind(&self, value: impl Fn(usize) -> f64, corners: &[(usize, f64); 4], own: f64) -> f64 {
+    pub(super) fn behind(
+        &self,
+        value: impl Fn(usize) -> f64,
+        corners: &[(usize, f64); 4],
+        own: f64,
+    ) -> f64 {
         let (mut sum, mut weight) = (0.0, 0.0);
         for &(p, w) in corners
             .iter()
@@ -619,7 +624,6 @@ pub(super) struct Sea {
     /// Surface melt of sea snow and ice in the last step, kg/m² (F446).
     pub(super) surface_melt: f64,
 }
-
 
 impl EnergyBalance {
     /// The seas' currents the year's `wind` drives at the cycle's places (F272): its stress on
@@ -836,8 +840,7 @@ impl EnergyBalance {
             }
             if top > ocean.freezing {
                 top = ocean.freezing;
-                let left =
-                    gain - down.ground_radiation(top, air).0 + exchange * (air - top);
+                let left = gain - down.ground_radiation(top, air).0 + exchange * (air - top);
                 melted += share * left.max(0.0) * dt / ocean.latent;
             }
             conducted += share * through * (ocean.freezing - top);
@@ -878,7 +881,6 @@ impl EnergyBalance {
         }
         frozen_air
     }
-
 }
 
 /// The sea's water's share of the transport through a step (F245): the open seas' mixed
@@ -1031,4 +1033,3 @@ pub(super) fn sea_currents(
         }
     }
 }
-

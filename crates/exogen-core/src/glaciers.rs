@@ -183,13 +183,7 @@ impl Rheology {
         let tau_c = (0.1 * buoy_grad * h).max(1.0);
         // Effective Glen creep viscosity eta = 1 / (2 * A(T_mid) * tau_c^(n - 1)), written
         // directly in Ra = rho * g * alpha * dT * H^3 / (kappa * eta) to avoid underflow.
-        let ra = 2.0
-            * self.fluidity(t_mid)
-            * tau_c.powf(self.n - 1.0)
-            * buoy_grad
-            * h
-            * h
-            * h
+        let ra = 2.0 * self.fluidity(t_mid) * tau_c.powf(self.n - 1.0) * buoy_grad * h * h * h
             / kappa.max(1e-12);
         let nu = if ra > 1_000.0 {
             (ra / 1_000.0).cbrt()
@@ -221,7 +215,11 @@ impl Rheology {
             num += wt * self.fluidity(ts + span * u);
             den += wt;
         }
-        if den > 0.0 { num / den } else { self.fluidity(tb) }
+        if den > 0.0 {
+            num / den
+        } else {
+            self.fluidity(tb)
+        }
     }
 
     /// Basal wetness / sliding factor in `[0, 1]`: 1 at the pressure-melting point, decaying
@@ -475,7 +473,11 @@ impl SeaGlacierSolver {
             return false;
         }
         let (water, rho_i) = densities;
-        if nf == 0 || gravity <= 0.0 || water <= rho_i || rho_i <= 0.0 || ice_mass.len() != self.n_cells
+        if nf == 0
+            || gravity <= 0.0
+            || water <= rho_i
+            || rho_i <= 0.0
+            || ice_mass.len() != self.n_cells
         {
             u.fill(0.0);
             return false;
@@ -502,7 +504,13 @@ impl SeaGlacierSolver {
         let thickness: Vec<f64> = ice_mass
             .iter()
             .enumerate()
-            .map(|(k, &m)| if self.area[k] > 0.0 && m > 0.0 { m / rho_i } else { 0.0 })
+            .map(|(k, &m)| {
+                if self.area[k] > 0.0 && m > 0.0 {
+                    m / rho_i
+                } else {
+                    0.0
+                }
+            })
             .collect();
 
         // Active faces: adjacent to at least one iced cell above threshold.
@@ -562,10 +570,26 @@ impl SeaGlacierSolver {
             for &k in &active_cells {
                 let cf = self.cell_faces[k];
                 let cw = self.cell_wall[k];
-                let uw = if cf[0] != usize::MAX { cw[0] * u[cf[0]] } else { 0.0 };
-                let ue = if cf[1] != usize::MAX { cw[1] * u[cf[1]] } else { 0.0 };
-                let us = if cf[2] != usize::MAX { cw[2] * u[cf[2]] } else { 0.0 };
-                let un = if cf[3] != usize::MAX { cw[3] * u[cf[3]] } else { 0.0 };
+                let uw = if cf[0] != usize::MAX {
+                    cw[0] * u[cf[0]]
+                } else {
+                    0.0
+                };
+                let ue = if cf[1] != usize::MAX {
+                    cw[1] * u[cf[1]]
+                } else {
+                    0.0
+                };
+                let us = if cf[2] != usize::MAX {
+                    cw[2] * u[cf[2]]
+                } else {
+                    0.0
+                };
+                let un = if cf[3] != usize::MAX {
+                    cw[3] * u[cf[3]]
+                } else {
+                    0.0
+                };
                 let exx = (ue - uw) / self.dx[k] - self.ch[k] * (un + us);
                 let eyy = self.cy[k] * (un - us);
                 let mut e2 = exx * exx + eyy * eyy + exx * eyy;
@@ -622,10 +646,26 @@ impl SeaGlacierSolver {
                 for &k in &active_cells {
                     let cf = self.cell_faces[k];
                     let cw = self.cell_wall[k];
-                    let uw = if cf[0] != usize::MAX { cw[0] * x[cf[0]] } else { 0.0 };
-                    let ue = if cf[1] != usize::MAX { cw[1] * x[cf[1]] } else { 0.0 };
-                    let us = if cf[2] != usize::MAX { cw[2] * x[cf[2]] } else { 0.0 };
-                    let un = if cf[3] != usize::MAX { cw[3] * x[cf[3]] } else { 0.0 };
+                    let uw = if cf[0] != usize::MAX {
+                        cw[0] * x[cf[0]]
+                    } else {
+                        0.0
+                    };
+                    let ue = if cf[1] != usize::MAX {
+                        cw[1] * x[cf[1]]
+                    } else {
+                        0.0
+                    };
+                    let us = if cf[2] != usize::MAX {
+                        cw[2] * x[cf[2]]
+                    } else {
+                        0.0
+                    };
+                    let un = if cf[3] != usize::MAX {
+                        cw[3] * x[cf[3]]
+                    } else {
+                        0.0
+                    };
                     let (cy, ch) = (self.cy[k], self.ch[k]);
                     let exx = (ue - uw) / self.dx[k] - ch * (un + us);
                     let eyy = cy * (un - us);
@@ -766,10 +806,7 @@ pub enum SiaBalance<'a> {
     /// Closed volatile inventory (`wanted_volume` m^3) with linear frost growth rate `rate[k]`
     /// (m ice / s): equilibrium offset `g0` solved at each step so total ice volume stays exact
     /// (Pluto N2, Mars CO2, collapsed tidally locked CO2 nightside).
-    FixedLinear {
-        rate: &'a [f64],
-        wanted_volume: f64,
-    },
+    FixedLinear { rate: &'a [f64], wanted_volume: f64 },
     /// Closed volatile inventory (`wanted_volume` m^3) driven by Ingersoll (1970) log saturation
     /// vapour pressure `ln_p_sat[k]` (ln Pa) at exchange factor `exchange_m_s_pa` (m ice / s / Pa):
     /// equilibrium air vapour pressure `p_air` solved at each step so total ice volume stays exact
@@ -1201,90 +1238,89 @@ impl SiaMesh {
                         sink_diag[k] = 0.0;
                     }
                     type EdgeWeight = (usize, f64, f64, f64, Option<(usize, f64)>);
-                    let edge_weights: Vec<EdgeWeight> =
-                        active_edges
-                            .par_iter()
-                            .map(|&ei| {
-                                let e = self.edges[ei];
-                                let (a, b) = (e.a as usize, e.b as usize);
-                                let (sea_a, sea_b) = (sea[a], sea[b]);
-                                if sea_a && sea_b {
+                    let edge_weights: Vec<EdgeWeight> = active_edges
+                        .par_iter()
+                        .map(|&ei| {
+                            let e = self.edges[ei];
+                            let (a, b) = (e.a as usize, e.b as usize);
+                            let (sea_a, sea_b) = (sea[a], sea[b]);
+                            if sea_a && sea_b {
+                                return (ei, 0.0, 0.0, 0.0, None);
+                            }
+                            if sea_a || sea_b {
+                                let (land, ocean) = if sea_a { (b, a) } else { (a, b) };
+                                let hl = h_eval[land];
+                                if hl <= 1e-6 {
                                     return (ei, 0.0, 0.0, 0.0, None);
                                 }
-                                if sea_a || sea_b {
-                                    let (land, ocean) = if sea_a { (b, a) } else { (a, b) };
-                                    let hl = h_eval[land];
-                                    if hl <= 1e-6 {
-                                        return (ei, 0.0, 0.0, 0.0, None);
-                                    }
-                                    let s_sea = if cfg.sea_level.is_finite() {
-                                        cfg.sea_level
-                                            + if sea_frozen[ocean] {
-                                                (freeboard_ratio * hl).min(0.25 * hl)
-                                            } else {
-                                                0.0
-                                            }
-                                    } else {
-                                        bed[ocean]
-                                    };
-                                    let ds = (bed[land] + hl - s_sea).max(0.0);
-                                    if ds <= 0.0 {
-                                        return (ei, 0.0, 0.0, 0.0, None);
-                                    }
-                                    let slope = (ds / e.dist).max(grad_s[land]);
-                                    let (dd, dsl) = cfg.rheology.sia_diffusivity(
-                                        hl,
-                                        slope,
-                                        cfg.gravity,
-                                        t_surf[land],
-                                        cfg.heat_flux,
-                                    );
-                                    let d_tot = dd + dsl;
-                                    let alpha = e.geom * (d_tot / hl) * ds;
-                                    return (ei, 0.0, 0.0, 0.0, Some((land, alpha)));
-                                }
-
-                                // Interior land-land edge: Jarosch (2013) upwind thickness + M-matrix split.
-                                let (sa, sb) = (surf[a], surf[b]);
-                                let (up, dn, up_is_a) = if sa >= sb {
-                                    (a, b, true)
+                                let s_sea = if cfg.sea_level.is_finite() {
+                                    cfg.sea_level
+                                        + if sea_frozen[ocean] {
+                                            (freeboard_ratio * hl).min(0.25 * hl)
+                                        } else {
+                                            0.0
+                                        }
                                 } else {
-                                    (b, a, false)
+                                    bed[ocean]
                                 };
-                                let h_up = h_eval[up];
-                                if h_up <= 1e-6 {
+                                let ds = (bed[land] + hl - s_sea).max(0.0);
+                                if ds <= 0.0 {
                                     return (ei, 0.0, 0.0, 0.0, None);
                                 }
-                                let ds = (surf[up] - surf[dn]).max(0.0);
-                                let slope = (0.5 * (grad_s[up] + grad_s[dn])).max(ds / e.dist);
+                                let slope = (ds / e.dist).max(grad_s[land]);
                                 let (dd, dsl) = cfg.rheology.sia_diffusivity(
-                                    h_up,
+                                    hl,
                                     slope,
                                     cfg.gravity,
-                                    t_surf[up],
+                                    t_surf[land],
                                     cfg.heat_flux,
                                 );
                                 let d_tot = dd + dsl;
-                                if d_tot <= 0.0 || !d_tot.is_finite() {
-                                    return (ei, 0.0, 0.0, 0.0, None);
-                                }
-                                let db = bed[up] - bed[dn];
-                                if db >= 0.0 {
-                                    let w = e.geom * d_tot;
-                                    let c = e.geom * (d_tot / h_up) * db;
-                                    if up_is_a {
-                                        (ei, w, c, 0.0, None)
-                                    } else {
-                                        (ei, w, 0.0, c, None)
-                                    }
+                                let alpha = e.geom * (d_tot / hl) * ds;
+                                return (ei, 0.0, 0.0, 0.0, Some((land, alpha)));
+                            }
+
+                            // Interior land-land edge: Jarosch (2013) upwind thickness + M-matrix split.
+                            let (sa, sb) = (surf[a], surf[b]);
+                            let (up, dn, up_is_a) = if sa >= sb {
+                                (a, b, true)
+                            } else {
+                                (b, a, false)
+                            };
+                            let h_up = h_eval[up];
+                            if h_up <= 1e-6 {
+                                return (ei, 0.0, 0.0, 0.0, None);
+                            }
+                            let ds = (surf[up] - surf[dn]).max(0.0);
+                            let slope = (0.5 * (grad_s[up] + grad_s[dn])).max(ds / e.dist);
+                            let (dd, dsl) = cfg.rheology.sia_diffusivity(
+                                h_up,
+                                slope,
+                                cfg.gravity,
+                                t_surf[up],
+                                cfg.heat_flux,
+                            );
+                            let d_tot = dd + dsl;
+                            if d_tot <= 0.0 || !d_tot.is_finite() {
+                                return (ei, 0.0, 0.0, 0.0, None);
+                            }
+                            let db = bed[up] - bed[dn];
+                            if db >= 0.0 {
+                                let w = e.geom * d_tot;
+                                let c = e.geom * (d_tot / h_up) * db;
+                                if up_is_a {
+                                    (ei, w, c, 0.0, None)
                                 } else {
-                                    let dh = (h_up - h_eval[dn]).max(ds);
-                                    let theta = (ds / dh).clamp(0.0, 1.0);
-                                    let w = theta * e.geom * d_tot;
-                                    (ei, w, 0.0, 0.0, None)
+                                    (ei, w, 0.0, c, None)
                                 }
-                            })
-                            .collect();
+                            } else {
+                                let dh = (h_up - h_eval[dn]).max(ds);
+                                let theta = (ds / dh).clamp(0.0, 1.0);
+                                let w = theta * e.geom * d_tot;
+                                (ei, w, 0.0, 0.0, None)
+                            }
+                        })
+                        .collect();
 
                     for (ei, w, cab, cba, coast_sink) in edge_weights {
                         w_diff[ei] = w;
@@ -1353,8 +1389,7 @@ impl SiaMesh {
                         &rhs,
                         &mut x,
                         (
-                            &mut r, &mut r0, &mut p, &mut v, &mut s_vec, &mut t_vec, &mut y,
-                            &mut z,
+                            &mut r, &mut r0, &mut p, &mut v, &mut s_vec, &mut t_vec, &mut y, &mut z,
                         ),
                     );
                     if pass + 1 < picard_passes {
@@ -1549,13 +1584,9 @@ impl SiaMesh {
                 continue;
             }
             let slope = ds / e.dist;
-            let (dd, dsl) = cfg.rheology.sia_diffusivity(
-                hl,
-                slope,
-                cfg.gravity,
-                t_surf[land],
-                cfg.heat_flux,
-            );
+            let (dd, dsl) =
+                cfg.rheology
+                    .sia_diffusivity(hl, slope, cfg.gravity, t_surf[land], cfg.heat_flux);
             let flux = e.geom * (dd + dsl) * ds;
             if sea_frozen[ocean] {
                 shelf_inflow[ocean] += flux;
@@ -1618,11 +1649,7 @@ impl SiaMesh {
         }
         let l_char = 1.0e5_f64; // 100 km Weertman shelf spreading scale
         let l_char2 = l_char * l_char;
-        let dts = geometric_steps(
-            GLACIER_SHELF_SPAN_YR * YEAR_S,
-            GLACIER_SHELF_STEPS,
-            1.15,
-        );
+        let dts = geometric_steps(GLACIER_SHELF_SPAN_YR * YEAR_S, GLACIER_SHELF_STEPS, 1.15);
 
         let frozen_cells: Vec<usize> = (0..n).filter(|&k| sea[k] && sea_frozen[k]).collect();
         let frozen_edges: Vec<usize> = (0..self.edges.len())
@@ -1685,12 +1712,8 @@ impl SiaMesh {
                     // Frozen sea bordering open unfrozen sea: shelf edge calves into open ocean.
                     let (f_cell, other) = if fa { (a, b) } else { (b, a) };
                     if sea[other] && !sea_frozen[other] && hs[f_cell] > 1e-3 {
-                        let ew = rheology.weertman_strain_rate(
-                            hs[f_cell],
-                            g_red,
-                            t_top[f_cell],
-                            t_base,
-                        );
+                        let ew =
+                            rheology.weertman_strain_rate(hs[f_cell], g_red, t_top[f_cell], t_base);
                         let d_shelf = (ew * l_char2).min(1.0e4);
                         sink_diag[f_cell] += e.geom * d_shelf;
                     }
@@ -1713,7 +1736,9 @@ impl SiaMesh {
                 &diag,
                 &rhs,
                 &mut x,
-                (&mut r, &mut r0, &mut p, &mut v, &mut s_vec, &mut t_vec, &mut y, &mut z),
+                (
+                    &mut r, &mut r0, &mut p, &mut v, &mut s_vec, &mut t_vec, &mut y, &mut z,
+                ),
             );
             for &k in &frozen_cells {
                 hs[k] = x[k].clamp(0.0, h_float_max[k]);
@@ -2281,7 +2306,11 @@ mod tests {
     use super::*;
 
     /// Build a small uniform-latitude ocean channel (equatorial strip) for exact 1D shelf tests.
-    fn equatorial_channel(n_lon: usize, width_rad: f64, radius: f64) -> (SeaGlacierSolver, Vec<OceanFace>) {
+    fn equatorial_channel(
+        n_lon: usize,
+        width_rad: f64,
+        radius: f64,
+    ) -> (SeaGlacierSolver, Vec<OceanFace>) {
         // 3 latitude rows: south land (i=0), wet equatorial channel (i=1), north land (i=2).
         let n_lat = 3;
         let dphi = width_rad;
@@ -2362,19 +2391,45 @@ mod tests {
             ice_half[n_lon + j] = 0.5 * h_shelf * rho_i;
         }
         let mut u_half = vec![0.0; faces.len()];
-        solver.solve(&ice_half, (&temps, t_base), g, (water, rho_i), &rheo, &mut u_half);
+        solver.solve(
+            &ice_half,
+            (&temps, t_base),
+            g,
+            (water, rho_i),
+            &rheo,
+            &mut u_half,
+        );
         let ratio = u[5] / u_half[5];
         assert!((ratio - 8.0).abs() < 0.2, "H^3 scaling ratio {ratio:.3}");
 
         // Colder top surface makes the shelf stiffer and slower.
         let cold_temps = vec![200.0; n];
         let mut u_cold = vec![0.0; faces.len()];
-        solver.solve(&ice, (&cold_temps, t_base), g, (water, rho_i), &rheo, &mut u_cold);
-        assert!(u_cold[5] < 0.5 * u[5], "cold {:.3e} vs warm {:.3e}", u_cold[5], u[5]);
+        solver.solve(
+            &ice,
+            (&cold_temps, t_base),
+            g,
+            (water, rho_i),
+            &rheo,
+            &mut u_cold,
+        );
+        assert!(
+            u_cold[5] < 0.5 * u[5],
+            "cold {:.3e} vs warm {:.3e}",
+            u_cold[5],
+            u[5]
+        );
 
         // Sinking ice (rho_i >= rho_w, e.g. methane ice on liquid methane) has g' <= 0 -> zero flow.
         let mut u_sink = vec![1.0; faces.len()];
-        let ran_sink = solver.solve(&ice, (&temps, t_base), g, (450.0, 519.0), &rheo, &mut u_sink);
+        let ran_sink = solver.solve(
+            &ice,
+            (&temps, t_base),
+            g,
+            (450.0, 519.0),
+            &rheo,
+            &mut u_sink,
+        );
         assert!(!ran_sink);
         assert!(u_sink.iter().all(|&v| v == 0.0));
     }
@@ -2496,8 +2551,7 @@ mod tests {
             }
         }
 
-        let gamma = (2.0 * rheo.fluidity(t_iso) / (rheo.n + 2.0))
-            * (rheo.density * g).powf(rheo.n);
+        let gamma = (2.0 * rheo.fluidity(t_iso) / (rheo.n + 2.0)) * (rheo.density * g).powf(rheo.n);
         let vialov_h0 = |acc_m_s: f64| -> f64 {
             2.0f64.powf((rheo.n - 1.0) / (2.0 * rheo.n + 2.0))
                 * (acc_m_s / gamma).powf(1.0 / (2.0 * rheo.n + 2.0))
@@ -2518,7 +2572,15 @@ mod tests {
                 steps: 80,
                 max_volume: None,
             };
-            let res = mesh.solve(&bed, &sea, &sea_frozen, &t_surf, &init, &SiaBalance::Open(&mb), &cfg);
+            let res = mesh.solve(
+                &bed,
+                &sea,
+                &sea_frozen,
+                &t_surf,
+                &init,
+                &SiaBalance::Open(&mb),
+                &cfg,
+            );
             assert!(res.thickness.iter().all(|&h| h >= 0.0 && h.is_finite()));
             res.thickness[pole_cell]
         };
@@ -2534,8 +2596,14 @@ mod tests {
             "Vialov axisymmetric (L={:.0} km): a=0.10 -> {h_lo:.0} m (exact {expect_lo:.0} m, rel {rel_lo:.3}); a=1.60 -> {h_hi:.0} m (exact {expect_hi:.0} m, rel {rel_hi:.3}); ratio {scale_ratio:.3} vs sqrt(2)=1.414",
             l_m / 1e3
         );
-        assert!(rel_lo < 0.12, "low acc H0 {h_lo:.1} vs Vialov {expect_lo:.1}");
-        assert!(rel_hi < 0.12, "high acc H0 {h_hi:.1} vs Vialov {expect_hi:.1}");
+        assert!(
+            rel_lo < 0.12,
+            "low acc H0 {h_lo:.1} vs Vialov {expect_lo:.1}"
+        );
+        assert!(
+            rel_hi < 0.12,
+            "high acc H0 {h_hi:.1} vs Vialov {expect_hi:.1}"
+        );
         assert!(
             (scale_ratio - 2.0f64.sqrt()).abs() < 0.08,
             "16x accumulation scaling ratio {scale_ratio:.3}"
@@ -2637,8 +2705,16 @@ mod tests {
                 steps: 36,
                 max_volume: None,
             };
-            mesh.solve(&bed, &dry, &dry, &t_surf, &init, &SiaBalance::Open(&mb), &cfg)
-                .thickness
+            mesh.solve(
+                &bed,
+                &dry,
+                &dry,
+                &t_surf,
+                &init,
+                &SiaBalance::Open(&mb),
+                &cfg,
+            )
+            .thickness
         };
 
         let min_lat_in_lon = |h: &[f64], lon_center: f64| -> f64 {
@@ -2718,9 +2794,19 @@ mod tests {
         };
 
         // Case 1: open unfrozen sea -> calving front, zero shelf.
-        let water_depth: Vec<f64> = (0..n).map(|k| if sea[k] { f64::max(-bed[k], 0.0) } else { 0.0 }).collect();
+        let water_depth: Vec<f64> = (0..n)
+            .map(|k| if sea[k] { f64::max(-bed[k], 0.0) } else { 0.0 })
+            .collect();
         let open_frozen = vec![false; n];
-        let res_open = mesh.solve(&bed, &sea, &open_frozen, &t_surf, &init, &SiaBalance::Open(&mb), &cfg);
+        let res_open = mesh.solve(
+            &bed,
+            &sea,
+            &open_frozen,
+            &t_surf,
+            &init,
+            &SiaBalance::Open(&mb),
+            &cfg,
+        );
         let calve_km3_yr: f64 = res_open.calving_flux.iter().sum::<f64>() * YEAR_S / 1e9;
         let inflow_open: f64 = res_open.shelf_inflow.iter().sum();
         let shelf_open = mesh.spread_shelves(
@@ -2736,7 +2822,10 @@ mod tests {
             &rheo,
             0.2 / YEAR_S,
         );
-        assert!(calve_km3_yr > 10.0, "expected active calving flux, got {calve_km3_yr:.2} km³/yr");
+        assert!(
+            calve_km3_yr > 10.0,
+            "expected active calving flux, got {calve_km3_yr:.2} km³/yr"
+        );
         assert_eq!(inflow_open, 0.0);
         assert!(shelf_open.iter().all(|&h| h == 0.0));
 
@@ -2744,7 +2833,15 @@ mod tests {
         let bay_frozen: Vec<bool> = (0..n)
             .map(|k| sea[k] && grid.center(grid.cell(k))[2].asin().to_degrees() >= 60.0)
             .collect();
-        let res_bay = mesh.solve(&bed, &sea, &bay_frozen, &t_surf, &init, &SiaBalance::Open(&mb), &cfg);
+        let res_bay = mesh.solve(
+            &bed,
+            &sea,
+            &bay_frozen,
+            &t_surf,
+            &init,
+            &SiaBalance::Open(&mb),
+            &cfg,
+        );
         let inflow_bay_km3_yr: f64 = res_bay.shelf_inflow.iter().sum::<f64>() * YEAR_S / 1e9;
         let shelf_bay = mesh.spread_shelves(
             &sea,
@@ -2764,8 +2861,14 @@ mod tests {
         println!(
             "coastal discharge: open sea calving {calve_km3_yr:.0} km³/yr; frozen bay inflow {inflow_bay_km3_yr:.0} km³/yr -> floating shelf max {max_shelf:.0} m over {shelf_cells} sea cells"
         );
-        assert!(inflow_bay_km3_yr > 10.0, "expected shelf inflow, got {inflow_bay_km3_yr:.2}");
-        assert!(max_shelf > 50.0 && shelf_cells > 20, "shelf max {max_shelf:.1} m over {shelf_cells} cells");
+        assert!(
+            inflow_bay_km3_yr > 10.0,
+            "expected shelf inflow, got {inflow_bay_km3_yr:.2}"
+        );
+        assert!(
+            max_shelf > 50.0 && shelf_cells > 20,
+            "shelf max {max_shelf:.1} m over {shelf_cells} cells"
+        );
         // Zero shelf over open water and land.
         for k in 0..n {
             if !sea[k] || !bay_frozen[k] {
@@ -2802,15 +2905,37 @@ mod tests {
         }
         let limit = rheo.calving_cliff_limit(g);
         let mut coast_open = crate::cliffs::Coast::from_layers(grid, &layers);
-        coast_open.classify_glacier_coasts(grid, &layers, 0.0, &open_frozen, (rheo.density, SEA_WATER_DENSITY), limit);
+        coast_open.classify_glacier_coasts(
+            grid,
+            &layers,
+            0.0,
+            &open_frozen,
+            (rheo.density, SEA_WATER_DENSITY),
+            limit,
+        );
         let s_open = coast_open.summary();
-        assert!(s_open.shares[crate::cliffs::COAST_CALVING as usize] > 0.9, "{:?}", s_open.shares);
+        assert!(
+            s_open.shares[crate::cliffs::COAST_CALVING as usize] > 0.9,
+            "{:?}",
+            s_open.shares
+        );
         assert!(s_open.calving_cliff_most > 10.0 && s_open.calving_cliff_most <= limit + 1e-3);
 
         let mut coast_bay = crate::cliffs::Coast::from_layers(grid, &layers);
-        coast_bay.classify_glacier_coasts(grid, &layers, 0.0, &bay_frozen, (rheo.density, SEA_WATER_DENSITY), limit);
+        coast_bay.classify_glacier_coasts(
+            grid,
+            &layers,
+            0.0,
+            &bay_frozen,
+            (rheo.density, SEA_WATER_DENSITY),
+            limit,
+        );
         let s_bay = coast_bay.summary();
-        assert!(s_bay.shares[crate::cliffs::COAST_SHELF as usize] > 0.9, "{:?}", s_bay.shares);
+        assert!(
+            s_bay.shares[crate::cliffs::COAST_SHELF as usize] > 0.9,
+            "{:?}",
+            s_bay.shares
+        );
     }
 
     /// F447: warm-based sliding glacier (T_b -> T_m) carves a trough and overdeepens a coastal
@@ -2836,7 +2961,11 @@ mod tests {
                 // Gentle coastal plain rising from 15 m near shore to 800 m inland.
                 bed_warm[k] = 15.0 + (lat_deg - 74.0) * 50.0;
                 h_warm[k] = 1_800.0;
-                mb[k] = if lat_deg > 78.0 { 0.4 / YEAR_S } else { -0.2 / YEAR_S };
+                mb[k] = if lat_deg > 78.0 {
+                    0.4 / YEAR_S
+                } else {
+                    -0.2 / YEAR_S
+                };
             } else {
                 bed_warm[k] = -1_500.0;
                 sea[k] = true;
@@ -2881,7 +3010,10 @@ mod tests {
         );
         assert!(res_warm.total_cut > 0.0 && res_warm.deepest_cut > 50.0);
         assert!(res_warm.total_moraine_sea > 0.0 && res_warm.total_moraine_land > 0.0);
-        assert!(overdeepened > 0, "coastal glacier should overdeepen fjord below sea level");
+        assert!(
+            overdeepened > 0,
+            "coastal glacier should overdeepen fjord below sea level"
+        );
         assert!(
             (mass_ratio - 1.0).abs() < 1e-9,
             "glacial till conservation failed: ratio {mass_ratio}"
@@ -2946,7 +3078,15 @@ mod tests {
                 steps: 24,
                 max_volume: None,
             };
-            let res = mesh_p.solve(&flat, &dry, &dry, &t_pluto, &dome, &SiaBalance::Open(&zero_mb), &cfg);
+            let res = mesh_p.solve(
+                &flat,
+                &dry,
+                &dry,
+                &t_pluto,
+                &dome,
+                &SiaBalance::Open(&zero_mb),
+                &cfg,
+            );
             res.thickness.iter().copied().fold(0.0f64, f64::max)
         };
         let peak_n2 = relax_peak(Rheology::n2());
@@ -2955,8 +3095,14 @@ mod tests {
         println!(
             "Pluto 38 K 2000 m dome after 100 kyr: N2 {peak_n2:.0} m, CH4 {peak_ch4:.0} m, H2O {peak_h2o:.0} m"
         );
-        assert!(peak_n2 < 0.5 * peak_ch4, "N2 {peak_n2:.0} vs CH4 {peak_ch4:.0}");
-        assert!(peak_h2o > 1_900.0, "H2O should be rigid rock at 38 K: {peak_h2o:.0}");
+        assert!(
+            peak_n2 < 0.5 * peak_ch4,
+            "N2 {peak_n2:.0} vs CH4 {peak_ch4:.0}"
+        );
+        assert!(
+            peak_h2o > 1_900.0,
+            "H2O should be rigid rock at 38 K: {peak_h2o:.0}"
+        );
 
         // Tidally locked planet with collapsed CO2 atmosphere (substellar at +x, antistellar at -x):
         // nightside (x < 0) condenses CO2 at +0.05 m/yr; dayside (x > 0) sublimates strongly.

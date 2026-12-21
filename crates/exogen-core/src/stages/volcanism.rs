@@ -3467,7 +3467,10 @@ mod tests {
         let before: Vec<f32> = layers.height().as_slice().to_vec();
         let volume = 300.0 * p.areas[pit];
         let rec = p.erupt(&mut layers, vent, volume, 1.0, 1, None);
-        assert!(rec.cells().contains_key(&(pit as u32)), "pit was not flooded");
+        assert!(
+            rec.cells().contains_key(&(pit as u32)),
+            "pit was not flooded"
+        );
         assert_eq!(
             layers.regolith.as_slice()[pit],
             0.0,

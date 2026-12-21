@@ -247,7 +247,12 @@ impl Lockstep {
 
 impl Year {
     /// A year without frost or sea, its surface's temperatures `spread` at `albedo`.
-    pub(super) fn bare(mean: f64, max: f64, min: f64, (spread, albedo): ([f32; CYCLE_SPREAD], f64)) -> Self {
+    pub(super) fn bare(
+        mean: f64,
+        max: f64,
+        min: f64,
+        (spread, albedo): ([f32; CYCLE_SPREAD], f64),
+    ) -> Self {
         Self {
             mean,
             max,
@@ -1466,8 +1471,7 @@ impl EnergyBalance {
                                     ]
                                 };
                                 let (mut wet, mut held) = (0.0, 0.0);
-                                for ((&share, &top), c) in
-                                    shares.iter().zip(&s.tops).zip(couplings)
+                                for ((&share, &top), c) in shares.iter().zip(&s.tops).zip(couplings)
                                 {
                                     let k = share * c * p.sea;
                                     wet += k;
@@ -1929,8 +1933,9 @@ impl EnergyBalance {
                                 q_base[q] = ocean.base_flux + sea_inflow_sum[q] * inv_steps;
                                 melt_rate[q] = sea_melt_sum[q] / cycle_s;
                                 if !r.snowfall.is_empty() {
-                                    fall_p[q] = r.snowfall.iter().map(|&f| f.max(0.0) as f64).sum::<f64>()
-                                        / r.snowfall.len() as f64;
+                                    fall_p[q] =
+                                        r.snowfall.iter().map(|&f| f.max(0.0) as f64).sum::<f64>()
+                                            / r.snowfall.len() as f64;
                                 }
                                 if has_wind {
                                     stress_bar[q] = [
@@ -1957,8 +1962,7 @@ impl EnergyBalance {
                                 }
                                 if !is_perennial[q]
                                     && !(ice_m[q] > 0.0
-                                        && (t_top[q] < ocean.freezing - 0.1
-                                            || melt_rate[q] > 0.0))
+                                        && (t_top[q] < ocean.freezing - 0.1 || melt_rate[q] > 0.0))
                                 {
                                     continue;
                                 }
@@ -1969,9 +1973,9 @@ impl EnergyBalance {
                                     / (ocean.density * ocean.latent);
                                 let c = q_base[q] / (ocean.density * ocean.latent);
                                 let p_lin = h0 + b - c * dt_sub;
-                                let h1 = (0.5 * (p_lin + (p_lin * p_lin + 4.0 * a * dt_sub).sqrt())
-                                    - b)
-                                    .max(0.0);
+                                let h1 =
+                                    (0.5 * (p_lin + (p_lin * p_lin + 4.0 * a * dt_sub).sqrt()) - b)
+                                        .max(0.0);
                                 ice_m[q] = h1 * ocean.density;
                                 let cover = sea_ice_cover(ice_m[q]);
                                 snow_m[q] += fall_p[q] * cover * dt_sub;
@@ -2337,7 +2341,6 @@ impl EnergyBalance {
         Year::bare(mean, hi, lo, (spread_of(&mut samples), albedo))
     }
 }
-
 
 /// The mean anomaly of a season, an orbit fraction from the northern spring equinox, on an
 /// orbit whose perihelion falls at a solar longitude, rad.
@@ -2929,7 +2932,8 @@ impl Cycle {
                         let albedo = sea * (SEA_ALBEDO + ice * (over(SEA_ALBEDO) - SEA_ALBEDO))
                             + cap * over(own)
                             + land * (own + snow * (over(own) - own));
-                        let ground = ((sea * sigma(t_sea) + (1.0 - sea) * sigma(t_land)) / SIGMA_SB)
+                        let ground = ((sea * sigma(t_sea) + (1.0 - sea) * sigma(t_land))
+                            / SIGMA_SB)
                             .powf(0.25);
                         let deck = sky.deck(&kinds, air[p], sea);
                         let e = sky.deck_effects(&deck, (air[p], vapours[p]), ground, albedo);
@@ -3807,4 +3811,3 @@ impl Cyclic {
         }
     }
 }
-

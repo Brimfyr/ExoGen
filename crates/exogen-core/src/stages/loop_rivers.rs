@@ -239,10 +239,10 @@ impl<'a> Track<'a> {
         if self.working_liquid == "none" || !level.is_finite() {
             return None;
         }
-        let pressure = self
-            .base
-            .curve("atmosphere.pressure_history")
-            .map_or_else(|| self.base.f64("atmosphere.surface_pressure"), |c| c.eval(t).max(0.0));
+        let pressure = self.base.curve("atmosphere.pressure_history").map_or_else(
+            || self.base.f64("atmosphere.surface_pressure"),
+            |c| c.eval(t).max(0.0),
+        );
         let luminosity = self
             .base
             .curve("star.luminosity_history")
@@ -250,7 +250,10 @@ impl<'a> Track<'a> {
         let temperature = self
             .base
             .curve("atmosphere.surface_temperature_history")
-            .map_or_else(|| self.base.f64("atmosphere.surface_temperature_mean"), |c| c.eval(t));
+            .map_or_else(
+                || self.base.f64("atmosphere.surface_temperature_mean"),
+                |c| c.eval(t),
+            );
 
         let reuse = self.cached.as_ref().is_some_and(|c| {
             let p_same = if pressure > 0.0 && c.pressure > 0.0 {

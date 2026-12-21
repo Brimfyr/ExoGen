@@ -33,9 +33,9 @@ pub mod materials;
 pub mod mega;
 pub mod plume;
 pub mod primordial_crust;
-pub mod rifting;
 pub mod relaxation;
 pub mod ridges;
+pub mod rifting;
 pub mod rings;
 pub mod roughness;
 pub mod seafloor;
@@ -839,7 +839,11 @@ pub fn run_coarse_loop(
                 record.add_collapse(grid, body_radius, &flow, &relaxed, &crust, t1);
             }
             let thickness = layers.crust_thickness.as_mut_slice();
-            for ((c, h), b) in thickness.iter_mut().zip(layers.bedrock.as_slice()).zip(&before) {
+            for ((c, h), b) in thickness
+                .iter_mut()
+                .zip(layers.bedrock.as_slice())
+                .zip(&before)
+            {
                 *c += (h - b) / airy;
             }
         }
@@ -1205,7 +1209,8 @@ pub fn run_coarse_loop(
         let land: Vec<usize> = (0..w.start.len())
             .filter(|&k| w.level.is_nan() || w.start[k] as f64 > w.level)
             .collect();
-        let mean = land.iter().map(|&k| w.lowered[k] as f64).sum::<f64>() / land.len().max(1) as f64;
+        let mean =
+            land.iter().map(|&k| w.lowered[k] as f64).sum::<f64>() / land.len().max(1) as f64;
         let most = land.iter().map(|&k| w.lowered[k]).fold(0.0f32, f32::max);
         eprintln!(
             "loop's rivers: they cut {:.0} km³ through {:.2} Gyr ({:.2} to {:.2} Gyr, {} climate years), laying {:.0} in lakes and pits and bringing {:.0} to the sea, {:.0} laid on its floor; the land lowered {mean:.0} m in the mean, {most:.0} at most; {:.0} held at full seas' mouths at its end; {:.1} s",
@@ -1314,7 +1319,13 @@ pub fn run_coarse_loop(
                 // Each against the pattern of its own time.
                 let class = |d: [f64; 3], t: f64| {
                     let p = sup.pattern(t, d);
-                    if p < -1.0 { 0 } else if p > 1.0 { 2 } else { 1 }
+                    if p < -1.0 {
+                        0
+                    } else if p > 1.0 {
+                        2
+                    } else {
+                        1
+                    }
                 };
                 let mut area = [0.0f64; 3];
                 for k in 0..grid.cell_count() {
@@ -2312,12 +2323,7 @@ pub fn finish(
         && worn.last_wet_gyr < present - 1e-6
         && graph.str("volatiles.working_liquid") == "none"
     {
-        events.push((
-            worn.last_wet_gyr,
-            2,
-            0xF055_1100_0000,
-            Event::FossilRivers,
-        ));
+        events.push((worn.last_wet_gyr, 2, 0xF055_1100_0000, Event::FossilRivers));
     }
     events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     sink.report(Progress {
@@ -2534,10 +2540,8 @@ pub fn finish(
                                 *v -= s;
                             }
                         }
-                        let shares = inputs.deep_share(
-                            c.diameter,
-                            impacts::crust_at(&layers, &grid, c.center),
-                        );
+                        let shares = inputs
+                            .deep_share(c.diameter, impacts::crust_at(&layers, &grid, c.center));
                         let deep = shares.floor > 0.0;
                         let params = RestoreParams {
                             time_gyr: c.time_gyr as f32,
@@ -2938,10 +2942,8 @@ pub fn finish(
                         let deep = if *secondary {
                             crate::crater::DeepShare::NONE
                         } else {
-                            inputs.deep_share(
-                                c.diameter,
-                                impacts::crust_at(&layers, &grid, c.center),
-                            )
+                            inputs
+                                .deep_share(c.diameter, impacts::crust_at(&layers, &grid, c.center))
                         };
                         let on_lava = impacts::target_is_lava(&layers, &grid, c.center);
                         let params = StampParams {
@@ -4062,8 +4064,8 @@ impl RaySystem {
         // ground it lands on, from none at EJECTA_PURE_RADII to all of it at the continuous
         // edge (Oberbeck 1975, as F216 mixes the deep bedrock), the ground taken up keeping
         // its own maturity (a stated choice).
-        let primary = ((edge - r) / (edge - EJECTA_PURE_RADII * self.radius).max(1.0))
-            .clamp(0.0, 1.0);
+        let primary =
+            ((edge - r) / (edge - EJECTA_PURE_RADII * self.radius).max(1.0)).clamp(0.0, 1.0);
         let cover = (ejecta_coverage(r, self.radius, edge, self.halo, self.edge.jet(phi))
             * ejecta_modulation(phi, self.azimuth, self.angle).min(1.0)
             * self.texture.as_ref().map_or(1.0, |t| {
@@ -4110,7 +4112,6 @@ impl RaySystem {
             .collect()
     }
 }
-
 
 /// Fill the working liquid to its inventory volume (docs/parameters.md F26). Returns the
 /// liquid level relative to the mean radius and the covered area fraction.
