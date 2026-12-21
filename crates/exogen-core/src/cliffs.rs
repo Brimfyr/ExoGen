@@ -271,6 +271,17 @@ pub fn shore(
     } else {
         0.0
     };
+    // F448. Over the active depth of a toe only part of the wave's
+    // contact can be in a thin deposit. Average the force/strength
+    // ratio over that contact. A veneer cannot sustain a full loose
+    // face and the retreat still stops when it reaches the rock.
+    let fraction = (cover / HILLSLOPE_ACTIVE_DEPTH).clamp(0.0, 1.0);
+    let loose = if fraction == 1.0 {
+        loose
+    } else {
+        let compliance = fraction / CLIFF_LOOSE_STRENGTH + (1.0 - fraction) / rock;
+        still_width(height, compliance.recip(), liquid)
+    };
     let loose = (loose - beach).max(0.0);
     let hard = (still_width(height, rock, liquid) - beach).max(0.0);
     // The ground rises from its shore at its cell's slope; the toe, at the level, stands in its
@@ -495,6 +506,16 @@ mod tests {
     fn the_waves_cut_the_cover_down_to_its_rock() {
         let cell = 10_000.0;
         let width = still_width(4.0, CLIFF_LOOSE_STRENGTH, WATER);
+        // A millimetre of debris over rock cannot sustain a loose cliff.
+        let trace = shore(
+            (4.0, 8.0),
+            (0.0, cell),
+            (100.0, 0.001),
+            CLIFF_ROCK_STRENGTH,
+            WATER,
+        );
+        assert_eq!(trace.3, COAST_STANDING);
+        assert_eq!(trace.0, 0.0);
         // Ground 100 m up half a cell inland: a slope of 0.02, the cover's 1 m reaching 50 m.
         let thin = shore(
             (4.0, 8.0),

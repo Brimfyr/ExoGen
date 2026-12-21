@@ -5050,10 +5050,23 @@ pub const IRON_OPTICAL_CONSTANTS: [(f64, f64, f64); 16] = [
 /// Lunar topographic diffusivity at the present impact flux, m²/Myr (Fassett and Thomson
 /// 2014, whose fit spans the last 3 Gyr, over which the flux varied little). The flux
 /// history scales it back in time, so a crater's degradation follows the impacts that
-/// came after it. The atmosphere multiplier applies above 1 kPa. Provisional, Phase 5.
+/// came after it. Reference speed in m/s from F135 at the Moon's inputs. At equal crater
+/// size the point-source coupling a U^mu is constant (Housen and Holsapple 2011), giving
+/// kinetic energy proportional to U^(2 - 3 mu). Using that energy to scale regolith
+/// disturbance per crater is a model assumption (F448), checked against Mercury.
 pub const DIFFUSIVITY_LUNAR: f64 = 5.5;
-pub const DIFFUSIVITY_ATMOSPHERE_MULTIPLE: f64 = 10.0;
-pub const DIFFUSIVITY_ATMOSPHERE_PRESSURE: f64 = 1.0e3;
+pub const GARDENING_REFERENCE_SPEED: f64 = 15_163.0;
+pub const RAY_ATMOSPHERE_PRESSURE: f64 = 1.0e3;
+
+/// F448. Soil-mantled hillslope transport scale, m²/yr (Roering, Kirchner and Dietrich
+/// 1999, doi:10.1029/1998WR900090). We use the low-gradient coefficient as a wet end
+/// member. The failure slope here is loose debris's REPOSE_SLOPE_DEG. The active depth
+/// (m) and runoff depth scale (m per Earth year) are stated choices, of order a mobile
+/// soil's thickness and terrestrial annual runoff. The depth factor follows the integrated
+/// exponential in Barnhart et al. 2019, doi:10.5194/gmd-12-1267-2019.
+pub const HILLSLOPE_DIFFUSIVITY: f64 = 0.0032;
+pub const HILLSLOPE_ACTIVE_DEPTH: f64 = 0.5;
+pub const HILLSLOPE_RUNOFF: f64 = 0.3;
 /// Ray fading timescale on the Moon, Gyr, airless, a body's the Moon's over its maturing
 /// rate (F214); and under an atmosphere. Provisional, Phase 2.
 pub const RAY_FADING_GYR_1AU: f64 = 1.0;

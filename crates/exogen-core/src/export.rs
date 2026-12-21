@@ -2476,6 +2476,18 @@ pub fn export(
             );
         }
     }
+    let h = out.hillslope;
+    for (name, value) in [
+        ("hillslope_creep_km3", h.creep / 1e9),
+        ("hillslope_slides_km3", h.slides / 1e9),
+        ("hillslope_cut_km3", h.cut / 1e9),
+        ("hillslope_fill_km3", h.fill / 1e9),
+        ("hillslope_fill_below_datum_km3", h.lowland / 1e9),
+        ("hillslope_deepest_cut_m", h.deepest_cut),
+        ("hillslope_deepest_fill_m", h.deepest_fill),
+    ] {
+        stage_outputs.insert(name.to_string(), value);
+    }
     if let Some(g) = out.glacial_erosion {
         stage_outputs.insert("glacial_erosion_cut_km3".to_string(), g.cut_km3);
         stage_outputs.insert(

@@ -3358,21 +3358,19 @@ pub fn cratering_multiring_onset(c: &Ctx) -> Value {
     (MULTIRING_MULTIPLE * c.f64("cratering.simple_complex_transition")).into()
 }
 
-/// F135: the gardening diffusivity, the Moon's scaled by gravity and by the body's present
-/// production of craters of 1 km against the Moon's, the small impacts that do the gardening
-/// coming as often as those.
+/// F135, F448. Flux counts craters of a fixed size. At fixed target and coupling the
+/// projectile's radius scales as U^-mu, hence the residual speed dependence of its energy.
+/// Moist creep gets its own sediment flux where the climate supplies mobile liquid.
 pub fn cratering_diffusivity(c: &Ctx) -> Value {
     let flux = bombardment_from(c, 0.0, false).steady_1gyr(1.0)
         / crate::crater::ProductionFunction::lunar().cumulative_1gyr(1.0);
-    let mut k = DIFFUSIVITY_LUNAR * (c.f64("body.gravity") / GRAVITY_MOON).sqrt() * flux;
-    if c.f64("atmosphere.surface_pressure") > DIFFUSIVITY_ATMOSPHERE_PRESSURE {
-        k *= DIFFUSIVITY_ATMOSPHERE_MULTIPLE;
-    }
-    k.into()
+    let speed = c.f64("cratering.impact_velocity") / GARDENING_REFERENCE_SPEED;
+    let energy = speed.powf(2.0 - 3.0 * CRATER_PI_SCALING.1);
+    (DIFFUSIVITY_LUNAR * (c.f64("body.gravity") / GRAVITY_MOON).sqrt() * flux * energy).into()
 }
 
 pub fn cratering_ray_fading_timescale(c: &Ctx) -> Value {
-    if c.f64("atmosphere.surface_pressure") > DIFFUSIVITY_ATMOSPHERE_PRESSURE {
+    if c.f64("atmosphere.surface_pressure") > RAY_ATMOSPHERE_PRESSURE {
         RAY_FADING_GYR_ATMOSPHERE
     } else {
         (RAY_FADING_GYR_1AU / maturing_rate(c)).min(RAY_FADING_MAX_GYR)

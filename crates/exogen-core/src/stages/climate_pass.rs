@@ -426,6 +426,7 @@ pub(crate) struct HydrologyOut {
     pub air_profiles: Vec<crate::climate::AirProfile>,
     pub waves: Option<crate::waves::Waves>,
     pub glacial_erosion: Option<GlacialErosionSummary>,
+    pub hillslope: super::hillslope::Budget,
     pub erosion: Option<crate::fluvial::Erosion>,
     pub coast: Option<crate::cliffs::Coast>,
     pub rivers: Option<crate::rivers::Rivers>,
@@ -441,6 +442,7 @@ pub(crate) fn run_hydrology(
     layers: &mut LayerSet,
     height: Field<f32>,
     state: &mut ClimateAndCaps,
+    (slopes, present): (&super::hillslope::Mesh, f64),
 ) -> HydrologyOut {
     let climate_grid = state.climate.temperature.grid();
     let taken = |laid: &[caps::Cap]| laid.iter().map(|c| c.from_sea).sum::<f64>();
@@ -535,7 +537,7 @@ pub(crate) fn run_hydrology(
     // The land's water over the relief (F277), none shed under the caps' ice; the rivers'
     // erosion of the ground through today's climate's span (F278), its relief held over the
     // lithosphere's flexural wavelength; and the rivers and the lakes on the ground they leave.
-    let land_water = moisture
+    let mut land_water = moisture
         .as_ref()
         .zip(water.as_ref())
         .zip(state.water_air.as_ref())
@@ -549,6 +551,25 @@ pub(crate) fn run_hydrology(
             let sea: Vec<bool> = layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect();
             (shed, gain, sea, air.vapour.liquid_density)
         });
+    // F448. The annual liquid supply is known only after the climate year.
+    // Transfer thawed soil before waves, glaciers and rivers read their bed.
+    let mut hillslope = super::hillslope::Budget::default();
+    if let (Some((shed, _, sea, _)), Some(air)) = (&mut land_water, &state.water_air) {
+        let wet = super::hillslope::wet_field(&state.cycle, shed, air.vapour);
+        hillslope = slopes.step(
+            layers,
+            Some((&wet, state.sea_level)),
+            present,
+            FLUVIAL_SPAN_YR,
+        );
+        if hillslope.fill > 0.0 && state.sea_level.is_finite() {
+            (state.sea_level, state.ocean_fraction) =
+                hydrosphere_fill(graph, layers, taken(&state.laid));
+            for (s, &depth) in sea.iter_mut().zip(layers.liquid.as_slice()) {
+                *s = depth > 0.0;
+            }
+        }
+    }
     // The waves the year's wind raises on the liquid (F428).
     let waves = state.cycle.wind.as_ref().and_then(|w| {
         let started = std::time::Instant::now();
@@ -603,7 +624,7 @@ pub(crate) fn run_hydrology(
         };
         let water = (shed.as_slice(), gain.as_slice());
         let liquid = (body_radius, *density, state.sea_level);
-        let k2 = crate::fluvial::erodibility(
+        let k2 = graph.f64("multiplier.erosion_intensity") * crate::fluvial::erodibility(
             *density,
             graph.f64("body.gravity"),
             crate::cliffs::rock_strength(graph.str("materials.bedrock")),
@@ -866,6 +887,7 @@ pub(crate) fn run_hydrology(
         air_profiles,
         waves,
         glacial_erosion,
+        hillslope,
         erosion,
         coast,
         rivers,
@@ -1300,7 +1322,8 @@ fn run_glacial_erosion(
         .iter()
         .filter(|cap| cap.sia.as_ref().is_some_and(|s| s.fastest_sliding_m_yr > 1e-4))
         .collect();
-    if sliding_caps.is_empty() {
+    let intensity = graph.f64("multiplier.erosion_intensity");
+    if sliding_caps.is_empty() || intensity <= 0.0 {
         return None;
     }
     let started = std::time::Instant::now();
@@ -1362,7 +1385,7 @@ fn run_glacial_erosion(
             &mb,
             &cfg,
             rock_strength,
-            GLACIER_EROSION_SPAN_YR,
+            GLACIER_EROSION_SPAN_YR * intensity,
             GLACIER_EROSION_STEPS,
         );
         summary.fastest_sliding_m_yr = summary

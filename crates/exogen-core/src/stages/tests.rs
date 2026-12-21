@@ -124,6 +124,11 @@ fn early_wet_mars_carved_ancient_valleys_then_froze_dry(body: &Body) {
 
     // 1. Coarse loop had an early wet era that ended billions of years before the present.
     let w = lo.rivers.as_ref().expect("Early-wet Mars loop rivers");
+    let slopes = fin.hillslope;
+    let history = lo.keyframes.last().unwrap().hillslope;
+    assert!(history.creep > 0.0 && slopes.creep > history.creep);
+    assert!(slopes.lowland > 0.0 && slopes.lowland <= slopes.fill);
+    assert!((slopes.fill - slopes.cut).abs() < 1e-7 * slopes.cut);
     assert!(
         (0.3..=1.5).contains(&w.wet_gyr),
         "wet duration {:.2} Gyr",
@@ -246,6 +251,19 @@ fn the_moon_the_earth_like_and_mercury() {
         || rayon::join(|| Body::of("Earth"), || Body::of("Mercury")),
     );
     crate::testkit::checks(&[
+        ("impact_gardening_and_hillslope_budgets", &|| {
+            // Fassett et al. 2017 find about 17 vs 9 m²/Myr on the same
+            // 2.5 to 5 km crater interval. Compare the ratio, not the
+            // absolute calibration of the lunar production curve.
+            let ratio = mercury.graph.f64("cratering.diffusivity")
+                / moon.graph.f64("cratering.diffusivity");
+            assert!((1.6..2.4).contains(&ratio), "Mercury/Moon {ratio}");
+            for body in [&moon, &earth, &mercury] {
+                let h = body.out.finish.hillslope;
+                assert!(h.creep > 0.0 && h.cut > 0.0, "{h:?}");
+                assert!((h.cut - h.fill).abs() < 1e-7 * h.cut, "{h:?}");
+            }
+        }),
         ("the_moon_is_heavily_cratered_and_earth_is_not", &|| {
             the_moon_is_heavily_cratered_and_earth_is_not(&moon, &earth)
         }),

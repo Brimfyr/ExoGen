@@ -41,7 +41,7 @@ Phase 4F closes with every entry given an outcome: closed, with what closed it; 
 | W1 | Closed (F94) | the lobes' sizes stated shares: known limitation, with M16 |
 | W2 | Closed (F224) | the roughness ramps over the anchor crater's radius |
 | W3 | Closed (F223) | the tesserae chosen on a height smoothed over the broken lid's flexural parameter |
-| W4 | Closed (F95) | the diffusivity by gravity alone goes with Phase 5's creep |
+| W4 | Closed (F95, F135, F448) | mixing in physical units, gardening by gravity, flux and impact speed, wet creep by the local year |
 | W5, W6 | Phase 7 | ridge crests and flows finer than the grid, for the detail pass |
 | W7 | Closed (F107) | the graben's blockiness at the standard grid goes to Phase 7 |
 | W8, W9 | Closed | F131; F196 |
@@ -53,7 +53,7 @@ Phase 4F closes with every entry given an outcome: closed, with what closed it; 
 | T2 | Closed (F92) | TERRACE_FULL_COLLAPSE a stated choice |
 | T3 | Known limitation | bands from the lid's strain, with M21's single budget |
 | T4 | Closed (F91, F214 to F221) | rays by composition go with Phase 5 (M11); the herringbone with Phase 7; other rock bodies' skin depth: known limitation |
-| T5 | Closed in part (F168) | the scarp's wear and the lowlands' sediments go with Phase 5; the endogenic route, a locked moon's near side and the giant basins held by the user |
+| T5 | Closed in part (F168, F448) | scarp wear and lowland deposits implemented, the endogenic route, a locked moon's near side and basin outlines still deferred |
 | T6 | Closed (F132, F133, F226) | the grooves as segments (F132), the spacing checked on Miranda (F133), one law for every set of tilt blocks (F226) |
 | T7 | Known limitation | with M39 |
 | Calibrations, checks passed | Closed | the eleven rows whose checks pass |
@@ -297,7 +297,9 @@ When: the earlier-phases revisit.
 
 Closed by F223 (2026-10-30): the height is smoothed over the flexural parameter of the elastic lid the overturn broke, 38 km on Venus, four passes on the standard grid where there were twenty.
 
-### W4. The cap on regolith mixing (closed by F95)
+### W4. The cap on regolith mixing (F95, F135, F448)
+
+Phase 5C update, M118. F95 removed the cap and F135 included the production rate of kilometre craters. F448 includes impact speed at fixed crater size and drops the tenfold boost to gardening at 1 kPa. Moist transport now follows thaw and runoff on the ground. A comparison of Mercury and the Moon checks the relative degradation rate over the same crater size range. The older account below describes the original issue.
 
 REGOLITH_MIXING_MAX_PASSES (24) caps the blur that carries the mixing zone's physical width. The mixing runs on the finish grid, and at high quality the cap holds the Moon's zone to about 3.3 km of the 5.1 km its age gives. Minor; the cap exists to bound the cost.
 
@@ -400,7 +402,9 @@ When: the earlier-phases revisit.
 
 Closed in the thirtieth milestone (F91). A crater's ejecta curtain gathers its mass into some thirteen jets; beyond the blanket a ray is the share of the ground the jets' secondaries excavate from under the weathered skin, falling with distance by Elliott et al. (2018)'s secondary-crater model and scaled to their lunar ray lengths, so it narrows to its jet's midline, breaks into segments and fades. Noise bends the jets' paths and bunches their fragments. The blanket's lobes and the loop craters' secondaries follow the same jets. An icy surface's lag sets the skin the secondaries dig through where it is thicker than the Moon's, so Callisto's rays are short or absent under its thick low-latitude lag. Still open: rays bright by composition, where a crater throws one unit's material over another (Lichtenberg's highland rays over mare, Hawke et al. 2004), which needs the primary ejecta's share along the ray; the secondaries' herringbone chevrons, below the grid at the map scales; the skin depth of rock bodies other than the Moon and every body's fragment population, which set their rays' reach (the lunar ray lengths are the calibration, below); the rays' fading, still the provisional ray lifetime rather than the maturing of the ground the secondaries dug, which waits on Mercury's weathering timescales; and the deep material a crater digs up, which lies in a soft ramp to the blanket's edge (Mercury's dark halos). Since done: the fading by the ground's maturing (F214) and the deep material's ring and floors (F215, F216).
 
-### T5. The dichotomy as a hyperbolic tangent (closed in part by F168)
+### T5. The dichotomy as a hyperbolic tangent (closed in part by F168 and F448)
+
+Phase 5C update, M118. F448 lets the scarp fail toward its foot and creep through wet epochs. Downhill transfers enter the regolith, where rivers can move them and later volcanism can bury them. The same process applies to all slopes without a basin mask. The sidecar reports deposition on ground below mean radius, a global diagnostic that includes other lowlands too. The endogenic route, preferential heating of a locked moon's near side and further changes to basin outlines stay deferred.
 
 The primordial crust's hemispheric dichotomy is half its amplitude times tanh(3 cos θ) about an axis: a smooth slope over thousands of kilometres. On Mars (20 km of crust, some 2.4 km of relief) it does not show under the basins, with no boundary scarp, no fretted terrain and no lowland plains younger than the highlands.
 

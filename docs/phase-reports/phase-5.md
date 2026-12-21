@@ -1477,6 +1477,51 @@ How it went:
 - **The checks.** Whole-body: `the_sky_reads_its_column_s_own_air` (the sky's air its column's own to its tropopause and held above, under its cell's air alike; every layer under the tropopause over its skin and falling at least the share; Earth's tropics within 2.5 K of ERA-Interim from 850 to 200 hPa; the tropopause over 300 K at its skin within 160 to 200 hPa, over 306 K where the lapse slows, under the cell's air over 271.1 K within 220 to 320 hPa; the wave's largest step halved as the step is); `the_equatorial_waves_reach_as_earth_s` back to 44 to 62 m/s from M93's 40.
 - **The invariants.** Five bugs planted, each caught: the sky on its convection's adiabat again; no lid at the skin; no lid where the lapse slows; the higher of the two lids; the air not held above its tropopause.
 
+## The hundred-and-eighteenth milestone. Hillslope creep and failures
+
+**F448.** Scarps, crater rims and the flanks of volcanoes can now lose material to lower ground. Each transfer debits the source and credits its neighbour by the same solid volume, divided by each cell's own area. Loose material goes first. Any remaining cut breaks up the substrate, and the deposit enters the receiving cell's regolith. Rivers, ice and later eruptions work on that changed surface.
+
+**What drives the transport.** The crater profiles already include linear impact gardening. The new dry term supplies just the extra motion on steeper slopes, using the younger contact's exposure to bombardment. The provisional pressure switch at 1 kPa has been removed from gardening. The speed correction for the disturbance per crater is an energy scaling assumption, with Mercury and the Moon as independent checks. Wet creep depends on runoff per unit area, the share of the year warm enough for the local liquid, and the available regolith. A reused climate year keeps its runoff pattern while the shoreline and ice mask follow the current terrain.
+
+**Two checks on gardening.** The Moon stays at 5.507 m²/Myr. Mercury moves from 8.314 to 11.535 m²/Myr, taking the ratio from 1.51 to 2.09. [Fassett et al. 2017](https://agupubs.onlinelibrary.wiley.com/doi/10.1002/2017GL073769) report about 17 against 9 m²/Myr for craters 2.5 to 5 km across. The check compares the ratio over matched sizes. A pressure sweep kept the Mars inputs fixed except for the surface pressure.
+
+| Impact diffusivity in m²/Myr | 999 Pa | 1,000 Pa | 1,001 Pa |
+| --- | ---: | ---: | ---: |
+| M117 | 8.432 | 8.432 | 84.316 |
+| M118 | 7.531 | 7.531 | 7.531 |
+
+**Where it runs.** The coarse loop resolves slope failure and wet creep before its rivers in every step. Each keyframe keeps its own cumulative budget. When a world dried out in the past, the fine terrain gets its wet pass just before the fossil rivers, so later impacts and flows survive. The finish resolves dry creep and failures after the small craters and before the climate. The present year's wet transport follows the moisture calculation, before glaciers cut their troughs and the rivers drain them. The loop river version is 4 and the finish version is 272.
+
+**Reading the budgets.** The four cell sides carry creep. A slope above 30° can also fail diagonally. Each failure relaxes a pair to repose and puts both ends back on the queue, so debris can travel through several cells. The solver stops within a relative slope tolerance of 0.00001. The sidecar counts each edge crossing separately from the net cuts and deposits summed over passes. Sediment below mean radius includes dry basins and seafloors. A comparison of final elevations includes the response of other processes, including which craters survive.
+
+**An isolated scarp.** A smooth 3.5 km step across a great circle on a sphere of radius 100 km used a hyperbolic tangent with a 400 m length scale. With only failures enabled, the cut fell from 1,839 to 1,489 to 1,399 to 1,370 km³ at 64, 128, 256 and 512 cells per cube face edge. The last doubling changed it by 2.1%. The steepest segment on the finest central transect settled to 30.0002°. Cut and fill agreed to within five parts in 10¹⁵ before rounding the terrain to single precision.
+
+**A gentle slope.** On the same sphere a 50 m degree-one harmonic under 15 m of mobile material decays as `exp(−2 K t / R²)` in the linear limit. With uniform wet mobility, K = 0.0032 m²/yr and t = 31.25 Myr, the measured loss of amplitude exceeded the analytical loss by 1.6% at 128 cells per face edge. Four equal steps changed the loss by less than 0.02% relative to one step. The bias persists on refinement. The side flux uses the centre-to-centre slope even where the cube grid is oblique.
+
+**Thin deposits.** The first Earth preview gave a median wave-cut platform of 0.16 m and 38.0% of its land draining internally. An M117 rerun at the same settings gave 163 m and 22.7%. Even a trace of cover could make a rocky shore count as a loose cliff and switch the ground's intake to that of deep sediment. The wave calculation now averages force divided by strength over the active depth. Vertical infiltration combines the resistances of the two layers in series. A millimetre of cover over rock and the intake through a partially covered column have their own checks. At standard terrain resolution with draft climate, the M118 median platform went from 0.46 to 147 m against M117's 167 m. The share draining internally rounds to 26.38% for both M117 and the revised M118 at this resolution.
+
+**Matched worlds.** Each pair used identical project settings and seed, standard terrain, draft climate and a 1024 × 512 equirectangular export. The first three measurements are from the M118 hillslope budget. Cut and fill agree within one part in 10¹⁰ on every world. The last two measurements compare the complete M117 and M118 floating-point heights relative to mean radius, with area weighting by latitude.
+
+| World | Cut and equal fill (km³ each) | Fill below mean radius (km³) | Deepest cut in one pass (m) | Mean absolute change (m) | Area changed by over 100 m (%) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mars | 13,421 | 6,083 | 1,151.12 | 27.9 | 6.86 |
+| Early-wet Mars | 12,410 | 4,780 | 1,674.63 | 212.3 | 44.40 |
+| Moon | 436,819 | 211,567 | 3,778.07 | 72.8 | 15.15 |
+| Mercury | 228,374 | 80,177 | 1,558.33 | 85.8 | 19.90 |
+| Earth | 1,311 | 422 | 0.14 | 8.9 | 1.44 |
+| TRAPPIST-1e, continental | 35 | 2 | 0.09 | 6.4 | 1.01 |
+| Pluto | 14,992 | 8,632 | 1,899.87 | 33.5 | 5.62 |
+
+**Reading the map differences.** The Early-wet Mars river pass at 0.80 Gyr cut 442,494 km³ against 505,606 in M117 and delivered 59,089 km³ to the sea against 51,077. The later canyon catalogue changed from 13 to 17 entries, including a new canyon centred on 14.2° N, 146.6° W. On the Moon, near 51.9° S, 17.1° E, a 78 km crater now overlaps an older 87 km crater. The Moon's gardening rate barely changed. On Pluto the same inventories of methane and nitrogen ice collect in thicker caps over smaller areas. The continental locked world stays at 246.52 K to two decimal places. Its sea ice covers 59.04% of the sea against 58.92% in M117.
+
+**The largest difference on Earth.** At 88.1° S, 126.0° E the lake mask changed from 126/255 to 128/255. Under ADR 0009 that pixel crossed the half-cover threshold, switching the exported elevation from the high land to the lake side of the shore. The high ground persists in the next pixels. That accounts for a 10.1 km jump in the comparison even though individual hillslope passes moved less than 0.15 m vertically on this world.
+
+**Limits.** This is a long-term approximation of loose material on resolved relief. A positive erosion intensity changes the rate of creep, while the repose limit applies immediately. Cohesive cliff strength, individual slide paths below a cell and separate lithologies in transported debris remain unresolved. The lowland total covers the whole body and cannot isolate the sediment in a single basin.
+
+**Fault checks.** Seven isolated copies of the slope module each carried one deliberate fault. The tests detected a missing seam, lost slide volume, creep predating a new surface, missing thaw dependence, duplicated linear gardening, runoff acting on submerged ground and failure at zero erosion intensity. The last check initially used a stable slope. Raising the test peak past repose made it sensitive to the lost guard. The clean module passed all seven tests.
+
+**Verification.** The release whole-body run passed all 565 selected tests, including all 22 checks in the combined Earth, Moon and Mercury run under their original limits. The same-seed comparison across thread counts passed. The three roadmap tests passed separately. Clippy passed with warnings denied for the workspace and for the whole-body and own-clouds features. The dedicated own-clouds simulations remain part of the 5C gate.
+
 ## The hundred-and-seventeenth milestone: grounded shallow-ice glaciers, calving fronts, floating ice shelves, glacial erosion, and exotic N₂/CO₂ glaciers
 
 - **F447.** Grounded shallow-ice (SIA) glaciers, calving fronts, floating ice shelves, warm-based glacial erosion, and unified exotic N₂/CO₂/CH₄/NH₃ glacier dynamics (`constants.rs`, `glaciers.rs`, `cliffs.rs`, `stages/caps.rs`, `stages/climate_pass.rs`, `stages/mod.rs`, `export.rs`, `FINISH_VERSION 271`): completes the Phase 5C glacial suite and both glacial Phase 5C Gate items (*"the locked ocean world's lobate ice margins over land and calving fronts at open coasts"*).

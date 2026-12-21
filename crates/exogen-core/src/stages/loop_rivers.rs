@@ -17,7 +17,7 @@ use crate::grid::CubeSphere;
 use crate::params::{ParamGraph, Value};
 
 /// Bumped when the loop's rivers change.
-pub const VERSION: u64 = 3;
+pub const VERSION: u64 = 4;
 
 /// Relative pressure change (factor) that triggers re-solving the loop's epoch climate year.
 const EPOCH_PRESSURE_FACTOR: f64 = 2.0;
@@ -32,6 +32,8 @@ const EPOCH_TEMPERATURE_K: f64 = 6.0;
 pub struct Water {
     pub shed: Vec<f32>,
     pub gain: Vec<f32>,
+    /// Thawed, runoff-driven share of soil mobility.
+    pub mobility: Vec<f32>,
     pub density: f64,
     pub waves: Option<crate::waves::Waves>,
 }
@@ -46,6 +48,7 @@ pub struct Worn {
     pub level: f64,
     pub shed: Vec<f32>,
     pub gain: Vec<f32>,
+    pub mobility: Vec<f32>,
     pub density: f64,
     pub lowered: Vec<f32>,
     pub cut: f64,
@@ -409,6 +412,7 @@ pub fn year(graph: &ParamGraph, grid: CubeSphere, layers: &LayerSet, level: f64)
         );
     }
     Some(Water {
+        mobility: super::hillslope::wet_field(&cycle, &shed, air.vapour),
         shed: shed.as_slice().to_vec(),
         gain: gain.as_slice().to_vec(),
         density: air.vapour.liquid_density,
@@ -442,11 +446,12 @@ pub fn erode(
     let sea: Vec<bool> = layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect();
     let before = layers.height();
     let carried = water.waves.as_ref().map(|w| (w, graph.f64("body.gravity")));
-    let k2 = crate::fluvial::erodibility(
-        water.density,
-        graph.f64("body.gravity"),
-        crate::cliffs::rock_strength(graph.str("materials.bedrock")),
-    );
+    let k2 = graph.f64("multiplier.erosion_intensity")
+        * crate::fluvial::erodibility(
+            water.density,
+            graph.f64("body.gravity"),
+            crate::cliffs::rock_strength(graph.str("materials.bedrock")),
+        );
     let moved = crate::fluvial::erode_over(
         grid,
         layers,
@@ -478,6 +483,7 @@ pub fn erode(
     if worn.shed.len() != water.shed.len() {
         worn.shed = water.shed.clone();
         worn.gain = water.gain.clone();
+        worn.mobility = water.mobility.clone();
     } else if next > 0.0 {
         let w0 = (prev / next) as f32;
         let w1 = (dt_gyr / next) as f32;
@@ -485,6 +491,9 @@ pub fn erode(
             *dst = *dst * w0 + src * w1;
         }
         for (dst, &src) in worn.gain.iter_mut().zip(&water.gain) {
+            *dst = *dst * w0 + src * w1;
+        }
+        for (dst, &src) in worn.mobility.iter_mut().zip(&water.mobility) {
             *dst = *dst * w0 + src * w1;
         }
     }
@@ -496,20 +505,34 @@ pub fn erode(
 /// pass's chronological event loop right at `worn.last_wet_gyr` so that old terrain and old
 /// craters carry resolved dendritic valley networks while younger craters, lava floods, shields
 /// and canyons laid after the body dried out stay crisp on top.
-pub fn fossil_erode(
+pub(super) fn fossil_erode(
     graph: &ParamGraph,
     loop_grid: CubeSphere,
     fine_grid: CubeSphere,
     layers: &mut LayerSet,
     worn: &Worn,
-) -> Erosion {
+    slopes: &super::hillslope::Mesh,
+) -> (Erosion, super::hillslope::Budget) {
     let radius = graph.f64("body.radius");
     let shed_coarse = Field::from_fn(loop_grid, |c, _| worn.shed[loop_grid.index(c)]);
     let gain_coarse = Field::from_fn(loop_grid, |c, _| worn.gain[loop_grid.index(c)]);
     let shed_fine = shed_coarse.resample(fine_grid);
     let gain_fine = gain_coarse.resample(fine_grid);
-    let height = layers.height();
+    let mobility =
+        Field::from_fn(loop_grid, |c, _| worn.mobility[loop_grid.index(c)]).resample(fine_grid);
     let area = 4.0 * std::f64::consts::PI * radius * radius;
+    let prior_level = if worn.wet_layer_m > 0.0 {
+        layers.height().fill_level(radius, worn.wet_layer_m * area)
+    } else {
+        f64::NAN
+    };
+    let debris = slopes.step(
+        layers,
+        Some((mobility.as_slice(), prior_level)),
+        worn.last_wet_gyr,
+        FLUVIAL_SPAN_YR.min(worn.wet_gyr * 1e9),
+    );
+    let height = layers.height();
     let sea_level = if worn.wet_layer_m > 0.0 {
         height.fill_level(radius, worn.wet_layer_m * area)
     } else {
@@ -533,12 +556,13 @@ pub fn fossil_erode(
     } else {
         (DENSITY_CRUST_ROCK, DENSITY_ROCK)
     };
-    let k2 = crate::fluvial::erodibility(
-        worn.density,
-        graph.f64("body.gravity"),
-        crate::cliffs::rock_strength(graph.str("materials.bedrock")),
-    );
-    crate::fluvial::erode(
+    let k2 = graph.f64("multiplier.erosion_intensity")
+        * crate::fluvial::erodibility(
+            worn.density,
+            graph.f64("body.gravity"),
+            crate::cliffs::rock_strength(graph.str("materials.bedrock")),
+        );
+    let erosion = crate::fluvial::erode(
         fine_grid,
         layers,
         &sea,
@@ -546,7 +570,8 @@ pub fn fossil_erode(
         (radius, worn.density, sea_level),
         (hold, crust, mantle, k2),
         None,
-    )
+    );
+    (erosion, debris)
 }
 
 #[cfg(test)]

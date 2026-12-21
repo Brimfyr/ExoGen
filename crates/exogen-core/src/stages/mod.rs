@@ -21,6 +21,7 @@ pub mod cryo;
 pub mod deform;
 pub mod episodic;
 pub mod fabric;
+pub mod hillslope;
 pub mod ice;
 pub mod ice_shell;
 pub mod impacts;
@@ -119,6 +120,8 @@ pub struct Keyframe {
     pub step: usize,
     pub time_gyr: f64,
     pub layers: LayerSet,
+    /// Hillslope transport accumulated up to this keyframe only.
+    pub hillslope: hillslope::Budget,
 }
 
 pub struct LoopOutput {
@@ -283,6 +286,7 @@ pub struct FinishOutput {
     pub rivers: Option<crate::rivers::Rivers>,
     pub erosion: Option<crate::fluvial::Erosion>,
     pub glacial_erosion: Option<climate_pass::GlacialErosionSummary>,
+    pub hillslope: hillslope::Budget,
     /// The ground's year in brief under the rivers and the lakes (F435), where it has water.
     pub ground: Option<crate::ground::Brief>,
     /// Ray brightening, 0 to 1.
@@ -385,6 +389,7 @@ impl Runner {
                 "detail.quality",
                 "multiplier.relief",
                 "multiplier.crater_density",
+                "multiplier.erosion_intensity",
                 "materials.deep_bedrock_depth",
                 // The year the loop's rivers run under (F437).
                 "detail.draft_climate",
@@ -488,7 +493,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 271;
+pub const FINISH_VERSION: u64 = 272;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -643,11 +648,14 @@ pub fn run_coarse_loop(
     // star's, pressure's and liquid's history curves, where the loop raises the ground they wear.
     let mut climate_track = loop_rivers::runs(graph).then(|| loop_rivers::Track::new(graph));
     let mut worn: Option<loop_rivers::Worn> = None;
+    let slopes = hillslope::Mesh::new(grid, graph);
+    let mut hillslope = hillslope::Budget::default();
     let mut keyframes = Vec::with_capacity(MAX_KEYFRAMES + 1);
     keyframes.push(Keyframe {
         step: 0,
         time_gyr: 0.0,
         layers: layers.clone(),
+        hillslope,
     });
     // The lava laid by the last load the field holds, per coarse cell, and when the field is
     // read next (F157); and how far the ground sank under each load, when (F162).
@@ -1136,25 +1144,39 @@ pub fn run_coarse_loop(
         let wet_layer_m = liquid_history
             .as_ref()
             .map_or(0.0, |h| h.eval(t_mid).max(0.0));
-        if let Some(track) = &mut climate_track {
-            let level = if wet_layer_m > 0.0 {
-                fill(&mut layers, t_mid)
-            } else {
-                f64::NAN
-            };
-            if let Some(w) = track.water(t_mid, grid, &layers, level) {
-                let record = worn.get_or_insert_with(|| loop_rivers::Worn {
-                    start: layers.height().as_slice().to_vec(),
-                    level,
-                    density: w.density,
-                    first_wet_gyr: t0,
-                    ..Default::default()
-                });
-                loop_rivers::erode(graph, grid, &mut layers, w, level, dt * 1e9, record);
-                record.last_wet_gyr = t1;
-                record.wet_layer_m = wet_layer_m;
-                record.years_solved = track.years_solved;
+        // F448. Resolve failures even on a dry world. Its wet steps also
+        // creep under the same epoch year the rivers see. Refill hollows
+        // before routing the water across the transferred deposits.
+        let mut level = if wet_layer_m > 0.0 {
+            fill(&mut layers, t_mid)
+        } else {
+            f64::NAN
+        };
+        let water = climate_track
+            .as_mut()
+            .and_then(|track| track.water(t_mid, grid, &layers, level));
+        let moved = slopes.step(
+            &mut layers,
+            water.map(|w| (w.mobility.as_slice(), level)),
+            t1,
+            dt * 1e9,
+        );
+        hillslope.add(moved);
+        if let Some(w) = water {
+            if moved.fill > 0.0 {
+                level = fill(&mut layers, t_mid);
             }
+            let record = worn.get_or_insert_with(|| loop_rivers::Worn {
+                start: layers.height().as_slice().to_vec(),
+                level,
+                density: w.density,
+                first_wet_gyr: t0,
+                ..Default::default()
+            });
+            loop_rivers::erode(graph, grid, &mut layers, w, level, dt * 1e9, record);
+            record.last_wet_gyr = t1;
+            record.wet_layer_m = wet_layer_m;
+            record.years_solved = climate_track.as_ref().unwrap().years_solved;
         }
         let _ = fill(&mut layers, t1);
         if s % keep_every == 0 || s == steps {
@@ -1162,6 +1184,7 @@ pub fn run_coarse_loop(
                 step: s,
                 time_gyr: t1,
                 layers: layers.clone(),
+                hillslope,
             });
         }
         sink.report(Progress {
@@ -2428,17 +2451,21 @@ pub fn finish(
     // The craters' records by their events' order, whatever wave each came in.
     let mut stamped: Vec<(usize, CraterRecord)> = Vec::new();
     let mut fossil_erosion: Option<crate::fluvial::Erosion> = None;
+    let slopes = hillslope::Mesh::new(grid, graph);
+    let mut hillslope = kf.hillslope;
     for wave in &waves {
         if wave.len() == 1 && matches!(events[wave[0]].3, Event::FossilRivers) {
             if let Some(worn) = &loop_output.rivers {
                 let clock = Instant::now();
-                let moved = loop_rivers::fossil_erode(
+                let (moved, debris) = loop_rivers::fossil_erode(
                     graph,
                     loop_output.grid,
                     grid,
                     &mut layers,
                     worn,
+                    &slopes,
                 );
+                hillslope.add(debris);
                 if std::env::var_os("EXOGEN_DEBUG").is_some() {
                     eprintln!(
                         "fossil fluvial ({:.2} Gyr): cut {:.0} km³ through {:.1} Myr, laying {:.0} in basins and bringing {:.0} to the sea; begun at {:.3} mm a year over the land; {:.1} s",
@@ -3113,7 +3140,9 @@ pub fn finish(
             .as_ref()
             .map(|f| f as &(dyn Fn(usize, f64) -> f64 + Sync)),
     );
-    let mut climate_state = climate_pass::run_climate_and_caps(graph, (grid, body_radius), &mut layers);
+    hillslope.add(slopes.garden(&mut layers, &inputs, present));
+    let mut climate_state =
+        climate_pass::run_climate_and_caps(graph, (grid, body_radius), &mut layers);
     let height = layers.height();
     // On ice, each slope sits at the year-mean temperature of where it faces: frost and lag
     // follow it.
@@ -3269,7 +3298,21 @@ pub fn finish(
         &mut layers,
         height,
         &mut climate_state,
+        (&slopes, present),
     );
+    hillslope.add(hydro.hillslope);
+    if std::env::var_os("EXOGEN_DEBUG").is_some() {
+        eprintln!(
+            "hillslopes: creep {:.3} km³, slides {:.3} km³, cut {:.3} km³, filled {:.3} km³ ({:.3} km³ below datum), deepest cut {:.2} m, thickest deposit {:.2} m",
+            hillslope.creep / 1e9,
+            hillslope.slides / 1e9,
+            hillslope.cut / 1e9,
+            hillslope.fill / 1e9,
+            hillslope.lowland / 1e9,
+            hillslope.deepest_cut,
+            hillslope.deepest_fill
+        );
+    }
     let down = climate_pass::run_downscale(graph, grid, &layers, &climate_state, &mut hydro);
     let height = hydro.height;
     let sea_level = climate_state.sea_level;
@@ -3332,6 +3375,7 @@ pub fn finish(
         rivers: hydro.rivers,
         erosion: hydro.erosion.or(fossil_erosion),
         glacial_erosion: hydro.glacial_erosion,
+        hillslope,
         ground: hydro.ground,
         rays,
         sea_level,

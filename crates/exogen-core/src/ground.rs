@@ -210,13 +210,17 @@ impl Profile {
         }
     }
 
-    /// The most a cell's ground takes in at its top, m/s: its top's conductivity, the
-    /// gradient one under gravity alone.
+    /// F448. Intake under a unit gravity gradient, m/s. Vertical flow through
+    /// the active layer sees the cover and the underlying rock in series.
+    /// A trace deposit approaches the bare rock's conductivity continuously.
     pub fn intake(&self) -> f64 {
-        if self.cover > 0.0 {
+        let loose = self.cover / HILLSLOPE_ACTIVE_DEPTH;
+        if loose <= 0.0 {
+            self.rock_conductivity
+        } else if loose >= 1.0 || self.rock_conductivity == self.cover_conductivity {
             self.cover_conductivity
         } else {
-            self.rock_conductivity
+            (loose / self.cover_conductivity + (1.0 - loose) / self.rock_conductivity).recip()
         }
     }
 }
@@ -1259,6 +1263,24 @@ const GROUND_STEPS: usize = 20_000;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intake_through_a_thin_deposit_still_feels_the_rock() {
+        let intake = |share: f64| {
+            Profile {
+                cover: share * HILLSLOPE_ACTIVE_DEPTH,
+                cover_conductivity: 1e-6,
+                rock_conductivity: 1e-7,
+                knee: 100.0,
+            }
+            .intake()
+        };
+        assert_eq!(intake(0.0), 1e-7);
+        assert!((intake(0.001) / intake(0.0) - 1.0).abs() < 0.001);
+        assert!((intake(0.5).recip() - 5.5e6).abs() < 1e-6);
+        assert_eq!(intake(1.0), 1e-6);
+        assert_eq!(intake(2.0), 1e-6);
+    }
 
     /// A polar continent of colatitude 60 degrees on a body of 1,000 km, a plateau `plateau`
     /// m high falling to its coast over its last 20 degrees, a bowl `bowl` m deep within 12

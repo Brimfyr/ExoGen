@@ -2855,8 +2855,6 @@ static NODES: &[NodeDef] = &[
         1.0,
         f(0.0, 1e6),
         &[
-            "body.gravity",
-            "atmosphere.surface_pressure",
             "cratering.production_function",
             "cratering.flux_relative_to_moon",
             "cratering.early_flux_ratio",
@@ -2872,8 +2870,8 @@ static NODES: &[NodeDef] = &[
             "cratering.target_ice",
         ],
         d::cratering_diffusivity,
-        "Gardening diffusivity at the present impact flux: 5.5 m²/Myr x (g / 1.62)^0.5 x the body's present production of 1 km craters against the Moon's, times 10 under an atmosphere. The flux history scales it back in time.",
-        "Fassett and Thomson 2014; provisional (F135)",
+        "Gardening at present flux scales from 5.5 m²/Myr by the square root of relative gravity, the relative production of 1 km craters and relative impact speed to the power 0.35. Moist creep is computed from runoff and temperature.",
+        "Fassett and Thomson 2014, Housen and Holsapple 2011, energy scaling assumed (F135, F448)",
     ),
     derived(
         "cratering.ray_fading_timescale",
