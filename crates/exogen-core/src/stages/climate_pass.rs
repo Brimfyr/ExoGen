@@ -418,6 +418,7 @@ pub(crate) struct HydrologyOut {
     pub under_own_clouds: bool,
     pub wind: Option<[Field<f32>; 3]>,
     pub wind_summary: Option<crate::wind::Summary>,
+    pub aeolian: crate::aeolian::Diagnostic,
     pub water: Option<[Field<f32>; 2]>,
     pub water_vapour: Option<&'static str>,
     pub water_summary: Option<crate::moisture::Summary>,
@@ -474,11 +475,16 @@ pub(crate) fn run_hydrology(
     // The year's wind at the cycle's places, brought to this grid (F267).
     let wind = state.cycle.wind.as_ref().map(|w| w.fields(grid));
     let wind_summary = state.cycle.wind.as_ref().map(crate::wind::Wind::summary);
-    // The year's moisture at the cycle's places (F268), each place's ground at its mean
-    // height over the sea, brought to this grid over its relief (F270).
-    let above = state
-        .water_air
-        .map(|_| above_level(grid, &height, state.sea_level));
+    // The grain thresholds (F451) and moisture (F268) read the same height
+    // correction to air pressure at the cycle's places (F270).
+    let above = (state.water_air.is_some() || state.cycle.wind.is_some())
+        .then(|| above_level(grid, &height, state.sea_level));
+    let heights = above
+        .as_ref()
+        .map(|h| loop_rivers::place_heights(&state.cycle, h, climate_grid))
+        .unwrap_or_default();
+    let aeolian =
+        crate::aeolian::diagnose(graph, &state.balance.circulation, &state.cycle, &heights);
     let drains = state.water_air.as_ref().map(|air| {
         loop_rivers::drains_of(
             graph,
@@ -491,11 +497,7 @@ pub(crate) fn run_hydrology(
     });
     let moisture = state
         .water_air
-        .zip(above.as_ref())
-        .and_then(|(air, above)| {
-            let heights = loop_rivers::place_heights(&state.cycle, above, climate_grid);
-            state.cycle.moisture_over(&air, &heights, drains.as_ref())
-        });
+        .and_then(|air| state.cycle.moisture_over(&air, &heights, drains.as_ref()));
     // Over the ground's shape the grid resolves (F422): the cells about each cell read as
     // samples of the ground within it, as the maps read them (ADR 0008), its slope theirs. Over
     // each cell's own ground, the relief at the cells' own scale lifted the air cell by cell and
@@ -879,6 +881,7 @@ pub(crate) fn run_hydrology(
         under_own_clouds,
         wind,
         wind_summary,
+        aeolian,
         water,
         water_vapour,
         water_summary,

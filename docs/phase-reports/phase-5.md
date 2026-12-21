@@ -10,17 +10,50 @@ The findings continue Phase 4F's numbering from F234.
 
 ## Phase 5D opening plan
 
-**21 December 2026.** The [5C review](#phase-5c-gate-review) closed after M120. The first three proposed milestones for [5D](../../PLAN.md#5d-dust-sand-and-chemistry) separate the wind's ability to move grains from the supply of grains and their eventual destinations.
+**21 December 2026.** The [5C review](#phase-5c-gate-review) closed after M120. The opening milestones for [5D](../../PLAN.md#5d-dust-sand-and-chemistry) separate the wind's ability to move grains from the supply of grains and their eventual destinations.
 
 | Milestone | Work | Evidence to review |
 | --- | --- | --- |
-| **M121 · When can grains move?** | Capture baseline maps of present-day Mars and Titan, with the Earth-like and airless Moon as controls. Use the winds at each step of the climate year, surface drag and local air density. Check the planned Iversen–White threshold law against its published range before choosing grain properties. | Map the fraction of the year above threshold for each grain class and the directions of those winds. Sweep gravity, air density, grain size and density. Test calm air, no atmosphere and reversing winds. Existing terrain and colour maps should be unchanged. |
+| **[M121 · When can grains move?](#the-hundred-and-twenty-first-milestone-seasonal-winds-and-grain-thresholds) · Complete** | Test four grain classes against the winds at each climate step. Keep the effect of assumed gusts separate. | The Earth-like crosses threshold for all four classes. Mars and Titan cross only under the gust assumption. The Moon has no wind. All 206 existing maps match. |
 | **M122 · Where is material available?** | Trace fine dust and sand back to loose deposits and weathering of the local substrate. Track exposed, wet, frozen and buried material separately. Track transfers between regolith and dust so each grain contributes to surface height once. | Show the available mass per unit area, its sources and the mass held under cover. Limit removal to the exposed stock. Reconcile material and height before and after each transfer. |
 | **M123 · Where does it settle?** | Move available grains downwind, allowing different travel and settling behaviour for sand and fine dust. Start on a smooth slope and a crater, then repeat on the same planets and seeds. | Balance material removed, in transit and deposited by grain class using cell areas. Rotate the wind across cube faces and repeat at several resolutions. Compare the windward surface, lee and crater floor for artificial stripes or steps. |
 
-For M121, retain the difference between seasonal wind reversals and calm air. Both can have a small annual mean vector. Check the gust treatment in the existing wind model before using it to count threshold crossings. If the model cannot constrain rare strong winds, report that limit alongside the maps.
+M122 can proceed with material accounting. Keep exposed stock separate from the wind's ability to move it. Before M123 uses a transport rate, revisit the onset of motion and the limits of the gust model on Mars and Titan.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-twenty-first milestone. Seasonal winds and grain thresholds
+
+**21 December 2026 · F451.** Measure the opportunity to start grains from rest. At each climate place the finish reads the last wind year after the caps and seasonal pressure have settled. Both the wind and its air temperature are means across the sampled tilts at the same time step. The coarse history, the climate solve and the physical layers are unchanged. The finish cache advances to 275.
+
+**What is measured.** Compare the friction speed of each resolved 10 m wind with the threshold for a hypothetical loose, dry bed under the local air density, viscosity and surface drag. The four test beds are identical on all bodies. Dust, fine sand and coarse sand have diameters of 40, 125 and 500 µm and density 3,000 kg/m³. Light sand is 200 µm at 1,000 kg/m³. The maps include winds over water and ice. M122 will determine whether any material is available there.
+
+The sidecar points to `aeolian.json` at the climate's own resolution. Each grain at each place has a fraction of the full year above threshold, the resultant of those downwind unit vectors, and the corresponding double-angle resultant. Two equally strong seasons blowing in opposite directions can have an active fraction of one, zero net direction and a clear axis. Calm air gives zero for all three. The export also records how much of the year falls inside the law, its mean threshold there and the largest ratio of resolved friction speed to simultaneous threshold. See [F451 in the parameter notes](../parameters.md#surface-processes) for units and the data layout.
+
+**Checks on the law.** [Iversen and White (1982)](https://doi.org/10.1111/j.1365-3091.1982.tb01713.x) fitted wind-tunnel data. The implementation uses the three branches in [Kok et al. (2012), equations 2.5–2.6](https://doi.org/10.1088/0034-4885/75/10/106901), matching the rounded coefficients at the joins by adjusting the two outer coefficients by less than 0.16%. No extrapolation below threshold Reynolds number 0.03. At the review's reference conditions, 150 µm quartz in Earth-like air gives 0.233 m/s, 125 µm basalt in Mars-like air 1.44 m/s and the light bed in Titan-like air 0.0352 m/s. These are checks against the older fit. Later experiments matter for both target bodies.
+
+**Gusts.** A second calculation integrates F428's isotropic Gaussian gusts about each step's wind. The radial integral starts at threshold and the directional integral retains the first two angular moments. Adding the RMS gust a second time through the bulk exchange speed would count it twice. F267 gives one gust scale for the whole body at each step. It cannot determine the frequency, location or direction of rare storms. The resolved and gust calculations remain separate.
+
+### Matched wind years
+
+Standard presets at 1,024 × 512 with 1,024 cells per face edge and draft climate. The three atmospheres each supplied 96 equal steps on 91 latitudes and 90 longitudes. Every sampled bed there was inside the Reynolds-number range. Each entry gives **the percentage of total area and time above threshold**, first with resolved wind, then with Gaussian gusts. The very small gust tails show sensitivity to the assumed distribution and have no predictive precision.
+
+| World | Dust, 40 µm | Fine sand, 125 µm | Coarse sand, 500 µm | Light sand, 200 µm |
+| --- | ---: | ---: | ---: | ---: |
+| Mars | 0 / <0.0001 | 0 / 0.00021 | 0 / <0.0001 | 0 / 0.0315 |
+| Titan | 0 / <0.0001 | 0 / 0.00065 | 0 / <0.0001 | 0 / 0.292 |
+| Earth-like | 25.4 / 43.5 | 27.6 / 45.8 | 2.33 / 12.4 | 48.8 / 66.4 |
+| Moon | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+- **Present-day Mars.** The strongest resolved wind for fine basalt sand reaches 0.557 of its threshold at 104° W, 58° N. Coarse dust reaches 0.400. A zero resolved result says little about entrainment during brief gusts or splash by grains already moving. The threshold choice matters too. For 200 µm basalt at 0.02 kg/m³ and 1.2 × 10⁻⁵ Pa s, the implementation gives 1.58 m/s. [Swann, Sherman and Ewing (2020)](https://doi.org/10.1029/2019GL084484) derived 0.68 m/s for that size and density of air from experiments on the onset of intermittent transport.
+- **Titan.** The largest ratio for light grains is 0.745 at 16° E on the equator. With gusts, the light bed crosses threshold for 0.808% of the year averaged over grid centres within 20° of the equator, compared with 0.292% globally. The flow when active is predominantly north–south near the equator. Across that band its mean downwind unit vector is approximately (−0.004 east, −0.31 north). [Burr et al. (2015)](https://doi.org/10.1038/nature14088) measured higher thresholds than the older relations predict at low particle to gas density ratios. The equatorial concentration alone cannot establish dune formation or orientation. Methane calibration stays parked.
+- **Controls.** On the Earth-like, the wind crosses threshold at least once over 48.7% of the surface for fine sand and 6.48% for coarse sand. The sharply bounded latitude belts belong to the climate wind and the pass/fail threshold on the 2° by 4° grid. Treat them as a warning for the spatial scale of future transport. The airless Moon carries an explicit zero-activity state. A missing wind year in an atmosphere has a separate state.
+
+**Verification.** An independent root finder checked 361 samples on each of four sweeps, varying gravity from 0.1 to 25 m/s², air density from 10⁻⁶ to 100 kg/m³, diameter from 20 to 1,300 µm and grain density from 500 to 4,000 kg/m³. Both implementations excluded the same 94 samples. The largest relative difference over the other 1,350 was below 10⁻⁹. The reference bed's minimum was near 71 µm. Tests cover the branch joins, no air, invalid density, calm and reversing winds, rotations and the gust integral against independent Rice tail probabilities.
+
+The 206 existing PNG and EXR maps and all four feature catalogues were byte-identical to the 5C baselines (seeds 1048, 18, 11 and 10 in table order). The only change to the parsed sidecars was the link to the diagnostic. The release runs passed all 531 fast tests, 581 whole-body tests and both dedicated cloud tests. Clippy passed for the workspace and both feature sets. The roadmap's three checks passed again after the plan update. The workspace format check still reports the same edits in 28 files as before M121.
+
+**Next.** M122 can establish supply, burial and exposure independently. Before using crossing frequencies for transport in M123, test how well initiation, continued saltation and splash can be constrained across atmospheres. The present gust sensitivity alone would give no reliable transport rate on either target body.
 
 ## The first milestone: the star's light on any body
 

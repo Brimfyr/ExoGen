@@ -595,6 +595,8 @@ pub struct Sidecar {
     pub cryosphere: Option<CryosphereInfo>,
     /// The year's surface wind (F267), none without an atmosphere.
     pub wind: Option<WindInfo>,
+    /// Native climate grid of grain thresholds and active directions (F451).
+    pub aeolian: &'static str,
     /// The waves the year's wind raises on the sea (F428), none without wind or sea.
     pub waves: Option<WavesInfo>,
     /// The coasts the waves work (F430), none without waves.
@@ -740,6 +742,7 @@ pub fn export(
         "units.png",
         "sidecar.json",
         "features.json",
+        "aeolian.json",
     ]
     .iter()
     .map(|n| n.to_string())
@@ -2526,6 +2529,7 @@ pub fn export(
             .collect(),
         cryosphere,
         wind,
+        aeolian: "aeolian.json",
         waves,
         coast,
         water,
@@ -2811,6 +2815,7 @@ pub fn export(
     }
     for (name, text) in [
         ("sidecar.json", serde_json::to_string_pretty(&whole)?),
+        (sidecar.aeolian, serde_json::to_string(&out.aeolian)?),
         (
             "features.json",
             serde_json::to_string(&serde_json::Value::Object(features))?,

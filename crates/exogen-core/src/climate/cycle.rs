@@ -40,7 +40,7 @@ pub struct Cycle {
     /// The air over each place of the cycle's layout through its last cycle at each tilt,
     /// step after step, K, none on an airless body; and the layout's latitudes and
     /// longitudes (F245).
-    pub(super) air: Vec<Vec<f64>>,
+    pub(crate) air: Vec<Vec<f64>>,
     pub(super) layout: (usize, usize),
     /// The cycle's year step by step and its clock, under an atmosphere (F253).
     pub series: Option<Series>,

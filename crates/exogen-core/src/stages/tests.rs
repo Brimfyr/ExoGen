@@ -72,12 +72,47 @@ fn mars_s_crust_steps_nowhere_at_its_basins_rims(body: &Body) {
     assert!(most < 30e3, "the crust steps {most} m between cells");
 }
 
+/// F451 at the real cycle's places, including the windless control below.
+fn check_grain_winds(body: &Body) {
+    let crate::aeolian::Diagnostic::Year {
+        steps,
+        layout,
+        places,
+        ..
+    } = &body.out.finish.aeolian
+    else {
+        panic!("missing wind year");
+    };
+    assert!(*steps > 1 && !places.is_empty());
+    assert_eq!(places.len(), layout.0 * layout.1);
+    let mut peak = 0.0f64;
+    for place in places {
+        for m in place.mobility {
+            assert!((0.0..=1.0).contains(&m.valid));
+            assert_eq!(m.valid > 0.0, m.mean_threshold_m_s.is_some_and(|u| u > 0.0));
+            assert_eq!(m.valid > 0.0, m.peak_ratio.is_some());
+            assert_eq!(
+                m.resolved.fraction > 0.0,
+                m.peak_ratio.is_some_and(|r| r > 1.0)
+            );
+            peak = peak.max(m.peak_ratio.unwrap_or_default());
+            for a in [m.resolved, m.with_gusts] {
+                assert!((0.0..=m.valid + 1e-12).contains(&a.fraction));
+                assert!(a.east.hypot(a.north) <= a.fraction + 1e-12);
+                assert!(a.cos_2theta.hypot(a.sin_2theta) <= a.fraction + 1e-12);
+            }
+        }
+    }
+    assert!(peak.is_finite() && peak > 0.0);
+}
+
 /// Mars's run, read by each check of it.
 #[test]
 #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
 fn mars_s_body() {
     let body = Body::of("Mars");
     crate::testkit::checks(&[
+        ("seasonal_grain_winds: Mars", &|| check_grain_winds(&body)),
         ("mars_raises_a_rise_with_shields_and_a_canyon", &|| {
             mars_raises_a_rise_with_shields_and_a_canyon(&body)
         }),
@@ -251,6 +286,13 @@ fn the_moon_the_earth_like_and_mercury() {
         || rayon::join(|| Body::of("Earth"), || Body::of("Mercury")),
     );
     crate::testkit::checks(&[
+        ("seasonal_grain_winds: Earth and Moon", &|| {
+            check_grain_winds(&earth);
+            assert!(matches!(
+                moon.out.finish.aeolian,
+                crate::aeolian::Diagnostic::Airless
+            ));
+        }),
         ("impact_gardening_and_hillslope_budgets", &|| {
             // Fassett et al. 2017 find about 17 vs 9 m²/Myr on the same
             // 2.5 to 5 km crater interval. Compare the ratio, not the
@@ -339,6 +381,7 @@ fn the_moon_the_earth_like_and_mercury() {
 fn titan_s_body() {
     let body = Body::of("Titan");
     crate::testkit::checks(&[
+        ("seasonal_grain_winds: Titan", &|| check_grain_winds(&body)),
         ("the_year_s_lakes_stand_where_the_finish_s_do: Titan", &|| {
             the_year_s_lakes_stand_where_the_finish_s_do("Titan", &body)
         }),

@@ -3304,6 +3304,11 @@ pub struct CondensateDeck {
     pub levels: Vec<f64>,
 }
 
+/// The same bulk gas and viscosity law for grains at the surface as in the decks.
+pub(crate) fn mixture_viscosity(composition: &BTreeMap<String, f64>) -> impl Fn(f64) -> f64 {
+    air_viscosity(bulk_of(composition).map(|(v, _)| v.name))
+}
+
 /// The viscosity of an air whose bulk gas is `bulk` at `t` K, Pa s (M96): AIR_VISCOSITY's
 /// power law for its gas, nitrogen's for any other.
 fn air_viscosity(bulk: Option<&str>) -> impl Fn(f64) -> f64 {

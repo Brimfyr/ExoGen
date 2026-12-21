@@ -23,6 +23,7 @@ own-clouds = ["whole-body"]
 exr = "1.74.2"
 half = "2.7.1"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+libm = "0.2.16"
 rayon = "1.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"

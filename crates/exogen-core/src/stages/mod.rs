@@ -253,6 +253,8 @@ pub struct FinishOutput {
     /// speed, m/s, none without an atmosphere; and the year in brief.
     pub wind: Option<[Field<f32>; 3]>,
     pub wind_summary: Option<crate::wind::Summary>,
+    /// Wind above grain thresholds on the cycle's own grid (F451).
+    pub aeolian: crate::aeolian::Diagnostic,
     /// The waves the year's wind raises on the liquid (F428), none without wind or liquid.
     pub waves: Option<crate::waves::Waves>,
     /// The cliffs the waves cut at the liquid's level and the platforms at their feet (F430),
@@ -493,7 +495,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 274;
+pub const FINISH_VERSION: u64 = 275;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -3361,6 +3363,7 @@ pub fn finish(
         cryosphere_series: climate_state.cycle.series.clone(),
         wind: hydro.wind,
         wind_summary: hydro.wind_summary,
+        aeolian: hydro.aeolian,
         waves: hydro.waves,
         coast: hydro.coast,
         water: hydro.water,

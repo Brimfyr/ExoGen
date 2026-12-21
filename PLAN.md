@@ -968,7 +968,7 @@ At the close, 2 of 40 calving cells touched connected open ocean on the continen
 
 #### 5D: Dust, sand and chemistry
 
-**State:** Under way since 2026-12-21. The [opening plan](docs/phase-reports/phase-5.md#phase-5d-opening-plan) starts with wind thresholds (M121), then tracks the available grains (M122) and moves them across the surface (M123).
+**State:** Under way since 2026-12-21. [M121](docs/phase-reports/phase-5.md#the-hundred-and-twenty-first-milestone-seasonal-winds-and-grain-thresholds) measures when winds can start grains moving (F451). The [next steps](docs/phase-reports/phase-5.md#phase-5d-opening-plan) are to account for available grains and cover (M122), then move and deposit them (M123).
 
 **Builds:**
 - Aeolian transport: wind stress against the threshold friction speed (Iversen and White 1982); dust stripped where the stress passes it and laid where it does not; wind streaks behind craters; dune fields where sand gathers in basins and crater floors.
