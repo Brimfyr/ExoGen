@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Brimfyr
 
-//! One downhill path for runoff and sediment (F449). Tarboton (1997) gives the
+//! The primary downhill path for runoff and sediment (F449). Tarboton (1997) gives the
 //! continuous descent on the steepest triangular facet. Orlandini et al. (2003,
 //! D8-LTD, full memory) choose one of its two edges by the transverse error
 //! along the path. Here each cell has its own tangent plane on the sphere.

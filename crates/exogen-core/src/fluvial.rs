@@ -3,11 +3,11 @@
 
 //! The rivers' erosion (F278).
 //!
-//! The rivers cut their beds by stream power, E = K A^m S (Howard 1994; Whipple and Tucker
-//! 1999): A the area draining through a cell, weighted by its runoff against Earth's mean, S
-//! its bed's slope to the cell its water runs to, solved implicitly down each river from its
-//! mouth or its lake up (Braun and Willett 2013), so that no step cuts a bed below the one it
-//! runs to. A full lake's spill cuts the pass it spills over. What the rivers cut lies in the
+//! The rivers cut their beds by nonlinear stream power (F445). Each downhill
+//! path contributes according to its discharge and the squared slope of
+//! its bed. Solve implicitly from the mouths and lakes up (Braun and
+//! Willett 2013). A path ceases cutting once its bed would be uphill
+//! (F450). A full lake's spill cuts the pass it spills over. What the rivers cut lies in the
 //! basins their water ends in, filling them from their deepest ground by the flood's basins as
 //! the water's lakes settle (Fill-Spill-Merge by volume), or is lost to the sea. The ground
 //! rebounds as the lithosphere's flexure gives (Gilchrist and Summerfield 1990): it lifts by
@@ -386,42 +386,70 @@ fn incise(
             outlet.insert(own, (beyond, spills));
         }
     }
-    let reach = |a: usize, b: usize| {
-        let cos = dot(grid.center(grid.cell(a)), grid.center(grid.cell(b)));
-        (radius * cos.clamp(-1.0, 1.0).acos()).max(1.0)
-    };
+    let tangents = grid.center_tangents();
+    let centre = |k| CubeSphere::center_from(grid.cell(k), &tangents);
     for &k in &d.order {
         let k = k as usize;
-        if sea[k] || d.lake_of[k] != NONE {
+        if sea[k] || d.lake_of[k] != NONE || k2 <= 0.0 {
             continue;
         }
-        let lifted = height[k] as f64;
-        let (r, carried) = match outlet.get(&(k as u32)) {
-            Some(&(beyond, spills)) => (beyond as usize, d.carried[k] + spills),
-            None => (d.receiver[k] as usize, d.carried[k]),
-        };
-        if r == k {
-            z[k] = lifted;
+        let spill = outlet.get(&(k as u32));
+        if spill.is_none() && (d.receiver[k] as usize == k || d.carried[k] == 0.0) {
             continue;
         }
-        let base = if sea[r] {
-            sea_level
-        } else if d.lake_of[r] != NONE {
-            d.levels[d.lake_of[r] as usize] as f64
-        } else {
-            z[r]
+        let mut paths = [(0.0, 0.0); 8];
+        let mut count = 0;
+        let mut add = |r: usize, flux: f64| {
+            if flux <= 0.0 {
+                return;
+            }
+            let base = if sea[r] {
+                sea_level
+            } else if d.lake_of[r] != NONE {
+                d.levels[d.lake_of[r] as usize] as f64
+            } else {
+                z[r]
+            };
+            let arc = dot(centre(k), centre(r)).clamp(-1.0, 1.0).acos();
+            let reach = (radius * arc).max(1.0);
+            let slope_factor = (flux / reference).powf(FLUVIAL_AREA_EXPONENT) / reach;
+            paths[count] = (base, k2 * slope_factor * slope_factor * dt);
+            count += 1;
         };
-        let u0 = lifted - base;
-        let drained = carried / reference;
-        z[k] = if u0 > 0.0 && drained > 0.0 && k2 > 0.0 {
-            let s_coeff = drained.powf(FLUVIAL_AREA_EXPONENT) / reach(k, r);
-            let alpha = k2 * s_coeff * s_coeff * dt;
-            base + 2.0 * u0 / (1.0 + (1.0 + 4.0 * alpha * u0).sqrt())
+        if let Some(&(beyond, spills)) = spill {
+            add(beyond as usize, d.carried[k] + spills);
         } else {
-            lifted
-        };
+            d.branches
+                .divide(k, d.receiver[k] as usize, d.carried[k], add);
+        }
+        z[k] = incised_height(z[k], &mut paths[..count]);
     }
     z
+}
+
+/// Solve z + Σ aᵢ max(z − bᵢ, 0)² = h (F450). Start with the lowest
+/// downstream bed. A higher path contributes only if the solution remains
+/// above it. Between beds the sum is a single quadratic about their
+/// weighted mean, plus the weighted sum of squared deviations.
+fn incised_height(h: f64, paths: &mut [(f64, f64)]) -> f64 {
+    paths.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut weight, mut mean, mut spread) = (0.0, 0.0, 0.0);
+    for &(bed, a) in paths.iter() {
+        if bed + spread + weight * (bed - mean).powi(2) >= h {
+            break;
+        }
+        if a > 0.0 {
+            let change = bed - mean;
+            weight += a;
+            mean += change * (a / weight);
+            spread += a * change * (bed - mean);
+        }
+    }
+    if weight == 0.0 {
+        return h;
+    }
+    let rise = h - mean - spread;
+    mean + 2.0 * rise / (1.0 + (1.0 + 4.0 * weight * rise).sqrt())
 }
 
 /// What each basin holds of ground laid in it (F278), m³, at a level `level`, m, at or past
@@ -483,34 +511,6 @@ fn fill_level(
     }
 }
 
-/// The ground `volume` m³ the sea takes from the land at `from` (F413), carried down its
-/// receivers to the cell of the sea it enters, added to `mouths`; to `astray` where its way
-/// ends short of the sea.
-fn to_mouth(
-    d: &Drainage,
-    sea: &[bool],
-    from: u32,
-    volume: f64,
-    (mouths, astray): (&mut [f64], &mut f64),
-) {
-    let mut c = from;
-    for _ in 0..sea.len() {
-        if c == NONE {
-            break;
-        }
-        if sea[c as usize] {
-            mouths[c as usize] += volume;
-            return;
-        }
-        let r = d.receiver[c as usize];
-        if r == c {
-            break;
-        }
-        c = r;
-    }
-    *astray += volume;
-}
-
 /// The ground each catchment moved laid in the flood's basins (F278), `moved` m³ at each cell
 /// of cells of `area` m²: each pit's basin brought its catchment's, the basins settled as the water's lakes are but by
 /// volume, from the tops down in the order they settle. Returns the depth laid at each cell, m,
@@ -527,8 +527,7 @@ fn lay(
     let basins = &d.basins;
     let count = basins.len();
     // Each basin's catchment's ground, and the ground below where its halves met: its area and
-    // its heights' sum over it. What drains to the sea carried down its rivers, each cell
-    // before the one it drains to.
+    // its heights' sum over it. Collect the load that drains freely to sea.
     let mut brought = vec![0.0f64; count];
     let mut to_sea = 0.0;
     let mut carried = vec![0.0f64; n];
@@ -542,14 +541,6 @@ fn lay(
             0 | NONE => {
                 to_sea += v;
                 carried[k] += v;
-                let r = d.receiver[k];
-                if r == NONE || r as usize == k {
-                    *astray += carried[k];
-                } else if sea[r as usize] {
-                    mouths[r as usize] += carried[k];
-                } else {
-                    carried[r as usize] += carried[k];
-                }
             }
             l => brought[l as usize] += v,
         }
@@ -625,7 +616,11 @@ fn lay(
                             };
                             if next == NONE || next == root {
                                 to_sea += rest;
-                                to_mouth(d, sea, beyond, rest, (&mut *mouths, &mut *astray));
+                                if beyond == NONE {
+                                    *astray += rest;
+                                } else {
+                                    carried[beyond as usize] += rest;
+                                }
                             } else {
                                 passed[next as usize].push((beyond, rest));
                             }
@@ -636,6 +631,22 @@ fn lay(
                     }
                 }
             }
+        }
+    }
+    // Route both the direct load and overflow from full basins to the
+    // mouths in one descending pass, using the water's branches (F450).
+    for &k in d.order.iter().rev() {
+        let k = k as usize;
+        if carried[k] == 0.0 {
+            continue;
+        }
+        let r = d.receiver[k];
+        if sea[k] {
+            mouths[k] += carried[k];
+        } else if r == NONE || r as usize == k {
+            *astray += carried[k];
+        } else {
+            d.branches.send(k, r as usize, &mut carried);
         }
     }
     // The depth laid: each filled basin's own cells below its level and all its halves'.
@@ -661,6 +672,68 @@ fn lay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn branches_stop_cutting_at_their_own_base_levels() {
+        // Choose the upstream height from the exact solution. Elevations
+        // can straddle zero or lie below the planetary datum.
+        for expected in [-120.0, -100.0, -50.0, 0.0, 40.0, 200.0] {
+            let mut paths: [(f64, f64); 4] =
+                [(40.0, 2.0), (-100.0, 0.5), (0.0, 1.0), (-100.0, 0.25)];
+            let h = paths.iter().fold(expected, |h, &(bed, a)| {
+                h + a * (expected - bed).max(0.0).powi(2)
+            });
+            let z = incised_height(h, &mut paths);
+            assert!((z - expected).abs() < 1e-10, "{z} instead of {expected}");
+        }
+    }
+
+    #[test]
+    fn a_broad_slope_shares_water_and_sediment_between_mouths() {
+        use crate::grid::Cell;
+        let grid = CubeSphere::new(33);
+        let c = Cell {
+            face: 0,
+            i: 16,
+            j: 16,
+        };
+        let at = |i, j| grid.index(grid.neighbor(c, i, j));
+        let n = grid.cell_count();
+        let mut sea = vec![true; n];
+        let mut h = vec![0.0; n];
+        for i in -1..=1 {
+            for j in -1..=1 {
+                sea[at(i, j)] = false;
+                h[at(i, j)] = (2 - i) as f32;
+            }
+        }
+        let k = at(0, 0);
+        let mut rain = vec![0.0; n];
+        rain[k] = 1e-5;
+        let d = drain(grid, &h, &sea, (&rain, &rain), (1e6, 1000.0));
+        let mut moved = vec![0.0; n];
+        moved[k] = 1.0;
+        let mut mouths = vec![0.0; n];
+        let mut astray = 0.0;
+        lay(
+            &h,
+            &sea,
+            &d,
+            (&moved, &vec![1.0; n]),
+            (&mut mouths, &mut astray),
+        );
+        let mut sum = 0.0;
+        for j in -1..=1 {
+            let m = at(1, j);
+            let share = d.carried[m] / d.carried[k];
+            // The two diagonals have twice the squared spacing.
+            let expected = if j == 0 { 0.5 } else { 0.25 };
+            assert!((share - expected).abs() < 0.001, "{share}");
+            assert!((mouths[d.receiver[m] as usize] - share).abs() < 1e-12);
+            sum += share;
+        }
+        assert!((sum - 1.0).abs() < 1e-12 && astray == 0.0);
+    }
 
     /// A grid's layers whose bedrock is `f` of each cell's centre, the sea below none.
     fn ground(grid: CubeSphere, f: impl Fn([f64; 3]) -> f64) -> (LayerSet, Vec<bool>) {
@@ -1165,7 +1238,10 @@ mod tests {
     fn nonlinear_stream_power_scales_by_gravity_and_strength_and_steepens_quadratically() {
         let k_earth = erodibility(1_000.0, GROUND_CRUST_GRAVITY, CLIFF_ROCK_STRENGTH);
         let expected = FLUVIAL_ERODIBILITY / FLUVIAL_REFERENCE_STEEPNESS;
-        assert!((k_earth - expected).abs() < 1e-18, "{k_earth} vs {expected}");
+        assert!(
+            (k_earth - expected).abs() < 1e-18,
+            "{k_earth} vs {expected}"
+        );
         let k_mars = erodibility(1_000.0, 3.72, CLIFF_ROCK_STRENGTH);
         assert!(
             (k_mars / k_earth - (3.72 / GROUND_CRUST_GRAVITY).powi(2)).abs() < 1e-12

@@ -6,7 +6,8 @@
 //! The water the land sheds through its year, its rain and its snow's melt past what its ground
 //! gives back to the air, runs down the terrain to the sea or to the lowest ground of a closed
 //! basin. Each river follows the local descent with the transverse error of its upstream
-//! path (F449). Its destination gives each cell its basin. The lowest saddle between two
+//! path (F449). Its destination gives each cell its basin. Over a broad slope the water
+//! can take several downhill paths within that basin (F450). The lowest saddle between two
 //! basins gives their pass. The basins merge at their passes in the order of the
 //! passes' heights, each merger the basin of the two together above its pass, so that the
 //! basins nest within one another to the one that spills to the sea. In each a lake stands
@@ -22,6 +23,7 @@ use crate::grid::CubeSphere;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
+mod branches;
 mod flow;
 
 /// A cell no lake covers, or an unset basin index.
@@ -129,14 +131,15 @@ struct Lake {
     spills: f64,
 }
 
-/// The drainage of a year's runoff (F277, F278): each cell's receiver, the cell its water runs
-/// to, itself at sea and at a dry pit; the cells in ascending order of height on land after
+/// The drainage of a year's runoff (F277, F278, F450): each cell's primary receiver,
+/// itself at sea and at a dry pit; the cells in ascending order of height on land after
 /// the sea, each after its receiver; the lake over each cell, NONE where none, and lake level, m;
 /// the lakes' depth at each cell, m, and the share of each cell they cover (F434); the water
 /// each land cell carries down, kg/s; each full lake's outlet, the cells either side of its
 /// pass, its own first, and what it spills over it, kg/s (F278); and the year in brief.
 pub struct Drainage {
     pub receiver: Vec<u32>,
+    pub(crate) branches: branches::Branches,
     pub order: Vec<u32>,
     pub lake_of: Vec<u32>,
     pub levels: Vec<f32>,
@@ -219,9 +222,8 @@ pub fn drain(
         .map(|k| ((gain[k] as f64 * area(k) - shed[k] as f64).min(0.0)) as f32)
         .collect();
 
-    // Route first, then construct the watersheds from the paths the water
-    // actually follows. Changing the receiver alone would give a lake the
-    // old catchment, and deliver its sediment down a different river.
+    // The primary paths define the watersheds. Secondary paths must end
+    // at the same pit or also drain freely to sea.
     let (receiver, order) = flow::paths(grid, height, sea, &areas);
     let mut label = vec![SEA; n];
     let mut pits = 0u32;
@@ -400,12 +402,30 @@ pub fn drain(
         }
     }
 
-    // The rivers: each land cell's runoff carried down the cells it drains to, to a lake or
-    // the sea; and what each full lake spills, from the cell beyond its pass down, the land's
-    // runoff counted outside the lakes.
+    // Put spill just beyond the pass before routing. From there it takes
+    // the same paths as local runoff. Transfers into another lake are
+    // already included in the balance that set that lake's level.
     let mut carried = vec![0.0f64; n];
     let mut mouth = (0.0f64, NONE);
     let mut to_sea = 0.0;
+    let mut outlets = Vec::new();
+    for lake in lakes.iter().filter(|l| l.full && l.spills > 0.0) {
+        let (own, beyond) = basins[lake.basin as usize].pass;
+        if own != NONE && beyond != NONE {
+            outlets.push((own, beyond, lake.spills));
+        }
+        if beyond != NONE {
+            let k = beyond as usize;
+            if sea[k] {
+                to_sea += lake.spills;
+            } else if lake_of[k] == NONE {
+                carried[k] += lake.spills;
+            }
+        }
+    }
+
+    let tangents = grid.center_tangents();
+    let mut branches = branches::Branches::new(n);
     for &k in order.iter().rev() {
         let k = k as usize;
         if sea[k] || lake_of[k] != NONE {
@@ -413,40 +433,18 @@ pub fn drain(
         }
         carried[k] += shed[k] as f64;
         let r = receiver[k] as usize;
-        if r == k {
+        if r == k || carried[k] == 0.0 {
             continue;
         }
-        carried[r] += carried[k];
         if sea[r] {
             to_sea += carried[k];
             if carried[k] > mouth.0 {
                 mouth = (carried[k], k as u32);
             }
+        } else {
+            branches.add(k, receiver[k], grid, &tangents, height, &label);
         }
-    }
-    let mut outlets = Vec::new();
-    for lake in lakes.iter().filter(|l| l.full && l.spills > 0.0) {
-        let (own, beyond) = basins[lake.basin as usize].pass;
-        if own != NONE && beyond != NONE {
-            outlets.push((own, beyond, lake.spills));
-        }
-        let mut c = beyond;
-        let mut last = NONE;
-        while c != NONE && !sea[c as usize] && lake_of[c as usize] == NONE {
-            carried[c as usize] += lake.spills;
-            last = c;
-            let r = receiver[c as usize];
-            if r == c {
-                break;
-            }
-            c = r;
-        }
-        if c != NONE && sea[c as usize] {
-            to_sea += lake.spills;
-            if last != NONE && carried[last as usize] > mouth.0 {
-                mouth = (carried[last as usize], last);
-            }
-        }
+        branches.send(k, r, &mut carried);
     }
 
     // Which lakes' water reaches the sea: a full one at the top whose spill runs to the sea or
@@ -511,6 +509,7 @@ pub fn drain(
         .sum();
     Drainage {
         receiver,
+        branches,
         order,
         levels: lakes.iter().map(|l| l.level).collect(),
         lake_of,
@@ -711,6 +710,29 @@ mod tests {
                     "size {size}, bearing {degrees}°, off by {worst:.3} cells"
                 );
                 assert!((d.summary.to_sea / d.summary.runoff - 1.0).abs() < 1e-8);
+
+                // Track a unit pulse over all branches as well as the
+                // primary path. Its centre of mass should cross the face
+                // boundary without drifting or focusing on one outlet.
+                let mut pulse = vec![0.0; n];
+                pulse[grid.index(start)] = 1.0;
+                let (mut total, mut offset) = (0.0, 0.0);
+                for &i in d.order.iter().rev() {
+                    let i = i as usize;
+                    if pulse[i] == 0.0 {
+                        continue;
+                    }
+                    if sea[i] {
+                        let off = dot(grid.center(grid.cell(i)), normal).asin();
+                        offset += pulse[i] * off / grid.delta();
+                        total += pulse[i];
+                        assert!(pulse[i] < 0.5, "one mouth took {}", pulse[i]);
+                    } else {
+                        d.branches.send(i, d.receiver[i] as usize, &mut pulse);
+                    }
+                }
+                assert!((total - 1.0).abs() < 1e-12);
+                assert!(offset.abs() < 0.5, "{size}, {degrees}°, drift {offset}");
             }
         }
     }

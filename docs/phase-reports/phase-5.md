@@ -1479,7 +1479,7 @@ How it went:
 
 ## Phase 5C gate review
 
-**21 December 2026 · 5C remains open.** [M119](#the-hundred-and-nineteenth-milestone-river-directions-on-the-cube-sphere) corrected the diagonal bias. The [ridge check](#a-remaining-issue-on-the-ridge) still finds deep, regularly spaced cuts that depend on the grid. Keep Titan's calibration parked.
+**21 December 2026 · 5C remains open for review.** [M119](#the-hundred-and-nineteenth-milestone-river-directions-on-the-cube-sphere) corrected the diagonal bias. [M120](#the-hundred-and-twentieth-milestone-rain-and-runoff-on-broad-slopes) reduced the broad staircase on the eastern ridge and the parallel cuts in B. Absolute incision still depends on resolution and time step. Titan calibration remains parked.
 
 The following observations record the M118 baseline. The initial review found ancient valleys but missed the directional bias in their paths. The [Mars follow-up](#river-directions-on-the-grid) prompted M119. The dry belts and rain shadows are present. The locked world's inland lobe is small and only three calving cells face the connected ocean. Titan passes the combined liquid check through its lakes. The common-level sea by itself lacks that polar concentration.
 
@@ -1558,6 +1558,89 @@ Six tests in `sweeps.rs` extend the checks for principles 15 and 17. All passed 
 | Seven pressures from 950 to 1,050 Pa on dry Mars | Gardening stays at 7.531 m²/Myr through 1 kPa. | Former tenfold step restored |
 
 The release runs passed 521 of 521 selected fast tests, 571 of 571 with whole-body enabled and both dedicated own-clouds tests. The selections overlap and skipped 111, 61 and 624 tests respectively. The three roadmap checks passed after the status update. Clippy passed for the workspace and both feature sets with warnings denied. The changed Rust file passes rustfmt. The workspace formatting check still reports the same 29 files as at M118.
+
+## The hundred-and-twentieth milestone. Rain and runoff on broad slopes
+
+**F450 · 21 December 2026.** Two distinct grid effects affected early-wet Mars. The long staircase appeared as soon as runoff eroded the new impact rim. The deep parallel grooves at its western end formed much later, as streams concentrated on individual paths. Both changes apply to every body with a surface liquid. No surface noise was added.
+
+### Where the eastern ridge acquired steps
+
+The comparison covers 0–180° E and 10° S–36° N on early-wet Mars, seed 1048, using draft climate. Follow the 3,000 m contour from 60° to 106° E where the slope crosses the climate rows obliquely. Every 0.1° of longitude, measure the north–south displacement to the point one degree farther east. The table gives the standard deviation of this displacement. A staircase alternates long nearly horizontal sections with abrupt drops. The average displacement on the final surface changes little, from 12.2 to 12.7 km.
+
+| Stage | M119 | M120 |
+| --- | ---: | ---: |
+| After the large impact, before the rivers | 3.5 km | 3.2 km |
+| After the first 50.2 Myr interval on the new slope | 13.7 km | 5.9 km |
+| End of the last wet interval on the coarse grid | 27.3 km | 7.7 km |
+| Before the last, detailed river pass | 26.0 km | 6.5 km |
+| Finished surface | 24.7 km | 7.2 km |
+
+The impact appears in interval 12 of 90, centred at 0.578 Gyr. The first three rows use 256 cells per face edge, the last two 1,024. Read the elevation by bilinear interpolation. Where a meridian crosses the contour more than once, take the crossing nearest latitude 33° − 0.205 times east longitude in degrees. The same reference selects the ridge in both runs. A crater can move the selected crossing abruptly. This statistic includes real relief. Short flatter stretches remain near 90° and 100° E.
+
+The initial drop was smooth. The runoff band then followed the climate grid's two-degree latitude spacing. On this steep slope adjacent columns could have the same reference elevation, followed by a jump of several kilometres. Spreading the already computed runoff increased total erosion while leaving the steps visible. Changing the sampled ground heights alone broke up the rain band in places.
+
+F450 keeps the climate solve and uses a wider footprint to reconstruct the annual lifting wind. Evaluate each column at the local terrain elevation as before. A centred ¼, ½, ¼ mean removes alternating rows and columns, then a cubic B-spline joins the means smoothly. Both the wind and its weight use this rule before computing lift and drift. The local slope, rain shadow and global precipitation balance still come from F270. The wider footprint can also reduce real variation near the climate grid scale.
+
+### Water and rock on the slope
+
+Keep the [F449 primary path](#the-hundred-and-nineteenth-milestone-river-directions-on-the-cube-sphere) for pit membership, sea contact and narrow channels. With three or more lower neighbours leading to the same pit or draining freely to sea, divide the flow among them. [Prescott et al. (2025)](https://esurf.copernicus.org/articles/13/239/2025/) evaluate the grid bias of multiple flow directions with a unit slope exponent. The angular weights, basin constraint and transition to the primary path are ExoGen choices. The [parameter notes](../parameters.md) give the weights and bed equation.
+
+Route overflow from beyond each full lake's pass with the local runoff. Solve the implicit bed upstream from the mouths. A path contributes stream power only while its downstream bed or water surface is lower. The lake pass retains its own spill calculation. Inland sediment fills basins by volume. Water and sediment heading to sea use the same partitions. The loop river version advances from 5 to 6 and the finish from 273 to 274.
+
+On seven smooth slopes crossing cube faces at three resolutions, a unit pulse reaches the sea with its centre within 0.19 grid spacings of the downhill great circle. Even at the most concentrated mouth, less than half the pulse arrives together. A separate test checks the water and sediment fractions at three mouths. The bed solver recovers known solutions above, at and below the downstream levels.
+
+For a test with no physical gullies, incline a smooth escarpment at 0°, 15°, 30° and 45°. At signed distance x in km from a great circle, elevation is 1,000 + 4,000 tanh(x/100) m and runoff is 50 exp(−½ ((x−80)/70)²) mm per Earth year. The test uses the Mars radius and erodibility, a fixed sea and ten incision steps over 2 Myr. Measure the scatter of incision along the ridge on 17 lines from x = 15 to 95 km at 5 km intervals. Each line has 501 samples over 40°. The worst scatter is the largest across orientations of the root mean square about each line's own mean.
+
+| Cells per face edge | M119 worst scatter | M120 worst scatter | M120 mean cut across orientations |
+| --- | ---: | ---: | ---: |
+| 128 | 237 m | 59 m | 1,370–1,424 m |
+| 256 | 298 m | 23 m | 1,006–1,068 m |
+| 512 | 307 m | 7 m | 558–607 m |
+
+One 128-cell orientation at 45° has more scatter, 23 to 33 m. The worst orientation improves at all three resolutions. Absolute depth remains sensitive to spacing. A finer cell carries less discharge on a broad unconfined slope. The model does not independently resolve channel width.
+
+### The same patch on early-wet Mars
+
+Repeat [M119's ridge check](#a-remaining-issue-on-the-ridge) on the 1,169 cells at 22.4–25.8° E, 25–27.5° N in close-up B. A deep cell lies over 600 m below **both** immediate neighbours along its grid row. A single channel can account for multiple cells.
+
+| Stage | M119 deep cells | M120 deep cells | M119 largest drop | M120 largest drop |
+| --- | ---: | ---: | ---: | ---: |
+| Before detailed river erosion | 0 | 0 | 306 m | 306 m |
+| After detailed river erosion | 64 | 0 | 1,360 m | 314 m |
+| Finished without the last river pass | 0 | 0 | 437 m | 437 m |
+| Finished with the last river pass | 40 | 0 | 1,367 m | 437 m |
+
+Mean cumulative incision over these cells rose from 134 to 144 m. The cuts spread across the slope. Across the planet, the coarse rivers cut 162.67 and 160.61 million km³ respectively. The detailed pass cut 560,262 and 495,947 km³. Each control sets the runoff for that last pass to zero and retains subsequent impacts, rebound and resurfacing. At A, a branching valley remains. In B, a few channels and streaks remain outside the measured strip.
+
+To isolate routing and incision, replay the M119 wet bed as one rock layer with the same runoff, lake gain and sea level. The simplified M119 replay reproduces the 64 deep cells and comes within 0.05% of the original cut. All six runs below cover 2 Myr.
+
+| Steps | M119 deep cells | M120 deep cells | M119 total cut | M120 total cut |
+| --- | ---: | ---: | ---: | ---: |
+| 10 | 64 | 4 | 560,009 km³ | 542,592 km³ |
+| 20 | 64 | 6 | 609,117 km³ | 584,328 km³ |
+| 40 | 65 | 5 | 640,288 km³ | 606,724 km³ |
+
+The M120 total still rises 11.8% from 10 to 40 steps. In the ten-step replay, rotate the input fields by −22.5°, 0° and +22.5° about X, then measure the same geographic patch. The area lowered by over 600 m relative to its own starting height falls from 4.70%, 6.93%, 4.80% to 1.51%, 2.48%, 2.58%. That comparison uses local height change, whereas the table uses neighbouring heights. Individual channels still move with grid orientation.
+
+### Other gate cases and verification
+
+The comparison uses four draft-climate pairs and three full-climate pairs at 1,024 cells per face edge with 1,024 × 512 exports. Every parameter and seed matches within each pair. The table uses full climate.
+
+| Measurement | M119 | M120 |
+| --- | ---: | ---: |
+| Earth-like land draining to closed basins | 25.93% | 25.96% |
+| Arid land in the subtropics / near the equator | 36.36% / 12.10% | 36.84% / 12.35% |
+| Wetter windward side at 150, 180 and 220 km | 10/11, 7/9, 8/11 | 9/9, 7/8, 7/11 |
+| Continental locked world, calving cells by connected open ocean / all calving cells | 5/51 | 2/40 |
+| Inland lobe at the 50 m ice contour near 18° E | 12–34 km | 12–34 km |
+| Titan, liquid north of 50° / within 30° of the equator / south of 50° | 21.87% / 1.61% / 22.15% | 21.61% / 1.63% / 21.74% |
+| Titan, common-level sea in the same bands | 1.05% / 1.45% / 0.66% | 1.05% / 1.45% / 0.66% |
+
+The windward pairs are selected on each terrain. On the locked world only two calving cells reach the large open-ocean component by side-sharing cells on the north face. The remaining 38 touch small pools of at most 18 cells. The inland lobe persists at 50 m. The 200 m contour crosses some meridians near 16.4° E more than once. Titan's lakes still dominate the combined polar measure and its equator-to-pole temperature contrast remains 0.70 K. Keep the calibration deferral.
+
+All 54 Mars map files from the four-thread recording match the two-thread standard renderer byte for byte. The release runs passed 526 fast tests, 576 whole-body tests, both dedicated cloud tests and all three roadmap checks. These selections overlap. Clippy passed for the workspace and both feature sets with warnings denied. The workspace formatting check still reports 28 of the 29 files flagged at M119.
+
+**Gate recommendation.** Review the whole eastern ridge and the A and B close-ups before 5D. The systematic steps and parallel cuts are substantially reduced. Keep the sensitivity of absolute incision to grid spacing and time step, and the small number of open calving contacts, visible in later comparisons.
 
 ## The hundred-and-nineteenth milestone. River directions on the cube sphere
 

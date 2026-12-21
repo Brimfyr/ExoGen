@@ -381,6 +381,28 @@ pub struct Summary {
     pub lakes: f64,
 }
 
+/// Reconstruct the lifting wind at one height from overlapping climate
+/// columns (F450). The centred 1:2:1 mean removes the alternating-site
+/// mode. A cubic B-spline between these means keeps the weights positive
+/// and the first two derivatives continuous across climate grid lines.
+/// Fold both operations into one stencil about floor(x), offsets -2..=3.
+fn lift_weights(f: f64) -> [f64; 6] {
+    let g = 1.0 - f;
+    let a = g * g * g / 6.0;
+    let b = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    let c = (4.0 - 6.0 * g * g + 3.0 * g * g * g) / 6.0;
+    let d = f * f * f / 6.0;
+    [
+        a,
+        2.0 * a + b,
+        a + 2.0 * b + c,
+        b + 2.0 * c + d,
+        c + 2.0 * d,
+        d,
+    ]
+    .map(|w| w * 0.25)
+}
+
 impl Moisture {
     /// The year in brief.
     pub fn summary(&self) -> Summary {
@@ -508,10 +530,21 @@ impl Moisture {
         };
         // The lifting wind over ground `h` m over the sea, east and north, kg/m²/s for each
         // unit of slope, and its weight, kg/m³: each place's at the ground's height over its
-        // own in its vapour's scale heights, between its levels.
+        // own in its vapour's scale heights, between its levels. Evaluate
+        // every column at the same physical elevation before averaging.
+        // On a steep escarpment, interpolating just the four nearest
+        // columns can pin the condensation band to climate grid rows.
         let lifting = |at: &[(usize, f64); 4], h: f64| -> [f64; 3] {
+            let row = at[0].0 / n_lon;
+            let col = at[0].0 % n_lon;
+            let lat = lift_weights(if n_lon == 1 {
+                at[1].1
+            } else {
+                at[2].1 + at[3].1
+            });
+            let lon = lift_weights(at[1].1 + at[3].1);
             let mut out = [0.0; 3];
-            for &(p, w) in at.iter().filter(|c| c.1 > 0.0) {
+            let mut sample = |p: usize, w: f64| {
                 let u = (h - self.heights[p]) / self.vapour_height[p].max(1.0);
                 let x = ((u - LIFT_LOWEST) / LIFT_STEP).clamp(0.0, (LIFT_LEVELS - 1) as f64);
                 let j = (x as usize).min(LIFT_LEVELS - 2);
@@ -519,6 +552,17 @@ impl Moisture {
                 let base = (p * LIFT_LEVELS + j) * 3;
                 for (c, o) in out.iter_mut().enumerate() {
                     *o += w * (self.lift[base + c] * (1.0 - f) + self.lift[base + 3 + c] * f);
+                }
+            };
+            for (i, u) in lat.into_iter().enumerate() {
+                let r = (row + i).saturating_sub(2).min(n_lat - 1);
+                if n_lon == 1 {
+                    sample(r, u);
+                } else {
+                    for (j, v) in lon.into_iter().enumerate() {
+                        let c = (col + j + n_lon - 2) % n_lon;
+                        sample(r * n_lon + c, u * v);
+                    }
                 }
             }
             out
@@ -1507,6 +1551,24 @@ mod tests {
             water: OCEAN_TRANSPORT_SHARE,
             reach: 32f64.to_radians(),
             rain_time: RAIN_TIMESCALE_DAYS * SECONDS_PER_DAY,
+        }
+    }
+
+    #[test]
+    fn lift_keeps_a_linear_gradient_and_rejects_alternating_rows() {
+        for i in 0..=32 {
+            let f = i as f64 / 32.0;
+            let weights = lift_weights(f);
+            let mut mean = 0.0;
+            let mut alternating = 0.0;
+            for (j, w) in weights.iter().enumerate() {
+                assert!(*w >= 0.0);
+                mean += (j as f64 - 2.0) * w;
+                alternating += if j % 2 == 0 { *w } else { -*w };
+            }
+            assert!((weights.iter().sum::<f64>() - 1.0).abs() < 1e-14);
+            assert!((mean - f).abs() < 1e-14);
+            assert!(alternating.abs() < 1e-14);
         }
     }
 
