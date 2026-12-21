@@ -2327,9 +2327,10 @@ mod tests {
             for p in (0..n_lat * n_lon).filter(|&p| row(p).abs() <= 76f64.to_radians()) {
                 assert_eq!(drains.place[drains.under[p] as usize] as usize, p, "{p}");
             }
-            for k in 0..n {
+            assert_eq!(drains.place.len(), n);
+            for (k, &place) in drains.place.iter().enumerate() {
                 let (lon, lat) = lon_lat_from_direction(grid.center(grid.cell(k)));
-                let p = drains.place[k] as usize;
+                let p = place as usize;
                 let column = -PI + dlon * (p % n_lon) as f64;
                 let off = (lon - column + PI).rem_euclid(TAU) - PI;
                 assert!(

@@ -2241,8 +2241,7 @@ fn print_tessera_strain() {
     for s in &rec.strain {
         let (mut short, mut ext, mut iso) = (Vec::new(), Vec::new(), Vec::new());
         let mut any = 0usize;
-        for k in 0..n {
-            let [a, b, c] = s.strain[k];
+        for &[a, b, c] in s.strain.iter().take(n) {
             if a == 0.0 && b == 0.0 && c == 0.0 {
                 continue;
             }
