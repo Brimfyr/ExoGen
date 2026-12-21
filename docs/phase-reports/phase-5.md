@@ -1,12 +1,26 @@
 # Phase 5 report: atmosphere, climate, volatiles and erosion
 
-Status: started 2026-10-31, after Phase 4F's close; 5A, climate on every body, passed the user's review on 2026-10-31 in five milestones; 5B, the volatiles, under way: the frost's seasons (F239), the cold traps (F240), the caps of the inventory's ices (F241) and the frost's own gas's (F242), the poles' shadows (F243), the sea's heat and its ice (F244), the seasons' air (F245), which revises 5A's cycle, the ices that come and go (F246), nitrogen frost's emissivity (F247) and the ground without its seasons' ice (F248).
+Phase 5 began on 2026-10-31. The climate review passed on 2026-10-31, volatiles on 2026-11-02 and [water and ice](#phase-5c-gate-review) on 2026-12-21. [Dust, sand and chemistry](#phase-5d-opening-plan) is under way.
 
 Phase 5 gives the bodies their air, their weather's long average, their volatiles and the processes that wear a surface down: sunlight and the temperature it makes on every body, seas, caps and cold traps from the inventory, rivers, glaciers, wind, dust, sand and the chemistry that colours them. The plan (PLAN.md, Phase 5) runs it as seven sub-phases in order, each with its own gate and review: 5A climate on every body, 5B volatiles, 5C water and ice at work, 5D dust, sand and chemistry, 5E surface physics on every body, 5F Io and Thaumasia, 5G weather and clouds. Mars, Titan and Pluto are its test bodies for the look; an Earth-like and a tidally locked ocean world give the climate its numbers.
 
 The order (2026-10-31), the user taking the recommendations: climate first, since every later stage reads temperature and wind, rather than building only what Mars needs and widening later; the weather model as the last sub-phase with its own gate, since nothing on the surface reads it. The materials grow by what processes make, olivine and evaporites added to the plan's list beside quartz sand (PLAN.md 4.10).
 
 The findings continue Phase 4F's numbering from F234.
+
+## Phase 5D opening plan
+
+**21 December 2026.** The [5C review](#phase-5c-gate-review) closed after M120. The first three proposed milestones for [5D](../../PLAN.md#5d-dust-sand-and-chemistry) separate the wind's ability to move grains from the supply of grains and their eventual destinations.
+
+| Milestone | Work | Evidence to review |
+| --- | --- | --- |
+| **M121 · When can grains move?** | Capture baseline maps of present-day Mars and Titan, with the Earth-like and airless Moon as controls. Use the winds at each step of the climate year, surface drag and local air density. Check the planned Iversen–White threshold law against its published range before choosing grain properties. | Map the fraction of the year above threshold for each grain class and the directions of those winds. Sweep gravity, air density, grain size and density. Test calm air, no atmosphere and reversing winds. Existing terrain and colour maps should be unchanged. |
+| **M122 · Where is material available?** | Trace fine dust and sand back to loose deposits and weathering of the local substrate. Track exposed, wet, frozen and buried material separately. Track transfers between regolith and dust so each grain contributes to surface height once. | Show the available mass per unit area, its sources and the mass held under cover. Limit removal to the exposed stock. Reconcile material and height before and after each transfer. |
+| **M123 · Where does it settle?** | Move available grains downwind, allowing different travel and settling behaviour for sand and fine dust. Start on a smooth slope and a crater, then repeat on the same planets and seeds. | Balance material removed, in transit and deposited by grain class using cell areas. Rotate the wind across cube faces and repeat at several resolutions. Compare the windward surface, lee and crater floor for artificial stripes or steps. |
+
+For M121, retain the difference between seasonal wind reversals and calm air. Both can have a small annual mean vector. Check the gust treatment in the existing wind model before using it to count threshold crossings. If the model cannot constrain rare strong winds, report that limit alongside the maps.
+
+Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
 
 ## The first milestone: the star's light on any body
 
@@ -1479,7 +1493,7 @@ How it went:
 
 ## Phase 5C gate review
 
-**21 December 2026 · 5C remains open for review.** [M119](#the-hundred-and-nineteenth-milestone-river-directions-on-the-cube-sphere) corrected the diagonal bias. [M120](#the-hundred-and-twentieth-milestone-rain-and-runoff-on-broad-slopes) reduced the broad staircase on the eastern ridge and the parallel cuts in B. Absolute incision still depends on resolution and time step. Titan calibration remains parked.
+**Passed 21 December 2026.** The user closed 5C after [M119](#the-hundred-and-nineteenth-milestone-river-directions-on-the-cube-sphere) corrected the diagonal bias and [M120](#the-hundred-and-twentieth-milestone-rain-and-runoff-on-broad-slopes) reduced the staircase across the eastern ridge and the deep parallel cuts in B. The [final comparisons](#other-gate-cases-and-verification) retain three caveats. Incision depth depends on grid spacing and time step. Only 2 of 40 calving cells on the continental locked world touch connected open ocean. Titan's polar liquid concentration comes mainly from lakes. Its calibration stays parked.
 
 The following observations record the M118 baseline. The initial review found ancient valleys but missed the directional bias in their paths. The [Mars follow-up](#river-directions-on-the-grid) prompted M119. The dry belts and rain shadows are present. The locked world's inland lobe is small and only three calving cells face the connected ocean. Titan passes the combined liquid check through its lakes. The common-level sea by itself lacks that polar concentration.
 
@@ -1522,7 +1536,7 @@ In `rivers::drain`, the first flood visit assigns a single receiver among eight 
 
 For a reproducible control, set height in metres to `5000 × (0.25 − y cos θ − z sin θ)` on a sphere of radius 3,389.5 km, with (x, y, z) the unit direction. Use sea below zero, uniform positive runoff and zero lake gain. From i = j = N/2 on the +X face, follow the receivers to 300 km from the start. With the downhill direction θ = 15° from the face axis, every step was diagonal (45°) at N = 128, 256, 512 and 1,024. The distance off the downhill great circle at 300 km stayed at 149.9 km across all four grids.
 
-Fix the route before 5D. Check rotated slopes, water and sediment budgets, basin outlets and both erosion passes, then compare the same Mars, Earth and Titan cases. Phase 6N can add surface irregularities. It cannot redirect past runoff and its sediment.
+This finding prompted the routing correction in M119 and the runoff and incision checks in M120. Both preceded 5D. Phase 6N can add surface irregularities. It cannot redirect past runoff and its sediment.
 
 ### Titan
 
@@ -1640,7 +1654,7 @@ The windward pairs are selected on each terrain. On the locked world only two ca
 
 All 54 Mars map files from the four-thread recording match the two-thread standard renderer byte for byte. The release runs passed 526 fast tests, 576 whole-body tests, both dedicated cloud tests and all three roadmap checks. These selections overlap. Clippy passed for the workspace and both feature sets with warnings denied. The workspace formatting check still reports 28 of the 29 files flagged at M119.
 
-**Gate recommendation.** Review the whole eastern ridge and the A and B close-ups before 5D. The systematic steps and parallel cuts are substantially reduced. Keep the sensitivity of absolute incision to grid spacing and time step, and the small number of open calving contacts, visible in later comparisons.
+**Gate decision.** The user closed 5C on 21 December 2026 after the comparison of the eastern ridge and close-ups A and B. Carry forward the sensitivity of absolute incision to grid spacing and time step and the small number of open calving contacts.
 
 ## The hundred-and-nineteenth milestone. River directions on the cube sphere
 
@@ -1698,7 +1712,7 @@ An isolated replay started from the recorded bed as one rock layer with the same
 
 A diagnostic variant shared local runoff between the two edges of the downhill facet in proportion to their opposite transverse distances, only when the two paths ended in the same catchment. It kept the original spill paths and single downstream base for incision. This reduced the count to 24, with the deepest cell still 1,274 m below its lower neighbour. Across the two rotated grids and the original, the fraction of the patch lowered by over 600 m was 4.70%, 6.93% and 4.80% with single paths, and 3.78%, 3.43% and 4.54% in the trial. Those fractions compare net lowering at each location with its own initial height. The cell counts compare adjacent heights after erosion. The trial remains separate from the model.
 
-**Gate recommendation.** Keep 5C open. Check runoff concentration and channel incision on a smooth ridge at several grid orientations and resolutions, then repeat on B. Require consistent contributions to lake inflow, outlet discharge and sediment and measure the response to time step. A surface detail pass cannot undo kilometre-scale cuts.
+**Follow-up at M119.** The gate stayed open for the [M120 checks](#the-hundred-and-twentieth-milestone-rain-and-runoff-on-broad-slopes) on a smooth ridge and in B. These covered rotations, resolution, time step, lake inflow, outlet discharge and sediment transport.
 
 ### The other gate cases
 

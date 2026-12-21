@@ -908,7 +908,7 @@ Planned on 2026-10-31, after Phase 4F's close: climate first, the weather model 
 
 #### 5C: Water and ice at work
 
-**State:** Under way since 2026-11-02. [F450](docs/phase-reports/phase-5.md#the-hundred-and-twentieth-milestone-rain-and-runoff-on-broad-slopes) addresses the stepped eastern ridge and parallel grooves on early-wet Mars. Review the [5C gate](docs/phase-reports/phase-5.md#phase-5c-gate-review) before 5D.
+**State:** Done 2026-12-21. The [gate review](docs/phase-reports/phase-5.md#phase-5c-gate-review) passed after M120 (F450).
 
 Its items run in the order they stand, each reading those before it.
 
@@ -951,7 +951,7 @@ Its items run in the order they stand, each reading those before it.
 - The upper stratosphere some 35 K warm (carbon dioxide's line cores, to Phase 6G's column); the star's own spectrum and the clouds' bands (to Phase 6R's lights).
 - The air's profile against the measured ones (F404): Earth's mean against ERA-Interim's annual global mean (the US Standard Atmosphere, a mid-latitude profile, some 6 K colder at 5 km) within 1 K to 700 hPa and 1 to 5 K warm from 600 to 250 (M93; 5 to 6 before); its warmest tenth's air 9 to 13 K warm over a ground 3.6 K warm (the equator's peak, above), its coldest tenth's 6 to 9 K cold below 600 hPa over its cold ground; at 100 hPa 9 K warm, the stratosphere's floor the cell's tropopause everywhere where ERA's stands at 192 K over the tropics and 220 over the poles (the stratosphere's own overturning); 14 to 63 K warm from 30 to 60 km. The clouds' sky reads the column's own air since M97 (F410; its gravest wave 45.9 m/s where 44 to 53), its tropopause at its skin where the air comes down to it, so that the lifted air's floor at the cell's cold point stays above its clouds' tops. Under the stated law the Earth-like's mid-latitudes' air at 700 hPa 1.6 to 1.9 K under ERA's, its clear sky over 60 to 70 degrees 10.8 W/m² under CERES's, its polar sea ice 4.6 m (M93). Venus's air from 40 to 55 km 16 to 51 K cold on its ground's adiabat, the stable layer its windows' radiative transport holds (Lebonnois et al. 2015); in its own radiative zone above, within 24 K of Pioneer Venus's probes from 60 to 80 km (M94; 36 to 54 K cold at its skin before). Titan's tropopause 12 K cold and some 15 km high, its stratosphere to 130 km 10 to 28 K warm. Mars's 22 to 31 K cold from 15 to 30 km (its dust, 5D) and some 50 to 85 K warm above 60 km. The Rayleigh coefficients by the inverse fourth power, 2.6 percent under Bodhaine's at 440 nm.
 - Titan (rounded off at M113, the user, 2026-12-01; parked for 5C rather than chasing its uneven seasons further): its contrast from equator to poles some 0.7 K under its methane's cycle (F431 to F433), where 2 to 3 is measured; its rain north of 60 degrees 29.5 kg/m² a year, south of 60 27.7, where its GCMs' north takes some half as much again, its check held over its south's (M113); its lakes south of 50 degrees 18 percent of its land, where its liquid covers 0.3 percent of the area (Birch, Hayes and Perron 2025), north of 50 degrees its sea and lakes 22.9 percent of its area where 12 (F435, F436, M113); its tropopause some 5 K cold and its air from 80 to 100 km 22 to 25 K warm, its ethane and acetylene not in its column; methane's whole depth in its star's light growing as its mass, where strong lines grow as its root (F443); its year's checks reading its year without the ground's shape (19.4 kg/m² a year of rain).
-- Rivers: ground that sheds no water is never cut (F277's runoff clipped at none, a speckle beside the rivers); the airflow's waves and turning round a range not yet in the rain.
+- Rivers can leave speckles where runoff reaches zero. Rain still omits airflow turning around a range and waves in that flow. Absolute incision depth depends on grid spacing and time step (F277, F450).
 
 **Tried, not kept:**
 - Regional caps (F281): Pluto's methane hemmed in.
@@ -962,13 +962,13 @@ Its items run in the order they stand, each reading those before it.
 - The patchiness of a cloud by the sun's height in place of one equivalent depth (2026-11-19, offline): 1 to 2 percent of its light, where the clouds' excess at 40 to 60° is 20 to 25.
 - The clouds' water anchored on the microwave measurements with the measured patchiness (2026-11-19, offline): 1.5 to 1.9 times CERES's light, the more in the tropics; the measured spread of thickness moves it by 10 to 25 percent.
 
-**Gate:** an Earth-like's deserts and rain shadows in the right places; the locked ocean world's lobate ice margins over land and calving fronts at open coasts; valley networks on the early-wet Mars's old terrain; Titan's polar seas.
+**Gate:** Dry belts and rain shadows on the Earth-like, lobate inland ice margins and calving at open coasts on the continental locked world, valley networks on early-wet Mars's old terrain, and Titan's polar seas.
 
-The review distinguishes the five calving cells touching the open ocean from 46 beside isolated pools. Titan meets the combined sea-and-lake check through its polar lakes. The common-level sea alone lacks that polar concentration. The 1 December calibration deferral stands.
+At the close, 2 of 40 calving cells touched connected open ocean on the continental locked world. The other 38 bordered isolated pools. Titan passed the combined liquid check through its polar lakes. Its common-level sea alone lacks that polar concentration. The 1 December calibration deferral stands.
 
 #### 5D: Dust, sand and chemistry
 
-**State:** Planned.
+**State:** Under way since 2026-12-21. The [opening plan](docs/phase-reports/phase-5.md#phase-5d-opening-plan) starts with wind thresholds (M121), then tracks the available grains (M122) and moves them across the surface (M123).
 
 **Builds:**
 - Aeolian transport: wind stress against the threshold friction speed (Iversen and White 1982); dust stripped where the stress passes it and laid where it does not; wind streaks behind craters; dune fields where sand gathers in basins and crater floors.

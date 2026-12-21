@@ -8,8 +8,11 @@ ExoGen produces texture sets (albedo, height, materials, masks, climate and ice 
 
 In development, not yet released. The design and the full roadmap are in [PLAN.md](PLAN.md); progress milestone by milestone is in the phase reports, [docs/phase-reports/](docs/phase-reports/).
 
-**Now:** 5C, water and ice at work. The [gate review][water-gate] follows the eastern ridge on early-wet Mars from its formation to the valleys that survive today.
+**Now:** 5D, dust, sand and chemistry. The [opening plan][dust-plan] starts with wind and grain movement on Mars and Titan.
 
+The [water and ice review][water-gate] closed on 21 December 2026.
+
+[dust-plan]: docs/phase-reports/phase-5.md#phase-5d-opening-plan
 [water-gate]: docs/phase-reports/phase-5.md#phase-5c-gate-review
 
 | Phase | What it builds | State |
@@ -23,8 +26,8 @@ In development, not yet released. The design and the full roadmap are in [PLAN.m
 | 5 | Atmosphere, climate, volatiles and erosion | Under way |
 | 5A | Climate on every body: sunlight, the energy balance, days and seasons, the spin's history | Done |
 | 5B | Volatiles: frost and caps, sea ice, the climate through the star's life, the atmosphere's loss | Done |
-| 5C | Water and ice at work: wind, moisture and clouds, snow, the seas' currents and ice, rivers and lakes, glaciers, slope wasting, Titan's methane cycle | Under way |
-| 5D | Dust, sand and chemistry | Planned |
+| 5C | Water and ice at work: wind, moisture and clouds, snow, the seas' currents and ice, rivers and lakes, glaciers, slope wasting, Titan's methane cycle | Done |
+| 5D | Dust, sand and chemistry | Under way |
 | 5E | The icy bodies' first shell from the melt at their birth, dust from outside, and surface physics on every body | Planned |
 | 5F | Io, Thaumasia and molten surfaces | Planned |
 | 5G | The weather model, cloud types and their maps | Planned |
