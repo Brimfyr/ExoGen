@@ -1479,7 +1479,7 @@ How it went:
 
 ## Phase 5C gate review
 
-**21 December 2026 · Recommendation to accept with recorded limits.** The dry belts, rain shadows and ancient valleys are present. The locked world's inland lobe is small and only three calving cells face the connected ocean. Titan passes the existing combined liquid check through its lakes. The common-level sea by itself does not show the required polar concentration. Titan's calibration remains parked. Phase 5C awaits review before Phase 5D begins.
+**21 December 2026 · Hold for a river routing correction.** The initial review found ancient valleys but missed the directional bias in their paths. The [Mars follow-up](#river-directions-on-the-grid) changes the recommendation. The dry belts and rain shadows are present. The locked world's inland lobe is small and only three calving cells face the connected ocean. Titan passes the combined liquid check through its lakes. The common-level sea by itself lacks that polar concentration. Titan's calibration remains parked.
 
 The reference is M118 (`5de77dc`). The Earth-like, continental TRAPPIST-1e and Titan used full climate. The two Early-wet Mars finishes used draft climate to match M118. Each used 1,024 cells per cube face edge. Areas use native cell solid angles. Paired ridge crossings use the exported fields. The whole-body test fixtures use their own settings and their numbers are identified separately.
 
@@ -1506,6 +1506,21 @@ The full map averages 245.83 K. Sea covers 74.02% of the planet and sea ice abov
 The embedded example at 1.25 AU was wet from 0.352 to 0.804 Gyr after formation. Two climate years informed the coarse history. Both finishes used that history, the same seed and the same sequence of events. In the control, only the runoff field `Worn.shed` entering the detailed fossil pass was zeroed. That pass cut zero in the control and 442,494 km³ in the normal run over 2 Myr. Of that cut, 383,405 km³ settled in basins and 59,089 km³ reached the sea.
 
 A branching network survives near 20° W, 5° N. Within 22–17° W, 2–10° N, select cells more than 5 m lower than the control with identical last resurfacing times no later than the wet epoch's end. The largest eight-connected group has 180 cells, a north–south span of 352 km and a median lowering of 32.6 m. Its surface dates to 0.598 Gyr after formation. The mean depression below the local surface (Gaussian filter, two-cell standard deviation) grew from 12.5 to 53.0 m. Later relief partly obscures the branches and some follow the grid. Across the body, only 45.0% of the area more than 5 m lower has matching old surface ages. Later eruptions, impacts and slope transport respond to the changed bed. Counting every final difference as a valley would overstate the evidence.
+
+#### River directions on the grid
+
+The follow-up separated cumulative incision, the net change at the end of the wet pass and the final difference from the control. Recording the first receivers and all ten incision steps reproduced the original 442,494 km³ cut. The following two chains each follow one diagonal of a cube face in the first step. The medians use the starting cell of each step.
+
+| Chain | Consecutive steps | Length | Steepest neighbouring slope chosen | Median cumulative cut | Median final lowering |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tributary in A, from 17.97° W, 5.73° N to 19.29° W, 4.44° N | 15 | 109 km | 9 of 15 | 24.2 m | 6.8 m |
+| Ridge, from 22.02° E, 23.38° N to 17.80° E, 28.04° N | 48 | 356 km | 10 of 48 | 2,838 m | 2,490 m |
+
+In `rivers::drain`, the first flood visit assigns a single receiver among eight neighbours. The lowest neighbour can be farther away, especially on a diagonal. `fluvial::incise` uses the actual distance after that choice. It cannot recover the direction of descent. The full difference also includes deposition, flexure and later events. A step in that map alone is insufficient to identify a river.
+
+For a reproducible control, set height in metres to `5000 × (0.25 − y cos θ − z sin θ)` on a sphere of radius 3,389.5 km, with (x, y, z) the unit direction. Use sea below zero, uniform positive runoff and zero lake gain. From i = j = N/2 on the +X face, follow the receivers to 300 km from the start. With the downhill direction θ = 15° from the face axis, every step was diagonal (45°) at N = 128, 256, 512 and 1,024. The distance off the downhill great circle at 300 km stayed at 149.9 km across all four grids.
+
+Fix the route before 5D. Check rotated slopes, water and sediment budgets, basin outlets and both erosion passes, then compare the same Mars, Earth and Titan cases. Phase 6N can add surface irregularities. It cannot redirect past runoff and its sediment.
 
 ### Titan
 

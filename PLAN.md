@@ -908,7 +908,7 @@ Planned on 2026-10-31, after Phase 4F's close: climate first, the weather model 
 
 #### 5C: Water and ice at work
 
-**State:** Under way since 2026-11-02. [Gate reviewed 2026-12-21](docs/phase-reports/phase-5.md#phase-5c-gate-review), awaiting acceptance.
+**State:** Under way since 2026-11-02. The [gate review of 2026-12-21](docs/phase-reports/phase-5.md#phase-5c-gate-review) found a grid bias in river directions. Correct it and recheck the valleys before 5D.
 
 Its items run in the order they stand, each reading those before it.
 
