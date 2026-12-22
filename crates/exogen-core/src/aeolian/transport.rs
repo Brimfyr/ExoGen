@@ -1260,10 +1260,10 @@ pub(crate) mod tests {
             assert!(most < 0.02 * full, "{most} {full}");
             let winds = year(3.0);
             let mut seen = [0; 3];
-            for k in 0..grid.cell_count() {
+            for (k, &moving) in winds.moving[0].iter().enumerate() {
                 let d = grid.center(grid.cell(k));
                 let (lon, lat) = (d[1].atan2(d[0]), d[2].asin());
-                let q = winds.moving[0][k] as f64 / full;
+                let q = moving as f64 / full;
                 let part = if lat.abs() < 0.1 && (0.2..1.7).contains(&lon) {
                     assert!((q - 1.0).abs() < 0.05, "{f} at {lon}: {q}");
                     0
