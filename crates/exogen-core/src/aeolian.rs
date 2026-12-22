@@ -3,10 +3,14 @@
 
 //! Wind capable of starting grains from a loose, dry bed (F451). These are tests
 //! of the wind at the climate's places, before asking what material is exposed.
-//! See [supply] for the separate accounting of grains in the bed (F452).
-//! No impact threshold or estimate of mass in flight.
+//! The modules follow the grains from there: [supply] counts those in the bed (F452,
+//! F456), [terrain] finds the wind's stress on uneven ground (F453), [saltation] how much
+//! sand it carries (F454) and [transport] where sand and dust come to rest (F455).
 
+pub mod saltation;
 pub mod supply;
+pub mod terrain;
+pub mod transport;
 
 use crate::climate::Cycle;
 use crate::constants::GAS_CONSTANT;

@@ -16,11 +16,49 @@ The findings continue Phase 4F's numbering from F234.
 | --- | --- | --- |
 | **[M121 · When can grains move?](#the-hundred-and-twenty-first-milestone-seasonal-winds-and-grain-thresholds) · Complete** | Test four grain classes against the winds at each climate step. Keep the effect of assumed gusts separate. | The Earth-like crosses threshold for all four classes. Mars and Titan cross only under the gust assumption. The Moon has no wind. All 206 existing maps match. |
 | **[M122 · Where is material available?](#the-hundred-and-twenty-second-milestone-available-dust-and-sand) · Complete** | Trace dust and sand back to loose deposits and weathered bed. Separate exposed stock from wet, frozen, submerged and buried material. | The four inventories balance. Repeated withdrawals stop at the exposed mass. Exchanging fines between regolith and dust preserves solid height. All 206 existing maps match. |
-| **M123 · Where does it settle?** | Move available grains downwind, allowing different travel and settling behaviour for sand and fine dust. Start on a smooth slope and a crater, then repeat on the same planets and seeds. | Balance material removed, in transit and deposited by grain class using cell areas. Rotate the wind across cube faces and repeat at several resolutions. Compare the windward surface, lee and crater floor for artificial stripes or steps. |
+| **[M123 · Where does it settle?](#the-hundred-and-twenty-third-milestone-wind-over-terrain) · Complete** | Let the ground speed, slow and shelter the wind. Separate the winds that start sand from those that keep it moving. Carry sand and dust downwind over a test world, and let stones close the bed they are left on. | Each class of grain balances on the bed and in the air. The same crater fills alike anywhere on the cube. No planet uses it yet, so existing maps do not change. |
+| **M124 · Mars, Titan, the Earth-like and the Moon** | Run the transport on the finished planets and on one world in between. Give sorted sand a layer of its own. Let steep deposits slump after the wind has passed. | Balance on each body, no wind work on the Moon. Compare with the reference maps. Look for stripes, steps and deposits one cell wide. |
+| **M125 · Titan's sand** | An organic source of sand, and the winds near the equator, before any verdict on its dunes. | Where the sand comes from, and which way it moves. |
 
-M123 can test transport under controlled winds. Before applying rates on Mars and Titan, check the thresholds for starting and sustaining motion and the limits of the gust model. The supply estimates depend on a provisional distribution of fragment sizes.
+M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. Before applying rates on Mars and Titan, check the thresholds for starting and sustaining motion and the limits of the gust model. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-twenty-third milestone. Wind over terrain
+
+**22 December 2026 · F453 to F456.** The engine's winds read no heights. A crater's lee had the same wind as its rim, so nothing could gather there. This milestone gives the wind the ground's shape, works out how much sand and dust it carries, and moves both over a test world. No planet uses it yet. The finish and its version are unchanged.
+
+**The ground's effect on the wind (F453).** Air presses harder on a rise and more lightly before and behind it. Behind a slope steeper than 14° it leaves the ground, and a pocket of nearly still air reaches four to six heights downwind. Both parts depend on slopes and on heights of the obstacle, so they serve a 1 km crater and a 1,000 km basin alike. One set of derivatives per cell answers for a wind from any direction.
+
+**What moves sand (F454).** Starting a grain from rest takes one wind and keeping it moving takes a lighter one, because landing grains knock others loose. The gap depends on the air. Friction speeds in m/s for one grain on each world:
+
+| World and grain | To start (F451) | To keep going | Ratio |
+| --- | ---: | ---: | ---: |
+| Earth, 200 µm quartz | 0.252 | 0.158 | 0.63 |
+| Mars, 125 µm basalt | 1.426 | 0.362 | 0.25 |
+| Titan, 200 µm light grains | 0.0349 | 0.0299 | 0.86 |
+
+M121 found that Mars's strongest resolved wind reaches 0.557 of the starting threshold for fine sand. That is more than twice what keeps it going. Sand there may start rarely, in gusts, and then travel far. Between the two thresholds the share of time in motion follows from the turbulence near the ground.
+
+**Where it settles (F455).** Sand passes from cell to cell at the rate the wind can carry it, so it gathers where the wind weakens. Moving sand knocks dust into the air, and dust falls out over a distance set by its fall speed. Each step balances every class of grain, even when its sweeps are cut short.
+
+**What closes the bed (F456).** The wind takes the grains it can move and leaves the stones. Under F452's grading the stones cover the ground after 22.5 mm of wear. From dry rock that frees 4.0 kg/m² of dust and sand in a pass, where M122 counted 88.5 exposed. A dust mantle hides the sand below it, so it cannot be raised by sand that is still buried.
+
+### A test world
+
+A sphere of 300 km radius under Earth's air and gravity, with a wind of 14 m/s at its equator. Eight craters 30 to 72 km across, a ridge 2 km high, a hill and a broad basin lie on faces, on an edge and on two corners of the cube, where a fault of the grid would show first. It starts under an even 2,000 kg/m² of sand and 20 kg/m² of dust and runs for six years, under one steady wind and then under two winds of half a year each.
+
+- **Craters.** Sand piles up in the still air under the upwind rim. The downwind wall and both crests are stripped. With two winds each upwind rim keeps its own pile.
+- **Ridge and hill.** Sand leaves the crest and gathers behind it. The strongest wind stands a little upwind of the summit, as the theory has it.
+- **Dust.** It leaves with the sand and gathers where the ground is still. Two winds sort it across the whole sphere.
+
+**What the maps showed first.** The first maps had three faults that the checks had missed. A thin line ran along the cube's edges with a spot at each corner, where the stress was off by up to 14% of the relief's effect. Faint streaks combed the walls that run along the wind. Pockets of still air ended anywhere between five and six heights. The first came from smoothing by cells, which are narrower and skewed near an edge. The second came from the few directions that build the bridge over a steep hollow. The third came from an upwind search that could step past a crest. All three are mended at the source, and each now has a check that fails without the mending.
+
+**Checks.** Ridges from 16 cells to half the girth of the planet match the exact answer within 4%, along the cube's edges and through its corners. A hill feels the same wind on a face, an edge or a corner. A crater's averages settle as the cells halve, and it fills alike anywhere on the cube. After a million years of wind every grain is still there, on the bed or aloft, in the air of Earth, Mars and Titan. Each of 32 deliberate mistakes in the new code fails at least one check. The whole-body tier passes 612 of 612 tests in 50 minutes, and Clippy is clean in all three configurations. A Moon preview matches M122's in all 54 files.
+
+**Still open.** The wind keeps its direction over any terrain. Sand can pile up steeper than it can stand, since slumping is not yet run after it. Until then the pile under an upwind rim is only one or two cells wide. Sorted sand has no layer of its own, so a later pass would read it as unsorted debris. Winds that reverse through the year settle slowly. Stopping early there never loses a grain, but it keeps too much dust in the air. One grain size stands for all dust. Sources disagree on Titan about which of the two thresholds is higher.
+
+**Next.** M124 runs this on Mars, Titan, the Earth-like, the airless Moon and one world in between.
 
 ## The hundred-and-twenty-second milestone. Available dust and sand
 

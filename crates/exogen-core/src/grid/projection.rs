@@ -62,6 +62,39 @@ impl PaddedField {
         Self { f, data }
     }
 
+    /// The same ring, exact for cubics along each edge, for a stencil that takes second
+    /// derivatives. `new` interpolates between two cells there, which changes a second
+    /// derivative in the row along an edge by up to an eighth and shows the cube's edges.
+    /// Faces need four cells to a side.
+    pub fn cubic(grid: &CubeSphere, values: &[f32]) -> Self {
+        let mut out = Self::new(grid, values);
+        let (f, p, delta) = (out.f as i64, out.f + 2, grid.delta());
+        let own = |face: u8, i: i64, j: i64| {
+            let (i, j) = (i as u32, j as u32);
+            values[grid.index(Cell { face, i, j })]
+        };
+        for face in 0..6u8 {
+            for k in -1..=f {
+                for (gi, gj) in [(-1, k), (f, k), (k, -1), (k, f)] {
+                    let angle = |g: i64| -FRAC_PI_4 + (g as f64 + 0.5) * delta;
+                    // From the neighbour's own cells, half a cell past its last at most.
+                    let at =
+                        |a: f64, b: f64| cubic(grid, 0, &own, CubeSphere::direction(face, a, b));
+                    let (a, b) = (angle(gi), angle(gj));
+                    let idx = (face as usize * p + (gj + 1) as usize) * p + (gi + 1) as usize;
+                    // Past a cube's corner lies the edge between the two other faces. Take
+                    // the mean of what each has there.
+                    out.data[idx] = if (0..f).contains(&k) {
+                        at(a, b)
+                    } else {
+                        0.5 * (at(a * (1.0 + 1e-9), b) + at(a, b * (1.0 + 1e-9)))
+                    } as f32;
+                }
+            }
+        }
+        out
+    }
+
     /// Value at in-face indices in `-1..=f`.
     #[inline]
     pub fn get(&self, face: u8, i: i64, j: i64) -> f32 {
@@ -99,6 +132,38 @@ fn interior_bilinear_with(grid: &CubeSphere, value: &dyn Fn(Cell) -> f32, d: [f6
         + v(i0 + 1, j0) * fx * (1.0 - fy)
         + v(i0, j0 + 1) * (1.0 - fx) * fy
         + v(i0 + 1, j0 + 1) * fx * fy) as f32
+}
+
+/// Cubic interpolation from the four by four cells about `d`, of those in `-reach..f + reach`
+/// on its face, by `value` at in-face indices.
+fn cubic(grid: &CubeSphere, reach: i64, value: &dyn Fn(u8, i64, i64) -> f32, d: [f64; 3]) -> f64 {
+    let (c, x, y) = grid.locate(d);
+    let last = grid.face_size() as i64 + reach - 4;
+    let axis = |x: f64| {
+        let first = ((x - 0.5).floor() as i64 - 1).clamp(-reach, last);
+        let t = x - 0.5 - first as f64;
+        let weights: [f64; 4] = std::array::from_fn(|n| {
+            (0..4)
+                .filter(|&m| m != n)
+                .map(|m| (t - m as f64) / (n as f64 - m as f64))
+                .product()
+        });
+        (first, weights)
+    };
+    let ((i0, along), (j0, across)) = (axis(x), axis(y));
+    let mut sum = 0.0;
+    for (j, b) in (j0..).zip(across) {
+        for (i, a) in (i0..).zip(along) {
+            sum += a * b * value(c.face, i, j) as f64;
+        }
+    }
+    sum
+}
+
+/// Seamless cubic sample at a unit direction of a field padded by `PaddedField::cubic`.
+/// Unlike a bilinear sample it does not smooth.
+pub fn sample_cubic(grid: &CubeSphere, field: &PaddedField, d: [f64; 3]) -> f32 {
+    cubic(grid, 1, &|face, i, j| field.get(face, i, j), d) as f32
 }
 
 /// Seamless bilinear sample of a padded field at a unit direction.
@@ -328,6 +393,38 @@ mod tests {
             }
         }
         (max_err, max_corner)
+    }
+
+    /// The ring about each face against the exact field, along the edges and at the
+    /// corners. Halving the cells divides the cubic one's error by nearly sixteen.
+    #[test]
+    fn a_cubic_ring_is_fourth_order_to_the_corners() {
+        let error = |f: u32| {
+            let grid = CubeSphere::new(f);
+            let values: Vec<f32> = grid
+                .cells()
+                .map(|c| test_field(grid.center(c)) as f32)
+                .collect();
+            let ring = PaddedField::cubic(&grid, &values);
+            let mut worst = [0.0f64; 2];
+            let f = f as i64;
+            for face in 0..6u8 {
+                for k in -1..=f {
+                    for (i, j) in [(-1, k), (f, k), (k, -1), (k, f)] {
+                        let [a, b] = [i, j].map(|g| -FRAC_PI_4 + (g as f64 + 0.5) * grid.delta());
+                        let exact = test_field(CubeSphere::direction(face, a, b));
+                        let kind = !(0..f).contains(&k) as usize;
+                        worst[kind] = worst[kind].max((ring.get(face, i, j) as f64 - exact).abs());
+                    }
+                }
+            }
+            worst
+        };
+        let [coarse, fine] = [16, 32].map(error);
+        for (kind, limit) in [(0, 2e-4), (1, 2e-3)] {
+            assert!(fine[kind] < limit, "{coarse:?} {fine:?}");
+            assert!(fine[kind] < 0.12 * coarse[kind], "{coarse:?} {fine:?}");
+        }
     }
 
     #[test]

@@ -968,7 +968,7 @@ At the close, 2 of 40 calving cells touched connected open ocean on the continen
 
 #### 5D: Dust, sand and chemistry
 
-**State:** Under way since 2026-12-21. [M121](docs/phase-reports/phase-5.md#the-hundred-and-twenty-first-milestone-seasonal-winds-and-grain-thresholds) measures the wind needed to start grains (F451). [M122](docs/phase-reports/phase-5.md#the-hundred-and-twenty-second-milestone-available-dust-and-sand) accounts for grain supply and cover (F452). Next, test transport and deposition on controlled terrain and check the onset of motion before using planetary transport rates (M123).
+**State:** Under way since 2026-12-21. [M121](docs/phase-reports/phase-5.md#the-hundred-and-twenty-first-milestone-seasonal-winds-and-grain-thresholds) measures the wind needed to start grains (F451). [M122](docs/phase-reports/phase-5.md#the-hundred-and-twenty-second-milestone-available-dust-and-sand) accounts for grain supply and cover (F452). [M123](docs/phase-reports/phase-5.md#the-hundred-and-twenty-third-milestone-wind-over-terrain) lets the ground speed, slow and shelter the wind, and carries sand and dust over test terrain (F453 to F456). Next, run it on Mars, Titan, the Earth-like, the airless Moon and one world in between (M124). Then find Titan's organic sand, before judging its dunes.
 
 **Builds:**
 - Aeolian transport: wind stress against the threshold friction speed (Iversen and White 1982); dust stripped where the stress passes it and laid where it does not; wind streaks behind craters; dune fields where sand gathers in basins and crater floors.
