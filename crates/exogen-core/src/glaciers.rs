@@ -1647,8 +1647,7 @@ impl SiaMesh {
                 h_inflow_cap[k] = h_land.min(hf);
             }
         }
-        let l_char = 1.0e5_f64; // 100 km Weertman shelf spreading scale
-        let l_char2 = l_char * l_char;
+        let reach2 = GLACIER_SHELF_REACH * GLACIER_SHELF_REACH;
         let dts = geometric_steps(GLACIER_SHELF_SPAN_YR * YEAR_S, GLACIER_SHELF_STEPS, 1.15);
 
         let frozen_cells: Vec<usize> = (0..n).filter(|&k| sea[k] && sea_frozen[k]).collect();
@@ -1704,7 +1703,7 @@ impl SiaMesh {
                     } else {
                         let up = if hs[a] >= hs[b] { a } else { b };
                         let ew = rheology.weertman_strain_rate(h_up, g_red, t_top[up], t_base);
-                        let d_shelf = (ew * l_char2).min(1.0e4);
+                        let d_shelf = (ew * reach2).min(GLACIER_SHELF_MOST_DIFFUSIVITY);
                         w_diff[ei] = e.geom * d_shelf;
                     }
                 } else {
@@ -1714,7 +1713,7 @@ impl SiaMesh {
                     if sea[other] && !sea_frozen[other] && hs[f_cell] > 1e-3 {
                         let ew =
                             rheology.weertman_strain_rate(hs[f_cell], g_red, t_top[f_cell], t_base);
-                        let d_shelf = (ew * l_char2).min(1.0e4);
+                        let d_shelf = (ew * reach2).min(GLACIER_SHELF_MOST_DIFFUSIVITY);
                         sink_diag[f_cell] += e.geom * d_shelf;
                     }
                 }

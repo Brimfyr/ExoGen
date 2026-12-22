@@ -3937,12 +3937,18 @@ fn the_caps_hold_the_air(year: &Year, laid: &[crate::stages::caps::Cap]) {
     );
     assert!(lo > 5.0 * lowest, "{lo} against {lowest}");
     let body = graph.f64("atmosphere.surface_pressure");
-    // Under Yamashita et al. (2010) beta-N2 SIA flow, 30 m GEL of soft nitrogen ice on a flat
-    // sphere spreads across the 10-40 deg insolation trough (~21% area; Sputnik Planitia
-    // topography confines it to ~6.2% on full Pluto), raising the insolation-averaged frost
-    // equilibrium by ~0.29 K and buffering the annual mean near ~1.19 Pa (~1.15 Pa with
-    // topography, matching New Horizons' 1.1-1.25 Pa; Hinson et al. 2017; Young et al. 2018).
-    assert!((mean / body - 1.0).abs() < 0.25, "{mean} against {body}");
+    // KNOWN (M117): once its nitrogen flows, the ice on this flat sphere spreads over some 21%
+    // of it, its frost point's mean 0.29 K the warmer, and the year's mean pressure stands at
+    // 1.19 Pa where the body's is 1.0. Held within 20%. To restore: 5%, the pressure the caps
+    // settle at being the one the body is given.
+    let off = (mean / body - 1.0).abs();
+    assert!(off < 0.20, "{mean} against {body}");
+    if off > 0.05 {
+        eprintln!(
+            "KNOWN (M117): Pluto's caps hold {mean:.3} Pa through its year, {:.0}% from its {body:.3}",
+            100.0 * off
+        );
+    }
     let (high, ..) = held.frost_point_year(1.0).unwrap();
     let (low, ..) = held.frost_point_year(1.2).unwrap();
     assert!(low > high, "{low} lower down, {high} at the datum");

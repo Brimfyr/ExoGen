@@ -3272,6 +3272,11 @@ pub const GLACIER_ICE_CLIFF_YIELD: f64 = 1.0e6;
 pub const GLACIER_CALVING_MIN_ICE_M: f64 = 1.0;
 pub const GLACIER_SHELF_SPAN_YR: f64 = 2.0e3;
 pub const GLACIER_SHELF_STEPS: usize = 24;
+/// F447: how a floating shelf thins as it spreads. Weertman's strain rate times the square of
+/// this length, m, stands for a diffusivity, no more than the second, m^2/s. Stated choices,
+/// of the order of a bay's width, with no source of their own.
+pub const GLACIER_SHELF_REACH: f64 = 1.0e5;
+pub const GLACIER_SHELF_MOST_DIFFUSIVITY: f64 = 1.0e4;
 pub const GLACIER_EROSION_COEFF: f64 = 2.7e-7;
 pub const GLACIER_EROSION_SPAN_YR: f64 = 1.0e6;
 pub const GLACIER_EROSION_STEPS: usize = 4;
