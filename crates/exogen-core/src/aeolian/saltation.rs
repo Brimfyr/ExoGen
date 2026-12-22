@@ -13,11 +13,14 @@
 //! from bedload in water to Pluto, and checked them against sand, snow and gravel. One
 //! pair of laws therefore serves every body here.
 //!
-//! Between the thresholds, motion depends on what the wind did last. Gusts and lulls of
-//! the turbulence near the ground settle how often it is moving.
+//! Between the thresholds, motion depends on what the wind did last. Gusts and lulls settle
+//! how often it is moving. By day the ground's heat makes them stronger (F458).
+//!
+//! Sand that arrives already moving needs only the lighter wind (F459). So a wind must start
+//! grains somewhere, in a gust or over a crest, and the ground downwind keeps them going.
 
 use super::Grain;
-use crate::constants::{GAS_CONSTANT, WIND_REFERENCE_HEIGHT};
+use crate::constants::{GAS_CONSTANT, VON_KARMAN, WIND_REFERENCE_HEIGHT};
 use std::f64::consts::PI;
 
 /// The least friction speed that sustains motion, and its grain size, in units of the fall
@@ -29,17 +32,33 @@ const LIGHTEST: (f64, f64) = (18.0, 2.3);
 /// Uphill the wind must also lift the layer, downhill its weight helps.
 const LAYER_FRICTION: f64 = 0.63;
 
-/// Standard deviation of the along-wind speed in units of friction speed, over open ground
-/// without convection. Measured values lie between 2 and 3.
-const TURBULENCE: f64 = 2.4;
+/// F458. Spread of the wind's speed near the ground (Panofsky et al. 1977): its cube is the
+/// first times the friction speed's plus the second times the convection's. The second is
+/// their 0.5 (z/L) with von Karman's constant, w*³ being u*³ z / (0.4 L).
+const TURBULENCE: (f64, f64) = (12.0, 0.5 * VON_KARMAN);
+
+/// F459. Scatter of measured starting thresholds about F457's law, as a logarithm: a factor
+/// of 1.17 either way over the same 339 runs. Beds differ, so a start is a matter of odds.
+const SCATTER: f64 = 0.16;
+
+/// F459. Below this share of the time, sand that arrives counts as come to rest.
+const FADED: f64 = 0.01;
+
+/// F459. A gust that could start sand is an eddy this wide, m. Only the logarithm counts:
+/// ten times the width moves the lightest wind that starts sand by some 3 percent.
+const GUST: f64 = 100.0;
+/// F459. The ground one stretch of wind blows over at a time, m²: a square 100 km wide. The
+/// odds of a start are for such a stretch, whatever the size of a cell.
+const FETCH: f64 = 1e10;
 
 /// The air about the grains.
 #[derive(Clone, Copy, Debug)]
 pub struct Medium {
     pub gravity: f64,
-    /// kg/m³ and Pa s.
+    /// kg/m³, Pa s and K.
     pub density: f64,
     pub viscosity: f64,
+    pub temperature: f64,
     /// Distance between molecular collisions, m. Fine grains slip through thin air.
     pub free_path: f64,
 }
@@ -61,6 +80,7 @@ impl Medium {
             gravity,
             density: pressure / rt,
             viscosity,
+            temperature,
             free_path: viscosity / pressure * (PI * rt / 2.0).sqrt(),
         })
     }
@@ -87,6 +107,118 @@ fn activity(mean: f64, sigma: f64, start: f64, stop: f64) -> f64 {
     (above + from_start * (below(a) - below(b))).clamp(0.0, 1.0)
 }
 
+/// Means over a Gaussian signal of what it does above `floor`: how often it is there, and
+/// the integrals of u² - floor² and of its square.
+fn over(mean: f64, sigma: f64, floor: f64) -> [f64; 3] {
+    let f2 = floor * floor;
+    if sigma <= 0.0 {
+        let gain = mean * mean - f2;
+        return if mean > floor {
+            [1.0, gain, gain * gain]
+        } else {
+            [0.0; 3]
+        };
+    }
+    let z = (floor - mean) / sigma;
+    // One moment in a billion.
+    if z > 6.0 {
+        return [0.0; 3];
+    }
+    // Moments of u above the floor, each from the two before it.
+    let edge = sigma * (-0.5 * z * z).exp() / (2.0 * PI).sqrt();
+    let s2 = sigma * sigma;
+    let m0 = 1.0 - below(z);
+    let m1 = mean * m0 + edge;
+    let m2 = mean * m1 + s2 * m0 + edge * floor;
+    let m3 = mean * m2 + 2.0 * s2 * m1 + edge * f2;
+    let m4 = mean * m3 + 3.0 * s2 * m2 + edge * f2 * floor;
+    [
+        m0,
+        (m2 - f2 * m0).max(0.0),
+        (m4 - 2.0 * f2 * m2 + f2 * f2 * m0).max(0.0),
+    ]
+}
+
+/// F459. The share of beds that keep sand moving once it arrives, in a wind of this mean:
+/// those whose own sustaining threshold lies below it. Beds scatter as much about this
+/// threshold as about the other.
+fn sustaining(mean: f64, stop: f64) -> f64 {
+    below((mean / stop).ln() / SCATTER)
+}
+
+/// A wind near the ground, by its friction speeds in m/s.
+#[derive(Clone, Copy, Debug)]
+pub struct Blow {
+    pub mean: f64,
+    /// Standard deviation of its gusts.
+    pub gusts: f64,
+    /// Rise of the ground along it, m/m.
+    pub climb: f64,
+    /// How many gusts the ground meets while this wind blows.
+    pub trials: f64,
+}
+
+impl Blow {
+    /// A mean friction speed `mean` over ground of drag coefficient `drag` at the reference
+    /// height, with convection of speed `lift` m/s above it.
+    pub fn new(mean: f64, drag: f64, lift: f64, climb: f64) -> Self {
+        let (shear, heat) = TURBULENCE;
+        Self {
+            mean,
+            gusts: drag.sqrt() * (shear * mean.powi(3) + heat * lift.max(0.0).powi(3)).cbrt(),
+            climb,
+            trials: 1.0,
+        }
+    }
+
+    /// Blowing for `time` s. A gust lasts as long as it takes to blow past, and a Gaussian
+    /// signal passes its mean upward once in 2 pi such times (Rice 1944).
+    pub fn lasting(self, time: f64, drag: f64) -> Self {
+        let speed = (self.mean + self.gusts) / drag.sqrt();
+        Self {
+            trials: (FETCH / (GUST * GUST) * time * speed / (2.0 * PI * GUST)).max(1.0),
+            ..self
+        }
+    }
+}
+
+/// What a wind does to a bed of one grain size, averaged over its gusts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Drift {
+    /// kg/m/s of sand along the wind from grains it starts itself, and how much more passes
+    /// where grains arrive already moving.
+    pub flux: [f64; 2],
+    /// The same two for sand moved either way along the wind, which raises the dust.
+    pub stir: [f64; 2],
+    /// The odds that a gust starts sand somewhere on this ground while the wind blows.
+    pub start: f64,
+    /// Whether motion that arrives lives on here.
+    pub keeps: bool,
+    /// How fast a grain in reach of the wind gets along, m/s, its rests included.
+    pub pace: f64,
+}
+
+impl Drift {
+    /// Two winds that take turns, each half the time.
+    pub fn or(self, other: Self) -> Self {
+        let mean = |a: [f64; 2], b: [f64; 2]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+        Self {
+            flux: mean(self.flux, other.flux),
+            stir: mean(self.stir, other.stir),
+            start: self.start.max(other.start),
+            keeps: self.keeps || other.keeps,
+            pace: 0.5 * (self.pace + other.pace),
+        }
+    }
+}
+
+/// The friction speeds that start and sustain a grain, m/s.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub start: f64,
+    pub stop: f64,
+}
+
 impl Grain {
     /// Grains' weight in the air, per unit mass, and their density relative to it.
     fn buoyancy(self, air: &Medium) -> Option<(f64, f64)> {
@@ -111,40 +243,54 @@ impl Grain {
         Some(dense.sqrt() * LIGHTEST.1 * (g * nu).cbrt() * x.max(1.0 / x).sqrt())
     }
 
-    /// Sand carried across each metre of width by a steady friction speed `u` in m/s,
-    /// kg/m/s, once the flow is full of grains. `climb` is the rise of the ground along the
-    /// wind. Equation 3.19 of the same paper, with the slope as in Pähtz et al. (2021).
-    fn full_flux(self, air: &Medium, u: f64, stop: f64, climb: f64) -> f64 {
-        let Some((g, s)) = self.buoyancy(air) else {
-            return 0.0;
-        };
-        let grade = 1.0 + climb / LAYER_FRICTION;
-        let shields = |u: f64| u * u / (s * g * self.diameter_m);
-        let excess = shields(u) / grade - shields(stop);
-        if grade <= 0.0 || excess <= 0.0 {
-            return 0.0;
-        }
-        let dense = 1.0 / (1.0 + (10.0 / s).sqrt());
-        self.density_kg_m3
-            * (g * self.diameter_m.powi(3)).sqrt()
-            * s.cbrt()
-            * grade.sqrt()
-            * (1.7 * excess + 13.0 * dense * excess * excess)
+    /// Both thresholds on level ground. Air too thin for F451's law starts nothing.
+    pub fn limits(self, air: &Medium) -> Option<Limits> {
+        Some(Limits {
+            stop: self.cessation(air)?,
+            start: self
+                .threshold(air.gravity, air.density, air.viscosity)
+                .unwrap_or(f64::INFINITY),
+        })
     }
 
-    /// Mean sand flux, kg/m/s, under the mean friction speed `u` over ground of drag
-    /// coefficient `drag` at the reference height. Zero wherever F451 has no threshold.
-    pub fn flux(self, air: &Medium, u: f64, drag: f64, climb: f64) -> f64 {
-        let (Some(start), Some(stop)) = (
-            self.threshold(air.gravity, air.density, air.viscosity),
-            self.cessation(air),
-        ) else {
-            return 0.0;
+    /// What the wind `blow` does to a bed of this grain. The same slope weighs on grains at
+    /// rest and in motion.
+    pub fn drift(self, air: &Medium, limits: Limits, blow: Blow) -> Drift {
+        let grade = 1.0 + blow.climb / LAYER_FRICTION;
+        let Some((g, s)) = self.buoyancy(air).filter(|_| grade > 0.0) else {
+            return Drift::default();
         };
-        // The same slope weighs on grains at rest and in motion.
-        let grade = (1.0 + climb / LAYER_FRICTION).max(0.0).sqrt();
-        let sigma = TURBULENCE * drag.sqrt() * u;
-        activity(u, sigma, start * grade, stop * grade) * self.full_flux(air, u, stop, climb)
+        let steep = grade.sqrt();
+        let (start, stop) = (limits.start * steep, limits.stop * steep);
+        let [able, one, two] = over(blow.mean, blow.gusts, stop);
+        if able <= 0.0 {
+            return Drift::default();
+        }
+        // Gusts can blow against a light wind.
+        let [_, back, back2] = over(-blow.mean, blow.gusts, stop);
+        // Equation 3.19 of Pähtz et al. (2023), kg/m/s, by the excess of the Shields number
+        // over the sustaining one and by its square, with the slope as in Pähtz et al. (2021).
+        let shields = (s * g * self.diameter_m * grade).recip();
+        let dense = 1.0 / (1.0 + (10.0 / s).sqrt());
+        let scale =
+            self.density_kg_m3 * (g * self.diameter_m.powi(3) * grade).sqrt() * s.cbrt() * shields
+                / able;
+        let rate = |one: f64, two: f64| scale * (1.7 * one + 13.0 * dense * two * shields);
+        let (along, against) = (rate(one, two), rate(back, back2));
+        let own = activity(blow.mean, blow.gusts, start, stop).min(able);
+        let kept = able * sustaining(blow.mean, stop);
+        let more = (kept - own).max(0.0);
+        // The strongest of so many gusts, against beds that start sooner or later.
+        let strongest = blow.mean + blow.gusts * (2.0 * blow.trials.ln()).sqrt();
+        Drift {
+            flux: [own, more].map(|m| m * (along - against)),
+            stir: [own, more].map(|m| m * (along + against)),
+            start: below((strongest / start).ln() / SCATTER),
+            keeps: kept > FADED,
+            // The first term of the flux is the moving mass, its excess stress over its
+            // friction and weight, times this speed.
+            pace: 1.7 * LAYER_FRICTION * s.cbrt() * (g * self.diameter_m).sqrt() * (own + more),
+        }
     }
 
     /// Fall through still air, m/s: Stokes with slip, and the drag of a sphere at larger
@@ -266,14 +412,79 @@ pub(crate) mod tests {
         assert!((activity(0.75, 0.1, 1.0, 0.5) - 0.5).abs() < 1e-12);
     }
 
+    /// Sand along the wind where grains arrive already moving, and by its own starts.
+    fn passing(grain: Grain, air: &Medium, blow: Blow) -> [f64; 2] {
+        let [own, more] = grain.drift(air, grain.limits(air).unwrap(), blow).flux;
+        [own + more, own]
+    }
+
+    fn level(u: f64) -> Blow {
+        Blow::new(u, drag_of(LAND_ROUGHNESS), 0.0, 0.0)
+    }
+
+    #[test]
+    fn gusts_add_up_as_a_sum_over_their_speeds() {
+        for (mean, sigma, floor) in [
+            (0.4, 0.1, 0.3),
+            (0.2, 0.1, 0.4),
+            (-0.1, 0.2, 0.3),
+            (0.6, 0.05, 0.3),
+            (0.0, 0.3, 0.1),
+        ] {
+            const N: usize = 400_000;
+            let width = 20.0 * sigma / N as f64;
+            let mut sum = [0.0; 3];
+            for i in 0..N {
+                let u = mean - 10.0 * sigma + (i as f64 + 0.5) * width;
+                if u > floor {
+                    let odds = (-0.5 * ((u - mean) / sigma).powi(2)).exp()
+                        / (sigma * (2.0 * PI).sqrt())
+                        * width;
+                    let gain = u * u - floor * floor;
+                    for (s, v) in sum.iter_mut().zip([1.0, gain, gain * gain]) {
+                        *s += odds * v;
+                    }
+                }
+            }
+            for (a, b) in over(mean, sigma, floor).into_iter().zip(sum) {
+                assert!(
+                    (a - b).abs() < 1e-4 * b.max(1e-6),
+                    "{mean} {floor}: {a} {b}"
+                );
+            }
+        }
+        assert_eq!(over(0.5, 0.0, 0.3), [1.0, 0.16, 0.16 * 0.16]);
+        assert_eq!(over(0.3, 0.0, 0.5), [0.0; 3]);
+    }
+
+    /// Panofsky et al. (1977): 2.3 friction speeds in a neutral wind, 0.58 of the
+    /// convection's own speed in still air.
+    #[test]
+    fn the_day_s_heat_strengthens_the_gusts() {
+        let drag = drag_of(LAND_ROUGHNESS);
+        let spread = |u: f64, lift: f64| Blow::new(u, drag, lift, 0.0).gusts / drag.sqrt();
+        assert!((spread(0.3, 0.0) / 0.3 - 2.289).abs() < 0.001);
+        assert!((spread(0.0, 2.0) / 2.0 - 0.585).abs() < 0.001);
+        assert!(spread(0.3, 2.0) > spread(0.3, 1.0) && spread(0.3, 1.0) > spread(0.3, 0.0));
+        // A longer wind meets rarer gusts.
+        let blow = Blow::new(0.3, drag, 0.0, 0.0);
+        let (short, long) = (blow.lasting(1e4, drag), blow.lasting(1e6, drag));
+        assert!((long.trials / short.trials - 100.0).abs() < 1e-9);
+    }
+
     #[test]
     fn the_flux_agrees_with_field_laws_on_earth_and_grows_from_zero() {
-        let (grain, air, drag) = (sand(200.0, 2650.0), earth(), drag_of(LAND_ROUGHNESS));
+        let (grain, air) = (sand(200.0, 2650.0), earth());
         let stop = grain.cessation(&air).unwrap();
         for u in [0.3, 0.4, 0.5, 0.6] {
             // Kok et al. (2012), eq. 2.34, fitted to Earth's sand: C (rho/g) u_t (u² - u_t²).
             let field = 5.0 * air.density / air.gravity * stop * (u * u - stop * stop);
-            let q = grain.flux(&air, u, drag, 0.0);
+            // A steady wind, as the law and the simulations behind ours have it.
+            let steady = Blow {
+                gusts: 0.0,
+                ..level(u)
+            };
+            let [q, _] = passing(grain, &air, steady);
             assert!(q / field > 0.6 && q / field < 2.0, "{u}: {q} {field}");
         }
         for (grain, air) in [
@@ -281,28 +492,51 @@ pub(crate) mod tests {
             (sand(125.0, 3000.0), mars()),
             (sand(200.0, 1000.0), titan()),
         ] {
-            let stop = grain.cessation(&air).unwrap();
-            let start = grain
-                .threshold(air.gravity, air.density, air.viscosity)
-                .unwrap();
-            let mut last = 0.0;
+            let limits = grain.limits(&air).unwrap();
+            let mut last = [0.0; 2];
             for i in 0..=200 {
-                let u = 2.0 * start * i as f64 / 200.0;
-                let q = grain.flux(&air, u, drag, 0.0);
-                assert!(q >= last, "{grain:?} {u}: {q} {last}");
-                assert!(u > stop || q == 0.0);
+                let u = 2.0 * limits.start * i as f64 / 200.0;
+                let q = passing(grain, &air, level(u));
+                assert!(q[0] >= last[0] && q[1] >= last[1] && q[0] >= q[1]);
                 last = q;
             }
-            // Midway between the two thresholds gusts keep it going about half the time.
-            let mid = 0.5 * (start + stop);
-            let share = grain.flux(&air, mid, drag, 0.0) / grain.full_flux(&air, mid, stop, 0.0);
-            assert!((share - 0.5).abs() < 0.02, "{grain:?}: {share}");
+            // Far below the sustaining threshold no gust reaches it.
+            assert_eq!(passing(grain, &air, level(0.3 * limits.stop)), [0.0; 2]);
         }
         for density in [2.6, 2700.0] {
             // Heavier air than grain, or none at all.
             let odd = Medium { density, ..air };
-            assert_eq!(sand(200.0, 2.0).flux(&odd, 1.0, drag, 0.0), 0.0);
+            assert!(sand(200.0, 2.0).limits(&odd).is_none());
         }
+    }
+
+    /// F459. A wind between the thresholds moves what arrives moving, not what lies still.
+    #[test]
+    fn sand_that_arrives_moving_keeps_moving_in_a_lighter_wind() {
+        assert_eq!(sustaining(0.3, 0.3), 0.5);
+        assert!(sustaining(0.3 * 1.17, 0.3) > 0.83 && sustaining(0.3 / 1.17, 0.3) < 0.17);
+        let (grain, air) = (sand(125.0, 3000.0), mars());
+        let limits = grain.limits(&air).unwrap();
+        assert!(limits.start > 3.5 * limits.stop);
+        let light = grain.drift(&air, limits, level(1.8 * limits.stop));
+        assert!(light.keeps && light.start < 1e-5);
+        assert!(light.flux[0] < 1e-9 * light.flux[1] && light.flux[1] > 0.0);
+        // Below the sustaining threshold what arrives comes to rest.
+        let weak = grain.drift(&air, limits, level(0.6 * limits.stop));
+        assert!(!weak.keeps && weak.flux[1] < 1e-6 * light.flux[1]);
+        // Above the starting threshold arrivals change little.
+        let strong = grain.drift(&air, limits, level(1.1 * limits.start));
+        assert!(strong.start > 0.7 && strong.flux[1] < 0.05 * strong.flux[0]);
+        // Air too thin for F451 starts nothing, yet keeps what arrives.
+        let thin = Medium::new(0.62, 1e-3, 0.028, 40.0, 3e-6).unwrap();
+        let limits = grain.limits(&thin).unwrap();
+        assert!(limits.start.is_infinite());
+        let faint = grain.drift(&thin, limits, level(2.0 * limits.stop));
+        assert!(faint.start == 0.0 && faint.flux[0] == 0.0 && faint.flux[1] > 0.0);
+        // Light winds and strong convection: gusts blow both ways and mostly cancel.
+        let calm = Blow::new(0.02, drag_of(LAND_ROUGHNESS), 9.0, 0.0);
+        let d = grain.drift(&air, grain.limits(&air).unwrap(), calm);
+        assert!(d.flux[0] + d.flux[1] < 0.3 * (d.stir[0] + d.stir[1]));
     }
 
     #[test]
@@ -311,15 +545,24 @@ pub(crate) mod tests {
         let mut last = f64::INFINITY;
         for i in -5..=12 {
             let climb = 0.05 * i as f64;
-            let q = grain.flux(&air, 0.45, drag, climb);
+            let [q, _] = passing(grain, &air, Blow::new(0.45, drag, 0.0, climb));
             assert!(q < last && q > 0.0, "{climb}: {q} {last}");
             last = q;
         }
         // Iversen & Rasmussen's form: the threshold's square grows as 1 + climb / 0.63.
-        let stop = grain.cessation(&air).unwrap();
-        let limit = stop * (1.0f64 + 0.3 / 0.63).sqrt();
-        assert_eq!(grain.full_flux(&air, 0.999 * limit, stop, 0.3), 0.0);
-        assert!(grain.full_flux(&air, 1.001 * limit, stop, 0.3) > 0.0);
+        let limits = grain.limits(&air).unwrap();
+        let edge = limits.stop * (1.0f64 + 0.3 / 0.63).sqrt();
+        for (u, moves) in [(0.999 * edge, false), (1.001 * edge, true)] {
+            let steady = Blow {
+                gusts: 0.0,
+                ..Blow::new(u, drag, 0.0, 0.3)
+            };
+            let d = grain.drift(&air, limits, steady);
+            assert_eq!((d.flux[1] > 0.0, d.keeps), (moves, moves));
+        }
+        // Too steep a descent for the layer to rest on at all is left to slope failure.
+        let cliff = grain.drift(&air, limits, Blow::new(0.45, drag, 0.0, -0.7));
+        assert_eq!(cliff, Drift::default());
     }
 
     #[test]

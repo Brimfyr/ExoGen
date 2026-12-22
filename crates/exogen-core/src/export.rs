@@ -2493,6 +2493,24 @@ pub fn export(
     ] {
         stage_outputs.insert(name.to_string(), value);
     }
+    // F461. Masses in kg over the body, thicknesses of solid in m.
+    if let Some(w) = out.wind_pass {
+        for (name, value) in [
+            ("wind_pass_years", w.years),
+            ("wind_pass_dust_laid_kg", w.sorted[0]),
+            ("wind_pass_fine_sand_laid_kg", w.sorted[1]),
+            ("wind_pass_coarse_sand_laid_kg", w.sorted[2]),
+            ("wind_pass_fine_sand_carried_kg", w.carried[0]),
+            ("wind_pass_coarse_sand_carried_kg", w.carried[1]),
+            ("wind_pass_dust_raised_kg", w.raised),
+            ("wind_pass_thickest_dust_m", w.deepest[0]),
+            ("wind_pass_thickest_sand_m", w.deepest[1]),
+            ("wind_pass_slumped_m3", w.slumped_m3),
+            ("wind_pass_short_of_rest", w.short),
+        ] {
+            stage_outputs.insert(name.to_string(), value);
+        }
+    }
     if let Some(g) = out.glacial_erosion {
         stage_outputs.insert("glacial_erosion_cut_km3".to_string(), g.cut_km3);
         stage_outputs.insert(
@@ -2858,8 +2876,9 @@ fn export_grains(
 ) -> Result<BTreeMap<String, f64>, ExportError> {
     use rayon::prelude::*;
 
-    const CHANNELS: [(&str, &str); 10] = [
+    const CHANNELS: [(&str, &str); 11] = [
         ("deposited_dust", "source, segregated surface dust"),
+        ("deposited_sand", "source, sand sorted by the wind"),
         ("sediment", "source, fines and sand within loose regolith"),
         (
             "weathered",
@@ -2875,12 +2894,12 @@ fn export_grains(
     ];
     const CHUNK: usize = 4096;
     let grid = out.grid;
-    let mut cells = vec![[0.0f32; 10]; grid.cell_count()];
-    let partials: Vec<[f64; 10]> = cells
+    let mut cells = vec![[0.0f32; CHANNELS.len()]; grid.cell_count()];
+    let partials: Vec<[f64; CHANNELS.len()]> = cells
         .par_chunks_mut(CHUNK)
         .enumerate()
         .map(|(block, cells)| {
-            let mut sum = [0.0; 10];
+            let mut sum = [0.0; CHANNELS.len()];
             for (offset, cell) in cells.iter_mut().enumerate() {
                 let k = block * CHUNK + offset;
                 let area = grid.cell_area(grid.cell(k)) * radius * radius;
@@ -2924,7 +2943,7 @@ fn export_grains(
         &CHANNELS.map(|(name, _)| name),
         &planes,
     )?;
-    let units = "kg/m² of total area, annual mean cover (F452). Deposited dust + sediment + weathered = dust + fine sand + coarse sand + wet + frozen + submerged + buried. Wind activity is separate.";
+    let units = "kg/m² of total area, annual mean cover (F452), after the wind's pass (F461). Deposited dust + deposited sand + sediment + weathered = dust + fine sand + coarse sand + wet + frozen + submerged + buried. Wind activity is separate.";
     maps.insert(
         "grain_supply".into(),
         MapInfo {

@@ -120,7 +120,7 @@ const DIRECTIONS: [(i32, i32); 8] = [
 
 /// Edge lengths and areas repeat on all six faces. Keep one face and the seam
 /// pairs. The four sides carry diffusive flux. Diagonals also constrain failure.
-pub(super) struct Mesh {
+pub(crate) struct Mesh {
     grid: CubeSphere,
     area: Vec<f64>,
     edges: Vec<[Edge; 4]>,
@@ -376,6 +376,68 @@ impl Mesh {
         budget
     }
 
+    /// F461. Let loose layers lying on firm `ground` slide where they stand steeper than
+    /// repose. Each of the `loose` layers, in m, gives its share of what slides. The ground
+    /// itself keeps its shape. Returns the volume moved, m³, counting each crossing.
+    pub(crate) fn slump<const N: usize>(&self, ground: &[f64], loose: &mut [Vec<f64>; N]) -> f64 {
+        const TOLERANCE: f64 = 1.0e-5;
+        if self.scale <= 0.0 {
+            return 0.0;
+        }
+        let depth = |loose: &[Vec<f64>; N], k: usize| loose.iter().map(|l| l[k]).sum::<f64>();
+        let grid = self.grid;
+        let mut moved = 0.0;
+        let mut active: VecDeque<usize> = VecDeque::new();
+        let mut queued = vec![false; ground.len()];
+        self.pairs(true, |i, j, e| {
+            let (a, b) = (ground[i] + depth(loose, i), ground[j] + depth(loose, j));
+            let high = if a > b { i } else { j };
+            if (a - b).abs() > e.rise * (1.0 + TOLERANCE) && depth(loose, high) > 0.0 && !queued[i]
+            {
+                active.push_back(i);
+                queued[i] = true;
+            }
+        });
+        while let Some(i) = active.pop_front() {
+            queued[i] = false;
+            let c = grid.cell(i);
+            let here = grid.center(c);
+            for (di, dj) in DIRECTIONS {
+                let Some(other) = adjacent(grid, c, di, dj) else {
+                    continue;
+                };
+                let j = grid.index(other);
+                let dh = ground[i] + depth(loose, i) - ground[j] - depth(loose, j);
+                let allowed = self.rise_per_rad * arc(here, grid.center(other));
+                if dh.abs() <= allowed * (1.0 + TOLERANCE) {
+                    continue;
+                }
+                let (from, to) = if dh > 0.0 { (i, j) } else { (j, i) };
+                let have = depth(loose, from);
+                let (a, b) = (self.area(from), self.area(to));
+                let volume = ((dh.abs() - allowed) / (a.recip() + b.recip())).min(have * a);
+                // A film too thin to matter would keep steep rock in the queue.
+                if volume <= 1e-9 * a {
+                    continue;
+                }
+                let share = volume / (have * a);
+                for layer in loose.iter_mut() {
+                    let part = layer[from] * share;
+                    layer[from] -= part;
+                    layer[to] += part * a / b;
+                }
+                moved += volume;
+                for k in [i, j] {
+                    if !queued[k] {
+                        queued[k] = true;
+                        active.push_back(k);
+                    }
+                }
+            }
+        }
+        moved
+    }
+
     /// Project an oversteep pair onto repose at constant volume. Revisit both
     /// ends until their neighbours are stable. Only unstable fronts need a
     /// queue, even on a fine grid. Order is fixed independently of Rayon.
@@ -578,5 +640,57 @@ mod tests {
         );
         assert_eq!(b.cut, 0.0);
         assert_eq!(ground.bedrock.as_slice()[0], peak);
+    }
+
+    /// F461. Sand heaped over a cliff's foot and over a face corner slides to repose,
+    /// layer by layer in its own shares, and the rock beneath stays as it was.
+    #[test]
+    fn loose_layers_slide_to_repose_over_firm_ground() {
+        let grid = CubeSphere::new(48);
+        let radius = 50e3;
+        let mesh = Mesh::build(grid, radius, 1.0, 0.0);
+        let corner = CubeSphere::direction(0, 0.76, 0.76);
+        let n = grid.cell_count();
+        let ground: Vec<f64> = (0..n)
+            .map(|k| {
+                let d = grid.center(grid.cell(k));
+                // Rock steeper than repose, and bare.
+                if d[2] < -0.5 { 4000.0 } else { 0.0 }
+            })
+            .collect();
+        let heap = |k: usize| {
+            let away = arc(corner, grid.center(grid.cell(k))) * radius;
+            // A sheet a metre thick over all, the cliff's edge included.
+            (3000.0 - 0.9 * away).max(1.0)
+        };
+        let mut loose = [
+            (0..n).map(|k| 0.25 * heap(k)).collect::<Vec<f64>>(),
+            (0..n).map(|k| 0.75 * heap(k)).collect(),
+        ];
+        let volume = |l: &[Vec<f64>; 2]| -> [f64; 2] {
+            l.each_ref()
+                .map(|l| (0..n).map(|k| l[k] * mesh.area(k)).sum())
+        };
+        let before = volume(&loose);
+        assert!(mesh.slump(&ground, &mut loose) > 0.01 * (before[0] + before[1]));
+        for (a, b) in volume(&loose).iter().zip(before) {
+            assert!((a / b - 1.0).abs() < 1e-12, "{a} {b}");
+        }
+        let top = |k: usize| ground[k] + loose[0][k] + loose[1][k];
+        mesh.pairs(true, |i, j, e| {
+            let high = if top(i) > top(j) { i } else { j };
+            let steep = (top(i) - top(j)).abs() > e.rise * 1.001;
+            assert!(!steep || loose[0][high] + loose[1][high] < 1e-6);
+        });
+        for (a, b) in loose[0].iter().zip(&loose[1]) {
+            assert!((3.0 * a - b).abs() < 1e-9 * (1.0 + b));
+        }
+        // A cliff sheds the sand it has and no more.
+        assert!(loose.iter().flatten().all(|&h| h >= 0.0));
+        assert!((0..n).any(|k| ground[k] > 0.0 && loose[0][k] < 1e-6));
+        // Settled heaps stay put.
+        let settled = loose.clone();
+        assert_eq!(mesh.slump(&ground, &mut loose), 0.0);
+        assert!(settled == loose);
     }
 }

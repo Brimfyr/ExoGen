@@ -386,7 +386,7 @@ pub struct Summary {
 /// mode. A cubic B-spline between these means keeps the weights positive
 /// and the first two derivatives continuous across climate grid lines.
 /// Fold both operations into one stencil about floor(x), offsets -2..=3.
-fn lift_weights(f: f64) -> [f64; 6] {
+pub(crate) fn lift_weights(f: f64) -> [f64; 6] {
     let g = 1.0 - f;
     let a = g * g * g / 6.0;
     let b = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;

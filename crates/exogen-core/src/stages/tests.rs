@@ -80,8 +80,8 @@ fn check_grain_inventory(body: &Body) {
         let column = out.grain_column(k);
         let budget = column.budget();
         assert!(budget.iter().all(|m| m.is_finite() && *m >= 0.0));
-        let source: f64 = budget[..3].iter().sum();
-        let held_and_free: f64 = budget[3..].iter().sum();
+        let source: f64 = budget[..4].iter().sum();
+        let held_and_free: f64 = budget[4..].iter().sum();
         assert!((source - held_and_free).abs() < 1e-10 * source.max(1.0));
         let sea = out.layers.liquid.as_slice()[k] > 0.0;
         let lake = out
@@ -89,13 +89,49 @@ fn check_grain_inventory(body: &Body) {
             .as_ref()
             .is_some_and(|r| r.lakes.as_slice()[k] > 0.0);
         if sea || lake {
-            assert_eq!(budget[3..8], [0.0; 5]);
+            assert_eq!(budget[4..9], [0.0; 5]);
         } else {
-            assert_eq!(budget[8], 0.0);
+            assert_eq!(budget[9], 0.0);
         }
         mass += source * out.grid.cell_area(out.grid.cell(k));
     }
     assert!(mass > 0.0);
+}
+
+/// F461 on a finished world. Grains are moved, not made. The layers it leaves add up to the
+/// height it reports, and nothing lies steeper than it can stand.
+fn check_wind_pass(body: &Body) {
+    let out = &body.out.finish;
+    let pass = out.wind_pass.expect("a year of wind");
+    println!("{pass:?}");
+    assert!(pass.unbalanced.abs() < 1e-9, "{pass:?}");
+    assert!(pass.short <= 1e-3, "{pass:?}");
+    assert!(pass.taken.iter().all(|&m| m >= 0.0) && pass.taken[0] > 0.0);
+    let height = out.layers.height();
+    assert_eq!(height.as_slice(), out.height.as_slice());
+    let loose = |k: usize| {
+        out.layers.dust.as_slice()[k]
+            + out.layers.sand[0].as_slice()[k]
+            + out.layers.sand[1].as_slice()[k]
+    };
+    let radius = body.graph.f64("body.radius");
+    let repose = REPOSE_SLOPE_DEG.to_radians().tan();
+    for k in 0..out.grid.cell_count() {
+        assert!(loose(k).is_finite() && loose(k) >= 0.0);
+        if loose(k) < 1.0 {
+            continue;
+        }
+        let c = out.grid.cell(k);
+        for (di, dj) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+            let q = out.grid.neighbor(c, di, dj);
+            let run = crate::geom::angle_between(out.grid.center(c), out.grid.center(q)) * radius;
+            let drop = (height.as_slice()[k] - height.as_slice()[out.grid.index(q)]) as f64;
+            assert!(
+                drop <= repose * run * 1.001 + 0.5,
+                "{k}: {drop} m over {run}"
+            );
+        }
+    }
 }
 
 /// F451 at the real cycle's places, including the windless control below.
@@ -140,6 +176,7 @@ fn mars_s_body() {
     crate::testkit::checks(&[
         ("seasonal_grain_winds: Mars", &|| check_grain_winds(&body)),
         ("grain_inventory: Mars", &|| check_grain_inventory(&body)),
+        ("the_wind_s_pass: Mars", &|| check_wind_pass(&body)),
         ("mars_raises_a_rise_with_shields_and_a_canyon", &|| {
             mars_raises_a_rise_with_shields_and_a_canyon(&body)
         }),
@@ -320,6 +357,10 @@ fn the_moon_the_earth_like_and_mercury() {
             check_grain_inventory(&earth);
             check_grain_inventory(&moon);
         }),
+        ("the_wind_s_pass: Earth and Moon", &|| {
+            check_wind_pass(&earth);
+            assert!(moon.out.finish.wind_pass.is_none());
+        }),
         ("seasonal_grain_winds: Earth and Moon", &|| {
             check_grain_winds(&earth);
             assert!(matches!(
@@ -419,6 +460,7 @@ fn titan_s_body() {
     crate::testkit::checks(&[
         ("seasonal_grain_winds: Titan", &|| check_grain_winds(&body)),
         ("grain_inventory: Titan", &|| check_grain_inventory(&body)),
+        ("the_wind_s_pass: Titan", &|| check_wind_pass(&body)),
         (
             "the_year_s_lakes_stand_where_the_finish_s_do: Titan",
             &|| the_year_s_lakes_stand_where_the_finish_s_do("Titan", &body),

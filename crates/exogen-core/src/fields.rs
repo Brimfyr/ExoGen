@@ -245,6 +245,8 @@ pub struct LayerSet {
     pub bedrock: Field<f32>,
     pub regolith: Field<f32>,
     pub dust: Field<f32>,
+    /// Sand the wind has sorted and laid down (F460), finer then coarser, m of solid.
+    pub sand: [Field<f32>; 2],
     pub ice: Field<f32>,
     pub liquid: Field<f32>,
     pub crust_thickness: Field<f32>,
@@ -309,6 +311,7 @@ impl LayerSet {
             bedrock: Field::new(grid),
             regolith: Field::new(grid),
             dust: Field::new(grid),
+            sand: [Field::new(grid), Field::new(grid)],
             ice: Field::new(grid),
             liquid: Field::new(grid),
             crust_thickness: Field::new(grid),
@@ -332,6 +335,16 @@ impl LayerSet {
         }
     }
 
+    /// The layers a grain column reads (F452), without the rest.
+    pub(crate) fn clone_ground(&self) -> Self {
+        Self {
+            bedrock: self.bedrock.clone(),
+            regolith: self.regolith.clone(),
+            surface_age: self.surface_age.clone(),
+            ..Self::new(self.grid)
+        }
+    }
+
     /// Solid surface height: bedrock plus loose and frozen layers.
     pub fn height(&self) -> Field<f32> {
         let mut h = self.bedrock.clone();
@@ -340,10 +353,11 @@ impl LayerSet {
             self.dust.as_slice(),
             self.ice.as_slice(),
         );
+        let [fine, coarse] = self.sand.each_ref().map(Field::as_slice);
         h.as_mut_slice()
             .par_iter_mut()
             .enumerate()
-            .for_each(|(k, v)| *v += r[k] + d[k] + i[k]);
+            .for_each(|(k, v)| *v += r[k] + (d[k] + fine[k] + coarse[k]) + i[k]);
         h
     }
 
@@ -353,6 +367,7 @@ impl LayerSet {
             bedrock: self.bedrock.resample(target),
             regolith: self.regolith.resample(target),
             dust: self.dust.resample(target),
+            sand: self.sand.each_ref().map(|f| f.resample(target)),
             ice: self.ice.resample(target),
             liquid: self.liquid.resample(target),
             crust_thickness: self.crust_thickness.resample(target),
@@ -390,6 +405,8 @@ impl LayerSet {
             self.bedrock.hash(),
             self.regolith.hash(),
             self.dust.hash(),
+            self.sand[0].hash(),
+            self.sand[1].hash(),
             self.ice.hash(),
             self.liquid.hash(),
             self.crust_thickness.hash(),

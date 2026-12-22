@@ -969,16 +969,22 @@ At the close, 2 of 40 calving cells touched connected open ocean on the continen
 
 #### 5D: Dust, sand and chemistry
 
-**State:** Under way since 2026-12-21. [M121](docs/phase-reports/phase-5.md#the-hundred-and-twenty-first-milestone-seasonal-winds-and-grain-thresholds) measures the wind needed to start grains (F451). [M122](docs/phase-reports/phase-5.md#the-hundred-and-twenty-second-milestone-available-dust-and-sand) accounts for grain supply and cover (F452). [M123](docs/phase-reports/phase-5.md#the-hundred-and-twenty-third-milestone-wind-over-terrain) lets the ground speed, slow and shelter the wind, and carries sand and dust over test terrain (F453 to F456). Next, run it on Mars, Titan, the Earth-like, the airless Moon and one world in between (M124). Then find Titan's organic sand, before judging its dunes.
+**State:** Under way since 2026-12-21. [M121](docs/phase-reports/phase-5.md#the-hundred-and-twenty-first-milestone-seasonal-winds-and-grain-thresholds) measures the wind needed to start grains (F451). [M122](docs/phase-reports/phase-5.md#the-hundred-and-twenty-second-milestone-available-dust-and-sand) accounts for grain supply and cover (F452). [M123](docs/phase-reports/phase-5.md#the-hundred-and-twenty-third-milestone-wind-over-terrain) lets the ground speed, slow and shelter the wind, and carries sand and dust over test terrain (F453 to F456). [M124](docs/phase-reports/phase-5.md#the-hundred-and-twenty-fourth-milestone-the-wind-on-finished-worlds) runs it on Mars, Titan, the Earth-like and a world in between, and leaves the airless Moon alone (F457 to F461). Next, find Titan's organic sand and the winds near its equator, before judging its dunes (M125).
 
 **Builds:**
-- Aeolian transport: wind stress against the threshold friction speed (Iversen and White 1982); dust stripped where the stress passes it and laid where it does not; wind streaks behind craters; dune fields where sand gathers in basins and crater floors.
-- Sand made by weathering and sorted in transport by grain size and density.
+- Aeolian transport: wind stress against the threshold friction speed (Iversen and White 1982); dust stripped where the stress passes it and laid where it does not; wind streaks behind craters; dune fields where sand gathers in basins and crater floors. Done: F451 to F461. Its colours follow with the weathering.
+- Sand made by weathering and sorted in transport by grain size and density. Sorted by size: F456, F460. Titan's organic sand and sand from rivers and weathering to come.
 - Chemical weathering, each material only where its process makes it: oxidation to red dust, hematite and nanophase oxides (Mars); basaltic sand kept dark where the dunes keep it fresh; soils; quartz sand from a granitic crust worn by water; evaporites where a closed basin's water evaporates faster than it is fed (chlorides and sulfates on Mars, salt flats on an Earth-like); olivine where weathering is weak and sorting gathers it; tholins from methane photolysis, the haze settling over the whole body and showing where no frost buries it, the frost-free belt the volatile cycle leaves (Pluto's within some 10 to 20° of its equator, F258), their low albedo (Cthulhu's bolometric Bond albedo 0.12, Hofgartner et al. 2023) fed back into the energy balance so that dark ground keeps itself free of frost, the belt's edges set through the obliquity's cycle (Cthulhu's haze ends at the permanent diurnal zone's 13° north, Stern et al. 2020); Venus's rocks altered by its hot atmosphere; a melt's gases by its mantle's redox and the carbonate stores (from 5B).
 - Sublimation and periglacial textures.
 - The frost's ageing (from 5B, F257): the dust a seasonal frost gathers from the air as it lies and its grains' growth into translucent slab, so that a frost laid in a dusty season is the darker (Mars's northern seasonal cap some ten times the dustier, Gary-Bicas et al. 2020) and a slab shows the ground under it (the south's cryptic region, Kieffer et al. 2000); the measured spring albedo stands for both meanwhile.
 - Atmospheric filtering of small craters.
 - Rays by composition (audit T4); the colours of Mars, Titan, the tholins and Miranda (audit M11).
+
+**Open:**
+- The two published sets of thresholds on Mars disagree by a factor of 2.2 (F457).
+- The wind keeps its direction over any terrain (F453). No dust devils, attrition or slip faces (F461).
+- A million years of the present year's wind. The climate's own cycles do not move the grains, and Mars's dunes hold several times more sand than they gather in that time (F461).
+- Mars's dust lies in one narrow belt at 5° N, where the climate model keeps the air calm all year. The winds near the equator, with M125.
 
 **Gate:** Mars's dust albedo correlates with its topography and wind as on Mars, its colours measured; Titan's dark equatorial dunes.
 

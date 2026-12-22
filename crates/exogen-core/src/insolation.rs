@@ -442,6 +442,44 @@ pub(crate) fn smooth_grid(table: &[f64], n_lon: usize, lat: f64, lon: f64) -> f6
     crate::geom::monotone(rows, ty)
 }
 
+/// The same table read through F450's stencil, a 1:2:1 mean under a cubic B-spline. It is
+/// smooth to its second derivative and shows no row or column of the table, for fields that
+/// decide where a thin deposit gathers. It passes near the table's values, not through them.
+/// Past a pole it reads on down the far side.
+pub(crate) fn blended_grid(table: &[f64], n_lon: usize, lat: f64, lon: f64) -> f64 {
+    let n_lat = table.len() / n_lon.max(1);
+    if n_lat < 4 {
+        return smooth_grid(table, n_lon, lat, lon);
+    }
+    let last = n_lat as isize - 1;
+    let y = ((lat + PI / 2.0) / PI * last as f64).clamp(0.0, last as f64);
+    let i = y.floor().min((last - 1) as f64);
+    let down = crate::moisture::lift_weights(y - i);
+    let x = (lon + PI).rem_euclid(TAU) / TAU * n_lon as f64;
+    let along = crate::moisture::lift_weights(x - x.floor());
+    let mut sum = 0.0;
+    for (a, wy) in down.into_iter().enumerate() {
+        let r = i as isize + a as isize - 2;
+        let (row, over) = if r < 0 {
+            (-r, true)
+        } else if r > last {
+            (2 * last - r, true)
+        } else {
+            (r, false)
+        };
+        let row = row as usize * n_lon;
+        if n_lon <= 1 {
+            sum += wy * table[row];
+            continue;
+        }
+        let from = x.floor() as isize + if over { n_lon as isize / 2 } else { 0 } - 2;
+        for (b, wx) in along.into_iter().enumerate() {
+            sum += wy * wx * table[row + (from + b as isize).rem_euclid(n_lon as isize) as usize];
+        }
+    }
+    sum
+}
+
 /// A table over latitude from pole to pole, read linearly.
 pub(crate) fn read_row(table: &[f64], lat: f64) -> f64 {
     let n = table.len();
@@ -712,5 +750,53 @@ mod tests {
         let centre = smooth_grid(&table, n_lon, lat_of(9.0), lon_of(18.0));
         assert!((centre - 1_000.0).abs() < 1e-9, "{centre}");
         assert!(least >= 0.0 && most <= 1_000.0 + 1e-9, "{least} {most}");
+    }
+
+    /// F461. Constants stay, a smooth field is followed, and neither the table's own lattice
+    /// nor a pole shows.
+    #[test]
+    fn a_blended_table_shows_no_lattice_and_no_pole() {
+        let near = PI / 2.0 - 1e-4;
+        let (n_lat, n_lon) = (91, 90);
+        let table = |f: &dyn Fn([f64; 3]) -> f64| -> Vec<f64> {
+            (0..n_lat * n_lon)
+                .map(|k| {
+                    let lat = -PI / 2.0 + PI * (k / n_lon) as f64 / (n_lat - 1) as f64;
+                    let lon = -PI + TAU * (k % n_lon) as f64 / n_lon as f64;
+                    f(direction_from_lon_lat(lon, lat))
+                })
+                .collect()
+        };
+        let one = table(&|_| 1.0);
+        let slope = table(&|d| d[0] + 0.5 * d[2]);
+        for (lat, lon) in [
+            (0.3, 1.0),
+            (-1.2, -3.1),
+            (near, 0.2),
+            (1.569, -2.9),
+            (-near, 3.1),
+        ] {
+            assert!((blended_grid(&one, n_lon, lat, lon) - 1.0).abs() < 1e-12);
+            let d = direction_from_lon_lat(lon, lat);
+            let found = blended_grid(&slope, n_lon, lat, lon);
+            assert!(
+                (found - d[0] - 0.5 * d[2]).abs() < 4e-3,
+                "{lat} {lon}: {found}"
+            );
+        }
+        // Either side of a pole it reads the same.
+        for lon in [0.0, 1.0, 2.5] {
+            let (a, b) = (near, lon + PI);
+            let gap = blended_grid(&slope, n_lon, a, lon) - blended_grid(&slope, n_lon, a, b);
+            assert!(gap.abs() < 1e-3, "{gap}");
+        }
+        // Rows that alternate leave nothing.
+        let stripes: Vec<f64> = (0..n_lat * n_lon)
+            .map(|k| if k / n_lon % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        for n in 0..50 {
+            let lat = 0.4 + 0.004 * n as f64;
+            assert!(blended_grid(&stripes, n_lon, lat, 0.7).abs() < 1e-12);
+        }
     }
 }

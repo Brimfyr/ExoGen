@@ -257,6 +257,8 @@ pub struct FinishOutput {
     pub aeolian: crate::aeolian::Diagnostic,
     /// Inputs to the grain inventory at each finished cell (F452).
     pub grains: crate::aeolian::supply::Supply,
+    /// What the wind did to the finished ground (F461), where there is a year of it.
+    pub wind_pass: Option<crate::aeolian::pass::Pass>,
     /// The waves the year's wind raises on the liquid (F428), none without wind or liquid.
     pub waves: Option<crate::waves::Waves>,
     /// The cliffs the waves cut at the liquid's level and the platforms at their feet (F430),
@@ -497,7 +499,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 276;
+pub const FINISH_VERSION: u64 = 277;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -3322,24 +3324,12 @@ pub fn finish(
     let down = climate_pass::run_downscale(graph, grid, &layers, &climate_state, &mut hydro);
     let height = hydro.height;
     let sea_level = climate_state.sea_level;
-    let hash = hash_words(&[
-        layers.hash(),
-        height.hash(),
-        maturity.hash(),
-        rays.hash(),
-        sea_level.to_bits(),
-    ]);
-    sink.report(Progress {
-        stage: "finishing",
-        fraction: 1.0,
-        message: "done".to_string(),
-    });
     let (grooved_fraction, polar_fraction) = ice_shell::terrain_shares(&layers);
     // The share the lanes formed by this epoch cover, out of all of them.
     let lane_coverage =
         loop_output.lane_coverage * lanes.len() as f64 / loop_output.lanes.len().max(1) as f64;
     let chaos_fraction = cryo::chaos_share(&layers);
-    Ok(FinishOutput {
+    let mut out = FinishOutput {
         grid,
         layers,
         height,
@@ -3418,8 +3408,29 @@ pub fn finish(
         episodes,
         ice_coronae,
         renewed_fraction: loop_output.renewed_fraction,
-        hash,
-    })
+        wind_pass: None,
+        hash: 0,
+    };
+    // The wind works last, on the ground everything else has left (F461).
+    out.wind_pass = crate::aeolian::pass::run(
+        graph,
+        &mut out,
+        (&climate_state.cycle, &climate_state.balance),
+        &slopes,
+    );
+    out.hash = hash_words(&[
+        out.layers.hash(),
+        out.height.hash(),
+        out.maturity.hash(),
+        out.rays.hash(),
+        sea_level.to_bits(),
+    ]);
+    sink.report(Progress {
+        stage: "finishing",
+        fraction: 1.0,
+        message: "done".to_string(),
+    });
+    Ok(out)
 }
 
 /// The ice shell through time for relaxation, when the surface is ice: its thickness and

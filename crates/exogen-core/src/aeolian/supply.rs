@@ -5,6 +5,8 @@
 //! F456 adds what the wind can reach of it before the stones it leaves cover the bed,
 //! and takes back what it lays down.
 //!
+//! F460 gives sand that the wind has sorted its own layers, over the unsorted debris.
+//!
 //! The weathered skin is *inside* bedrock. The fine component of an unsorted
 //! deposit is *inside* regolith until separated. Only segregated fines occupy
 //! the dust layer. Thicknesses are solid equivalents, masses are kg/m².
@@ -48,7 +50,7 @@ fn paving(from: f64, to: f64) -> f64 {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Cover {
+pub(super) struct Cover {
     submerged: bool,
     frozen: f64,
     wet: f64,
@@ -67,7 +69,7 @@ impl Cover {
     }
 
     /// The share neither wet, frozen nor under water.
-    fn dry(&self) -> f64 {
+    pub(super) fn dry(&self) -> f64 {
         if self.submerged {
             0.0
         } else {
@@ -130,8 +132,41 @@ impl Stock {
 #[derive(Clone, Copy, Debug)]
 pub enum Origin {
     Dust,
+    Sand,
     Regolith,
     Weathered,
+}
+
+/// What a pass has done to a cell so far (F461): enough to take up its column again where
+/// it was left, from the layers the pass began with. kg/m² of each size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Worked {
+    /// Sorted grains lying loose on top, and those held by ice, damp or water.
+    loose: [f64; 3],
+    held: [f64; 3],
+    /// Grains taken from the unsorted bed.
+    stripped: [f64; 3],
+}
+
+impl Worked {
+    /// Sorted grains of each size, kg/m².
+    pub fn sorted(&self) -> [f64; 3] {
+        std::array::from_fn(|i| self.loose[i] + self.held[i])
+    }
+
+    /// How much higher the ground stands for them and for what was taken, m.
+    pub fn height(&self, density: f64) -> f64 {
+        (self.sorted().iter().sum::<f64>() - self.given()) / density
+    }
+
+    /// All the unsorted bed has given up, kg/m².
+    pub fn given(&self) -> f64 {
+        self.stripped.iter().sum()
+    }
+
+    pub fn stripped(&self) -> [f32; 3] {
+        self.stripped.map(|m| m as f32)
+    }
 }
 
 /// Local working inventory for one pass. Keep this column through successive
@@ -139,19 +174,20 @@ pub enum Origin {
 /// protected reserve. The wind diagnostic by itself makes no withdrawals.
 #[derive(Debug)]
 pub struct Column {
-    sources: [Stock; 3],
-    solid: [f64; 3],
+    sources: [Stock; 4],
+    /// Dust, finer and coarser sand, debris, and the bed's elevation, m.
+    solid: [f64; 5],
     density: f64,
     cover: Cover,
-    /// kg/m² of each size laid down in this pass and still lying loose on top.
-    fresh: [f64; 3],
-    /// kg/m² of each size already taken from the unsorted bed in this pass.
+    /// kg/m² of each size already taken from the unsorted bed.
     stripped: [f64; 3],
 }
 
 impl Column {
-    fn new(solid: [f64; 3], weathered: f64, density: f64, cover: Cover) -> Self {
-        let [dust, regolith, _] = solid;
+    fn new(solid: [f64; 5], weathered: f64, density: f64, cover: Cover) -> Self {
+        let [dust, fine, coarse, regolith, _] = solid;
+        let sand = fine + coarse;
+        let finer = if sand > 0.0 { fine / sand } else { 0.0 };
         let mut room = HILLSLOPE_ACTIVE_DEPTH;
         let mut layer = |depth: f64, fractions| {
             let active = depth.min(room);
@@ -161,13 +197,13 @@ impl Column {
         Self {
             sources: [
                 layer(dust, [1.0, 0.0, 0.0]),
+                layer(sand, [0.0, finer, 1.0 - finer]),
                 layer(regolith, grading()),
                 layer(weathered, grading()),
             ],
             solid,
             density,
             cover,
-            fresh: [0.0; 3],
             stripped: [0.0; 3],
         }
     }
@@ -180,34 +216,89 @@ impl Column {
         self.sources.iter().map(|s| s.available(size)).sum()
     }
 
-    /// Withdraw at most the exposed stock, dust layer first, then sediment,
-    /// then disaggregated rock. Returns the actual mass removed in kg/m².
+    /// Withdraw at most the exposed stock, sorted grains first, then sediment, then
+    /// disaggregated rock. Returns the actual mass removed in kg/m².
     pub fn withdraw(&mut self, size: Size, request: f64) -> f64 {
         let i = size as usize;
         let sorted = self.sorted(size);
         let mut removed = 0.0;
-        for (stock, solid) in self.sources.iter_mut().zip(&mut self.solid) {
+        // The layer that holds this size in each origin.
+        let layers = match size {
+            Size::Dust => [0, 1, 3, 4],
+            size => [0, size as usize, 3, 4],
+        };
+        for (stock, layer) in self.sources.iter_mut().zip(layers) {
             let free = &mut stock.exposed[i];
             let taken = (request - removed).max(0.0).min(*free);
             *free -= taken;
-            *solid -= taken / self.density;
+            self.solid[layer] -= taken / self.density;
             removed += taken;
         }
         self.stripped[i] += (removed - sorted).max(0.0);
-        self.fresh[i] = (self.fresh[i] - removed).max(0.0);
         removed
     }
 
-    /// Exposed grains lying free of the unsorted bed: the dust layer, or what this pass
-    /// has laid down.
-    fn sorted(&self, size: Size) -> f64 {
+    fn sorted_in(size: Size) -> Origin {
         match size {
-            Size::Dust => self.sources[Origin::Dust as usize].available(size),
-            _ => self.fresh[size as usize].min(self.available(size)),
+            Size::Dust => Origin::Dust,
+            _ => Origin::Sand,
         }
     }
 
-    /// kg/m² of each size the wind can reach, given which sizes it moves here. It takes
+    /// Exposed grains lying free of the unsorted bed.
+    fn sorted(&self, size: Size) -> f64 {
+        self.sources[Self::sorted_in(size) as usize].available(size)
+    }
+
+    /// The state to take this column up from again with `resume`.
+    pub fn worked(&self) -> Worked {
+        let held = |origin: Origin| {
+            let s = self.source(origin);
+            s.wet + s.frozen + s.submerged + s.buried
+        };
+        // The two sands are held alike. What each layer has beyond its loose grains is held.
+        let loose = SIZES.map(|size| self.sorted(size));
+        let sands = [1, 2].map(|i| (self.solid[i] * self.density - loose[i]).max(0.0));
+        Worked {
+            loose,
+            held: [held(Origin::Dust), sands[0], sands[1]],
+            stripped: self.stripped,
+        }
+    }
+
+    /// Take up a column again: `self` as the pass found it with its sorted layers bare.
+    pub(super) fn resume(mut self, worked: &Worked) -> Self {
+        for size in SIZES {
+            let i = size as usize;
+            let mut left = worked.stripped[i];
+            for (stock, layer) in self.sources[2..].iter_mut().zip([3, 4]) {
+                let taken = left.min(stock.exposed[i]);
+                stock.exposed[i] -= taken;
+                self.solid[layer] -= taken / self.density;
+                left -= taken;
+            }
+            let (loose, held) = (worked.loose[i], worked.held[i]);
+            let stock = &mut self.sources[Self::sorted_in(size) as usize];
+            stock.exposed[i] += loose;
+            if self.cover.submerged {
+                stock.submerged += held;
+            } else {
+                let kept = self.cover.frozen + self.cover.wet;
+                let icy = if kept > 0.0 {
+                    self.cover.frozen / kept
+                } else {
+                    1.0
+                };
+                stock.frozen += held * icy;
+                stock.wet += held * (1.0 - icy);
+            }
+            self.solid[i] += (loose + held) / self.density;
+        }
+        self.stripped = worked.stripped;
+        self
+    }
+
+    /// kg/m² of each size the wind can reach, given how fully it moves each here, 0 to 1. It takes
     /// all of a sorted deposit. From an unsorted bed it takes the grains it can move and
     /// leaves the rest as a pavement. Once the stones left behind would cover the ground
     /// one deep, no more of the bed is open to it. A second wind moving the same sizes
@@ -215,45 +306,42 @@ impl Column {
     ///
     /// A sorted deposit hides the bed beneath it once it is as thick as the layer that
     /// pavement comes from. Sand under a mantle of dust cannot raise the dust above it.
-    pub fn reach(&self, moves: [bool; 3]) -> [f64; 3] {
+    ///
+    /// Impacts turn the pavement over. Through a time in which they stir the ground to
+    /// `turned` m, everything down to there comes within reach (F461).
+    pub fn reach(&self, moves: [f64; 3], turned: f64) -> [f64; 3] {
         let [_, fine, coarse] = moves;
-        let mut left = paving(LIMITS[2], HILLSLOPE_ACTIVE_DEPTH);
-        if !coarse {
-            left += paving(LIMITS[1], LIMITS[2]);
-        }
-        if !fine {
-            left += paving(LIMITS[0], LIMITS[1]);
-        }
-        let open = self.density / left * self.cover.dry();
+        let left = paving(LIMITS[2], HILLSLOPE_ACTIVE_DEPTH)
+            + (1.0 - coarse) * paving(LIMITS[1], LIMITS[2])
+            + (1.0 - fine) * paving(LIMITS[0], LIMITS[1]);
+        let pavement = self.density / left * self.cover.dry();
+        let open = pavement.max(self.density * turned * self.cover.dry());
         let fractions = grading();
         let mantle: f64 = SIZES.iter().map(|&size| self.sorted(size)).sum();
-        let bare = if mantle < open {
-            1.0 - mantle / open
+        let bare = if mantle < pavement {
+            1.0 - mantle / pavement
         } else {
             0.0
         };
         std::array::from_fn(|i| {
-            if !moves[i] {
+            if moves[i] <= 0.0 {
                 return 0.0;
             }
             let sorted = self.sorted(SIZES[i]);
-            let mixed = (self.available(SIZES[i]) - sorted).max(0.0);
+            let mixed = self.sources[2..]
+                .iter()
+                .map(|s| s.available(SIZES[i]))
+                .sum::<f64>();
             sorted + bare * mixed.min((open * fractions[i] - self.stripped[i]).max(0.0))
         })
     }
 
-    /// Lay down `mass` kg/m² of one size. Dust joins the dust layer. Sand joins the loose
-    /// sediment, which has no separate layer for it yet, and stays within reach for this
-    /// pass. What lands on ice, wet ground or water is held there.
+    /// Lay down `mass` kg/m² of one size on its own sorted layer. What lands on ice, wet
+    /// ground or water is held there.
     pub fn deposit(&mut self, size: Size, mass: f64) {
         let mass = mass.max(0.0);
-        let origin = match size {
-            Size::Dust => Origin::Dust,
-            _ => Origin::Regolith,
-        } as usize;
-        self.sources[origin].add(size, mass, self.cover);
-        self.solid[origin] += mass / self.density;
-        self.fresh[size as usize] += mass * self.cover.dry();
+        self.sources[Self::sorted_in(size) as usize].add(size, mass, self.cover);
+        self.solid[size as usize] += mass / self.density;
     }
 
     /// Settle one pass of transport: `change` is what each size gained or lost, kg/m².
@@ -277,19 +365,19 @@ impl Column {
         if request.is_nan() {
             return 0.0;
         }
-        let [dust, regolith, _] = &mut self.sources;
+        let [dust, _, regolith, _] = &mut self.sources;
         let i = Size::Dust as usize;
         let moved = request.clamp(-dust.exposed[i], regolith.exposed[i]);
         dust.exposed[i] += moved;
         regolith.exposed[i] -= moved;
         self.solid[0] += moved / self.density;
-        self.solid[1] -= moved / self.density;
+        self.solid[3] -= moved / self.density;
         moved
     }
 
     /// Updated solid layer thicknesses and bed elevation in m, in top-down
     /// order. Keep full precision until all transfers in the pass are settled.
-    pub fn solid(&self) -> [f64; 3] {
+    pub fn solid(&self) -> [f64; 5] {
         self.solid
     }
 
@@ -297,20 +385,23 @@ impl Column {
     /// The next pass must carry forward the depleted stock if it continues
     /// on the same bed. Its thickness alone cannot encode size sorting.
     pub fn settle(self, layers: &mut LayerSet, k: usize) {
-        let [dust, loose, bed] = self.solid;
+        let [dust, fine, coarse, loose, bed] = self.solid;
         layers.dust.as_mut_slice()[k] = dust.max(0.0) as f32;
+        layers.sand[0].as_mut_slice()[k] = fine.max(0.0) as f32;
+        layers.sand[1].as_mut_slice()[k] = coarse.max(0.0) as f32;
         layers.regolith.as_mut_slice()[k] = loose.max(0.0) as f32;
         layers.bedrock.as_mut_slice()[k] = bed as f32;
     }
 
-    /// Two views of the same mass. The first three source totals must equal
+    /// Two views of the same mass. The first four source totals must equal
     /// the next three exposed sizes plus the four protected reserves.
-    pub fn budget(&self) -> [f64; 10] {
-        let [dust, regolith, weathered] = self.sources.map(|s| s.total());
+    pub fn budget(&self) -> [f64; 11] {
+        let [dust, sand, regolith, weathered] = self.sources.map(|s| s.total());
         let [fines, fine_sand, coarse_sand] = SIZES.map(|size| self.available(size));
         let held = |read: fn(&Stock) -> f64| self.sources.iter().map(read).sum();
         [
             dust,
+            sand,
             regolith,
             weathered,
             fines,
@@ -368,6 +459,9 @@ pub struct Supply {
     pub density_kg_m3: f64,
     diffusivity: f64,
     pores: Option<Pores>,
+    /// kg/m² of each size the wind has taken from each cell's unsorted bed (F461). Its
+    /// thickness alone cannot tell. Empty before the wind's pass.
+    pub(super) stripped: Vec<[f32; 3]>,
 }
 
 impl Supply {
@@ -383,22 +477,44 @@ impl Supply {
             density_kg_m3,
             diffusivity: graph.f64("cratering.diffusivity"),
             pores: moisture.map(|(year, melting)| Pores::new(year, melting)),
+            stripped: Vec::new(),
         }
     }
 
-    fn column(&self, layers: &LayerSet, k: usize, now: f64, cover: Cover) -> Column {
+    pub(super) fn column(&self, layers: &LayerSet, k: usize, now: f64, cover: Cover) -> Column {
         let age = now - layers.surface_age.as_slice()[k] as f64;
         let skin = hillslope::weathered_depth(self.diffusivity, age);
-        Column::new(
+        let at = |layer: &crate::fields::Field<f32>| layer.as_slice()[k].max(0.0) as f64;
+        let mut column = Column::new(
             [
-                layers.dust.as_slice()[k].max(0.0) as f64,
-                layers.regolith.as_slice()[k].max(0.0) as f64,
+                at(&layers.dust),
+                at(&layers.sand[0]),
+                at(&layers.sand[1]),
+                at(&layers.regolith),
                 layers.bedrock.as_slice()[k] as f64,
             ],
             skin,
             self.density_kg_m3,
             cover,
-        )
+        );
+        // The wind has already sorted these out of the bed, whose thickness says no more.
+        if let Some(gone) = self.stripped.get(k) {
+            for (i, &gone) in gone.iter().enumerate() {
+                let mut left = gone as f64;
+                for stock in &mut column.sources[2..] {
+                    let taken = left.min(stock.exposed[i]);
+                    stock.exposed[i] -= taken;
+                    left -= taken;
+                }
+                column.stripped[i] = gone as f64;
+            }
+        }
+        column
+    }
+
+    /// Ground that impacts stir through in `years`, m, on a surface of this age.
+    pub(super) fn turned(&self, years: f64, age_gyr: f64) -> f64 {
+        hillslope::weathered_depth(self.diffusivity, age_gyr.min(years * 1e-9))
     }
 }
 
@@ -427,7 +543,13 @@ impl FinishOutput {
     /// Available and held material per square metre at a native finish cell.
     /// Use the final sea and lakes, including where their surface freezes.
     pub fn grain_column(&self, k: usize) -> Column {
-        let cover = if self.layers.liquid.as_slice()[k] > 0.0
+        self.grains
+            .column(&self.layers, k, self.epoch_time_gyr, self.grain_cover(k))
+    }
+
+    /// What holds the grains of a cell: ice, damp or water.
+    pub(super) fn grain_cover(&self, k: usize) -> Cover {
+        if self.layers.liquid.as_slice()[k] > 0.0
             || self
                 .rivers
                 .as_ref()
@@ -465,9 +587,7 @@ impl FinishOutput {
                 (damp.clamp(0.0, 1.0), thaw)
             });
             Cover::land(1.0 - clear, damp, thaw)
-        };
-        self.grains
-            .column(&self.layers, k, self.epoch_time_gyr, cover)
+        }
     }
 }
 
@@ -486,8 +606,8 @@ mod tests {
     fn balance(c: &Column) -> f64 {
         let values = c.budget();
         assert!(values.iter().all(|v| v.is_finite() && *v >= 0.0));
-        let mass = values[..3].iter().sum();
-        close(mass, values[3..].iter().sum());
+        let mass = values[..4].iter().sum();
+        close(mass, values[4..].iter().sum());
         mass
     }
 
@@ -498,6 +618,7 @@ mod tests {
             density_kg_m3: DENSITY_CRUST_ROCK,
             diffusivity: DIFFUSIVITY_LUNAR,
             pores: None,
+            stripped: Vec::new(),
         };
         layers.bedrock.as_mut_slice()[0] = -1200.0;
         let height = layers.height().as_slice()[0];
@@ -534,6 +655,7 @@ mod tests {
             density_kg_m3: DENSITY_CRUST_ROCK,
             diffusivity: 0.0,
             pores: None,
+            stripped: Vec::new(),
         };
         let mut c = supply.column(&layers, 0, 0.0, Cover::land(0.25, 0.5, 0.4));
         let before = balance(&c);
@@ -562,11 +684,15 @@ mod tests {
         for rho in [DENSITY_CRUST_ICE, 1500.0, DENSITY_CRUST_ROCK] {
             for i in 0..=64 {
                 let depth = i as f64 / 64.0;
-                let mut c =
-                    Column::new([0.01, depth, -45.0], 1.7, rho, Cover::land(0.35, 0.4, 0.7));
+                let mut c = Column::new(
+                    [0.01, 0.0, 0.0, depth, -45.0],
+                    1.7,
+                    rho,
+                    Cover::land(0.35, 0.4, 0.7),
+                );
                 let start = balance(&c);
                 let h: f64 = c.solid().iter().sum();
-                let held = c.budget()[6..].to_vec();
+                let held = c.budget()[7..].to_vec();
                 let mut removed = 0.0;
                 for size in SIZES {
                     let free = c.available(size);
@@ -577,9 +703,9 @@ mod tests {
                     removed += free;
                     close(balance(&c) + removed, start);
                     close(c.solid().iter().sum::<f64>() + removed / rho, h);
-                    assert_eq!(c.budget()[6..], held);
+                    assert_eq!(c.budget()[7..], held);
                 }
-                let [dust, loose, bed] = c.solid();
+                let [dust, _, _, loose, bed] = c.solid();
                 assert!(dust > 0.0 && loose >= 0.0);
                 if depth >= HILLSLOPE_ACTIVE_DEPTH {
                     close(bed, -45.0);
@@ -593,7 +719,12 @@ mod tests {
     #[test]
     fn cover_partitions_each_grain_only_once() {
         let land = |ice, damp, thaw| {
-            Column::new([0.25, 0.0, 0.0], 0.0, 1000.0, Cover::land(ice, damp, thaw))
+            Column::new(
+                [0.25, 0.0, 0.0, 0.0, 0.0],
+                0.0,
+                1000.0,
+                Cover::land(ice, damp, thaw),
+            )
         };
         for step in 0..=32 {
             let f = step as f64 / 32.0;
@@ -615,7 +746,7 @@ mod tests {
             close(c.withdraw(Size::Dust, 1e9), 0.0);
         }
         let mut sea = Column::new(
-            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 0.0],
             0.0,
             1000.0,
             Cover {
@@ -634,78 +765,83 @@ mod tests {
     #[test]
     fn stones_left_behind_close_the_bed() {
         let dry = Cover::default();
-        let bed = |depth: f64, rho: f64| Column::new([0.0, depth, 0.0], 1.0, rho, dry);
-        let all = [true; 3];
-        let fine = [true, true, false];
+        let bed = |depth: f64, rho: f64| Column::new([0.0, 0.0, 0.0, depth, 0.0], 1.0, rho, dry);
+        let all = [1.0; 3];
+        let fine = [1.0, 1.0, 0.0];
         for (moves, expected) in [
             (all, [0.7045, 0.7045, 2.5763]),
             (fine, [0.2387, 0.2387, 0.0]),
         ] {
             let mut c = bed(0.3, DENSITY_CRUST_ROCK);
-            for (found, expected) in c.reach(moves).into_iter().zip(expected) {
+            for (found, expected) in c.reach(moves, 0.0).into_iter().zip(expected) {
                 assert!((found - expected).abs() < 2e-4, "{found} {expected}");
             }
             // Taken in several goes, the same bed gives no more than that.
             for share in [0.3, 0.5, 1.0, 1.0] {
                 let start = balance(&c);
-                let change = c.reach(moves).map(|m| -share * m);
+                let change = c.reach(moves, 0.0).map(|m| -share * m);
                 close(c.exchange(change), 0.0);
                 close(balance(&c) - start, change.iter().sum());
             }
-            assert!(c.reach(moves).iter().all(|&m| m < 1e-12));
+            assert!(c.reach(moves, 0.0).iter().all(|&m| m < 1e-12));
             assert!(c.available(Size::FineSand) > 14.5);
             // Only a wind that moves more of what paves the bed opens it again.
-            assert_eq!(c.reach(all)[1] > 0.4, !moves[2]);
+            assert_eq!(c.reach(all, 0.0)[1] > 0.4, moves[2] == 0.0);
         }
-        assert_eq!(bed(0.3, 2800.0).reach([false; 3]), [0.0; 3]);
+        assert_eq!(bed(0.3, 2800.0).reach([0.0; 3], 0.0), [0.0; 3]);
         // As thick a skin of ice gives as many grains, by volume.
         for (ice, rock) in bed(0.3, 920.0)
-            .reach(all)
+            .reach(all, 0.0)
             .iter()
-            .zip(bed(0.3, 2800.0).reach(all))
+            .zip(bed(0.3, 2800.0).reach(all, 0.0))
         {
             close(ice / 920.0, rock / 2800.0);
         }
         // Less than a pavement's worth of debris is all within reach.
-        let thin = Column::new([0.0, 0.004, 0.0], 0.0, 2800.0, dry);
+        let thin = Column::new([0.0, 0.0, 0.0, 0.004, 0.0], 0.0, 2800.0, dry);
         for (i, size) in SIZES.into_iter().enumerate() {
-            close(thin.reach(all)[i], thin.available(size));
+            close(thin.reach(all, 0.0)[i], thin.available(size));
         }
         // Sorted dust has no stones in it and hides those below. Ice and water hold their
         // share.
-        let mut mantle = Column::new([0.2, 0.3, 0.0], 0.0, 2800.0, Cover::land(0.25, 0.5, 0.4));
+        let mut mantle = Column::new(
+            [0.2, 0.0, 0.0, 0.3, 0.0],
+            0.0,
+            2800.0,
+            Cover::land(0.25, 0.5, 0.4),
+        );
         close(
-            mantle.reach(all)[0],
+            mantle.reach(all, 0.0)[0],
             mantle.source(Origin::Dust).available(Size::Dust),
         );
-        assert_eq!(mantle.reach(all)[1..], [0.0; 2]);
+        assert_eq!(mantle.reach(all, 0.0)[1..], [0.0; 2]);
         // Worn thin, it lets the wind at the bed by degrees, and once gone it leaves the
         // bed as it would have been without it.
         mantle.exchange([-0.195 * 2800.0 * 0.375, 0.0, 0.0]);
-        let thin = mantle.reach(all)[1];
+        let thin = mantle.reach(all, 0.0)[1];
         mantle.exchange([-0.005 * 2800.0 * 0.375, 0.0, 0.0]);
-        let gone = mantle.reach(all)[1];
+        let gone = mantle.reach(all, 0.0)[1];
         assert!(
             (thin / gone - (1.0 - 5.0 / 22.5)).abs() < 1e-3,
             "{thin} {gone}"
         );
-        close(gone, 0.375 * bed(0.3, 2800.0).reach(all)[1]);
+        close(gone, 0.375 * bed(0.3, 2800.0).reach(all, 0.0)[1]);
         let sea = Cover {
             submerged: true,
             ..dry
         };
         assert_eq!(
-            Column::new([1.0, 1.0, 0.0], 1.0, 2800.0, sea).reach(all),
+            Column::new([1.0, 0.0, 0.0, 1.0, 0.0], 1.0, 2800.0, sea).reach(all, 0.0),
             [0.0; 3]
         );
     }
 
     #[test]
     fn what_the_wind_lays_down_it_can_take_up_again() {
-        let all = [true; 3];
+        let all = [1.0; 3];
         for cover in [Cover::default(), Cover::land(0.25, 0.5, 0.4)] {
-            let mut c = Column::new([0.0, 0.3, -7.0], 1.0, 2800.0, cover);
-            let sealed = c.reach(all).map(|m| -m);
+            let mut c = Column::new([0.0, 0.0, 0.0, 0.3, -7.0], 1.0, 2800.0, cover);
+            let sealed = c.reach(all, 0.0).map(|m| -m);
             c.exchange(sealed);
             let start = balance(&c);
             let height: f64 = c.solid().iter().sum();
@@ -713,22 +849,22 @@ mod tests {
             close(balance(&c), start + 95.0);
             close(c.solid().iter().sum::<f64>(), height + 95.0 / 2800.0);
             // Sorted sand hides no stones. What fell on ice or wet ground stays there.
-            for (found, mass) in c.reach(all).into_iter().zip([5.0, 60.0, 30.0]) {
+            for (found, mass) in c.reach(all, 0.0).into_iter().zip([5.0, 60.0, 30.0]) {
                 close(found, mass * cover.dry());
             }
             close(
                 c.exchange([-5.0 * cover.dry(), -60.0 * cover.dry(), 0.0]),
                 0.0,
             );
-            close(c.reach(all)[0], 0.0);
-            close(c.reach(all)[1], 0.0);
-            close(c.reach(all)[2], 30.0 * cover.dry());
+            close(c.reach(all, 0.0)[0], 0.0);
+            close(c.reach(all, 0.0)[1], 0.0);
+            close(c.reach(all, 0.0)[2], 30.0 * cover.dry());
         }
         // A loss the column cannot meet is reported, not invented.
-        let mut c = Column::new([0.0; 3], 0.0, 2800.0, Cover::default());
+        let mut c = Column::new([0.0; 5], 0.0, 2800.0, Cover::default());
         close(c.exchange([-1.0, 2.0, 0.0]), 1.0);
         let mut sea = Column::new(
-            [0.0; 3],
+            [0.0; 5],
             0.0,
             2800.0,
             Cover {
@@ -737,8 +873,66 @@ mod tests {
             },
         );
         sea.exchange([1.0, 2.0, 3.0]);
-        close(sea.budget()[8], 6.0);
-        assert_eq!(sea.reach(all), [0.0; 3]);
+        close(sea.budget()[9], 6.0);
+        assert_eq!(sea.reach(all, 0.0), [0.0; 3]);
+    }
+
+    /// F461. A column put down and taken up again after any step is the one that was kept.
+    #[test]
+    fn a_column_taken_up_again_goes_on_as_if_never_put_down() {
+        let sea = Cover {
+            submerged: true,
+            ..Cover::default()
+        };
+        for cover in [Cover::default(), Cover::land(0.3, 0.4, 0.6), sea] {
+            let bare = || Column::new([0.0, 0.0, 0.0, 0.21, -40.0], 0.9, 2800.0, cover);
+            let mut kept = bare();
+            let mut worked = kept.worked();
+            for (n, change) in [
+                [-0.3, -0.2, -1.1],
+                [4.0, 0.0, 9.0],
+                [-1.5, 6.0, -2.0],
+                [-0.8, -3.0, -5.0],
+                [0.0, 70.0, 0.5],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut taken = bare().resume(&worked);
+                let turned = 0.01 * n as f64;
+                for (a, b) in kept
+                    .reach([1.0; 3], turned)
+                    .into_iter()
+                    .zip(taken.reach([1.0; 3], turned))
+                {
+                    close(a, b);
+                }
+                close(kept.exchange(change), taken.exchange(change));
+                for (a, b) in kept.budget().into_iter().zip(taken.budget()) {
+                    close(a, b);
+                }
+                for (a, b) in kept.solid().into_iter().zip(taken.solid()) {
+                    close(a, b);
+                }
+                worked = taken.worked();
+            }
+        }
+    }
+
+    /// F461. Impacts bring up new grains as they turn the pavement over.
+    #[test]
+    fn a_longer_time_opens_a_deeper_bed() {
+        let bed = |turned: f64| {
+            Column::new([0.0, 0.0, 0.0, 2.0, 0.0], 0.0, 2800.0, Cover::default())
+                .reach([1.0; 3], turned)[1]
+        };
+        // Up to a pavement's own depth nothing changes. Past it, in proportion.
+        close(bed(0.02), bed(0.0));
+        let pavement = paving(LIMITS[2], HILLSLOPE_ACTIVE_DEPTH).recip();
+        assert!((pavement - 0.0225).abs() < 1e-4, "{pavement}");
+        close(bed(0.09) / bed(0.0), 0.09 / pavement);
+        // No deeper than the layer that wind, creep and frost keep loose.
+        close(bed(0.9), bed(HILLSLOPE_ACTIVE_DEPTH));
     }
 
     /// From the bed to the wind and back: a cratered world with a sea, wind for a million
@@ -756,11 +950,6 @@ mod tests {
         });
         let relief = Relief::new(&height, radius);
         let wind = |d| around([0.1, 0.2, 1.0])(d).map(|v| 13.0 * v);
-        let year = [Breeze {
-            share: 0.6,
-            air: earth(),
-            velocity: &wind,
-        }];
         let cover = |k: usize| match k % 7 {
             _ if k / 1024 == 3 => Cover {
                 submerged: true,
@@ -772,13 +961,21 @@ mod tests {
         let material = Material {
             density: 2800.0,
             diameter: [15.6e-6, 125e-6, 500e-6],
-            mixing: 400.0,
         };
+        let sky = material.under(earth(), 400.0).unwrap();
+        let year = [Breeze {
+            share: 0.6,
+            time: YEAR,
+            spell: 0.0,
+            velocity: &wind,
+            centres: &|_, d| wind(d),
+            sky: &|_| sky,
+        }];
         let drag = drag_of(LAND_ROUGHNESS);
         let winds = Winds::new(&relief, radius, material, &year, drag, &|k| cover(k).dry());
         let n = grid.cell_count();
         let mut columns: Vec<Column> = (0..n)
-            .map(|k| Column::new([0.0, 0.2, -30.0], 0.8, 2800.0, cover(k)))
+            .map(|k| Column::new([0.0, 0.0, 0.0, 0.2, -30.0], 0.8, 2800.0, cover(k)))
             .collect();
         let area = |k: usize| winds.mesh().area(k);
         let held = |c: &[Column]| -> f64 { (0..n).map(|k| balance(&c[k]) * area(k)).sum() };
@@ -793,12 +990,16 @@ mod tests {
             let mut load = Load::empty(n);
             load.airborne = airborne;
             for (k, c) in columns.iter().enumerate() {
-                for (bed, reach) in load.bed.iter_mut().zip(c.reach(winds.moves(k))) {
+                for (bed, reach) in load
+                    .bed
+                    .iter_mut()
+                    .zip(c.reach(winds.moves(k, years * YEAR), 0.0))
+                {
                     bed[k] = reach;
                 }
             }
             let before = load.bed.clone();
-            winds.step(&mut load, years * YEAR, 100_000);
+            winds.step(&mut load, years * YEAR, (100_000, 1e-9));
             for (k, c) in columns.iter_mut().enumerate() {
                 let change = std::array::from_fn(|i| load.bed[i][k] - before[i][k]);
                 assert!(c.exchange(change).abs() < 1e-9);
@@ -809,9 +1010,9 @@ mod tests {
             assert!((depth(&columns) + aloft / 2800.0 - volume).abs() < 1e-11 * volume.abs());
         }
         // The sea keeps what reaches it, and the open ground is worn down to its stones.
-        let sea = columns[3 * 1024 + 500].budget()[8];
-        let land = columns[1024 + 501].reach([true; 3]);
-        assert!(sea > Column::new([0.0, 0.2, 0.0], 0.8, 2800.0, cover(3072)).budget()[8]);
+        let sea = columns[3 * 1024 + 500].budget()[9];
+        let land = columns[1024 + 501].reach([1.0; 3], 0.0);
+        assert!(sea > Column::new([0.0, 0.0, 0.0, 0.2, 0.0], 0.8, 2800.0, cover(3072)).budget()[9]);
         assert!(land[1] < 0.5, "{land:?}");
     }
 

@@ -3317,6 +3317,9 @@ pub const FLUVIAL_REFERENCE_RUNOFF: f64 = 0.27;
 pub const FLUVIAL_ERODIBILITY: f64 = 2e-6;
 pub const FLUVIAL_REFERENCE_STEEPNESS: f64 = 200.0;
 pub const FLUVIAL_SPAN_YR: f64 = 2e6;
+/// F461: how long the present year's wind works on the finished ground, years, as the
+/// glaciers' erosion does (GLACIER_EROSION_SPAN_YR).
+pub const WIND_SPAN_YR: f64 = 1e6;
 pub const FLUVIAL_STEPS: usize = 10;
 /// F437: the longest step of the loop's rivers, years, the drainage routed again at each: some
 /// 450 through 4.5 Gyr whatever the loop's own steps, so that a preview's history and a

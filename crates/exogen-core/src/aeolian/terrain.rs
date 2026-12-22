@@ -16,7 +16,7 @@
 //! The second part looks upwind from each cell for the steepest line up to higher ground.
 
 use crate::fields::Field;
-use crate::geom::{dot, local_basis, offset};
+use crate::geom::{angle_between, dot, local_basis, offset};
 use crate::grid::CubeSphere;
 use crate::grid::projection::{PaddedField, sample_bilinear, sample_cubic};
 use rayon::prelude::*;
@@ -287,6 +287,86 @@ fn over_wavenumber(ground: &Field<f32>) -> Field<f32> {
     sum
 }
 
+/// Cells to a side of the blocks whose heights bound the search for shelter.
+const BLOCK: usize = 16;
+/// Rings of distance about each block, each twice as wide as the one inside it.
+const RINGS: usize = 10;
+
+/// The highest ground at each distance from a block of cells. Most rays look over plains.
+/// With this they pass over ground that cannot be high enough to matter.
+struct Summits {
+    face: usize,
+    blocks: usize,
+    /// Outer edge of the innermost ring, rad.
+    inner: f64,
+    rings: Vec<[f32; RINGS]>,
+}
+
+impl Summits {
+    fn new(field: &Field<f32>) -> Self {
+        let grid = field.grid();
+        let face = grid.face_size() as usize;
+        let blocks = face.div_ceil(BLOCK);
+        let values = field.as_slice();
+        // Each block's middle, how far its samples reach from it with the cell a bilinear
+        // read adds, and its highest ground.
+        let all: Vec<([f64; 3], f64, f32)> = (0..6 * blocks * blocks)
+            .into_par_iter()
+            .map(|b| {
+                let (at, i, j) = (b / (blocks * blocks), b % blocks, b / blocks % blocks);
+                let range = |i: usize| i * BLOCK..((i + 1) * BLOCK).min(face);
+                let cell = |i: usize, j: usize| at * face * face + j * face + i;
+                let center = |k: usize| grid.center(grid.cell(k));
+                let (is, js) = (range(i), range(j));
+                let middle = center(cell(
+                    (is.start + is.end - 1) / 2,
+                    (js.start + js.end - 1) / 2,
+                ));
+                let mut reach = 0.0f64;
+                let mut top = f32::MIN;
+                for j in js {
+                    for i in is.clone() {
+                        top = top.max(values[cell(i, j)]);
+                        reach = reach.max(angle_between(middle, center(cell(i, j))));
+                    }
+                }
+                (middle, reach + 2.0 * grid.delta(), top)
+            })
+            .collect();
+        let inner = 2.0 * all.iter().fold(0.0, |a: f64, b| a.max(b.1));
+        let ring = |x: f64| ((x / inner).log2().floor() + 1.0).max(0.0) as usize;
+        let rings = all
+            .par_iter()
+            .map(|here| {
+                let mut rings = [f32::MIN; RINGS];
+                for there in &all {
+                    let apart = angle_between(here.0, there.0);
+                    let slack = here.1 + there.1;
+                    let first = ring((apart - slack).max(0.0)).min(RINGS - 1);
+                    let last = ring(apart + slack).min(RINGS - 1);
+                    for top in &mut rings[first..=last] {
+                        *top = top.max(there.2);
+                    }
+                }
+                rings
+            })
+            .collect();
+        Self {
+            face,
+            blocks,
+            inner,
+            rings,
+        }
+    }
+
+    /// The rings about cell `k`.
+    fn about(&self, k: usize) -> &[f32; RINGS] {
+        let f = self.face;
+        let (at, i, j) = (k / (f * f), k % f / BLOCK, k / f % f / BLOCK);
+        &self.rings[(at * self.blocks + j) * self.blocks + i]
+    }
+}
+
 /// How deep in the pocket behind higher ground a place lies: 0 in the open, 1 in still air.
 fn shelter(horizon: f64) -> f64 {
     let t = ((horizon - REATTACHMENT) / (SEPARATION - REATTACHMENT)).clamp(0.0, 1.0);
@@ -308,6 +388,7 @@ impl Relief {
         let eased = smoother.pass(&ground);
         let top = eased.min_max().1 as f64;
         let skyline = PaddedField::cubic(&grid, eased.as_slice());
+        let summits = Summits::new(&eased);
         let areas = grid.face_areas();
         let width = |k: usize| areas[k % areas.len()].sqrt();
 
@@ -318,6 +399,7 @@ impl Relief {
             let h = eased.as_slice()[k] as f64;
             let (east, north) = local_basis(here);
             let cell = width(k);
+            let rings = summits.about(k);
             let mut horizons = [0.0f32; RAYS];
             let mut raised = 0.0f64;
             for (r, horizon) in horizons.iter_mut().enumerate() {
@@ -332,8 +414,18 @@ impl Relief {
                 let mut steepest = (0.0f64, cell);
                 let mut highest = (0.0f64, cell);
                 let mut x = cell;
+                let (mut ring, mut edge) = (0, summits.inner);
                 // Beyond this no summit is high enough to matter.
                 while top - h > steepest.0.max(REATTACHMENT) * x * radius && x < PI / 2.0 {
+                    while x >= edge && ring + 1 < RINGS {
+                        ring += 1;
+                        edge *= 2.0;
+                    }
+                    let most = rings[ring] as f64 - h;
+                    if slope(x, most) <= steepest.0 && above(x, most) <= highest.0 {
+                        x += step(x);
+                        continue;
+                    }
                     let up = rise(x);
                     for (best, value) in
                         [(&mut steepest, slope(x, up)), (&mut highest, above(x, up))]
@@ -458,7 +550,7 @@ impl Relief {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::geom::{angle_between, cross, normalize, rotate};
+    use crate::geom::{cross, normalize, rotate};
     use crate::grid::Cell;
 
     /// Wind circling an axis, one speed at its equator, smooth across every face.
@@ -520,6 +612,37 @@ pub(crate) mod tests {
     /// On their equator the theory's answer is exact, and the peak stands upwind of the
     /// crest. Three equators, two of which cross the cube's edges askew or run through four
     /// of its corners. The shortest wave here spans 16 cells.
+    /// Skipping ground too low to matter may not change what a ray finds.
+    #[test]
+    fn the_rings_bound_every_sample_a_ray_could_take() {
+        for f in [5, 40, 64] {
+            let grid = CubeSphere::new(f);
+            let ground = Field::from_fn(grid, |c, d| {
+                let bump = |a: [f64; 3], w: f64| (-(angle_between(d, a) / w).powi(2)).exp();
+                let rough = (grid.index(c) * 7919 % 101) as f64;
+                (9e3 * bump([1.0, 0.0, 0.0], 0.05) + 4e3 * bump([0.6, 0.8, 0.1], 0.2) + rough)
+                    as f32
+            });
+            let padded = PaddedField::cubic(&grid, ground.as_slice());
+            let summits = Summits::new(&ground);
+            let mut tight = 0;
+            for k in (0..grid.cell_count()).step_by(7) {
+                let here = grid.center(grid.cell(k));
+                let (east, north) = local_basis(here);
+                for n in 0..40 {
+                    let (x, azimuth) = (0.02 * 1.12f64.powi(n), 2.4 * n as f64);
+                    let d = offset(here, east, north, x, azimuth);
+                    let ring = ((x / summits.inner).log2().floor() + 1.0).max(0.0) as usize;
+                    let most = summits.about(k)[ring.min(RINGS - 1)];
+                    // The cubic edge cells may overshoot their neighbours a little.
+                    assert!(sample_bilinear(&grid, &padded, d) <= most + 40.0);
+                    tight += usize::from(most < 3e3);
+                }
+            }
+            assert!(f < 40 || tight > 1000, "{f}: {tight}");
+        }
+    }
+
     #[test]
     fn ridges_of_any_length_match_the_transform() {
         for (f, axis) in [

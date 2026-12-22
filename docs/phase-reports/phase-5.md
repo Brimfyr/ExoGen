@@ -17,12 +17,64 @@ The findings continue Phase 4F's numbering from F234.
 | **[M121 · When can grains move?](#the-hundred-and-twenty-first-milestone-seasonal-winds-and-grain-thresholds) · Complete** | Test four grain classes against the winds at each climate step. Keep the effect of assumed gusts separate. | The Earth-like crosses threshold for all four classes. Mars and Titan cross only under the gust assumption. The Moon has no wind. All 206 existing maps match. |
 | **[M122 · Where is material available?](#the-hundred-and-twenty-second-milestone-available-dust-and-sand) · Complete** | Trace dust and sand back to loose deposits and weathered bed. Separate exposed stock from wet, frozen, submerged and buried material. | The four inventories balance. Repeated withdrawals stop at the exposed mass. Exchanging fines between regolith and dust preserves solid height. All 206 existing maps match. |
 | **[M123 · Where does it settle?](#the-hundred-and-twenty-third-milestone-wind-over-terrain) · Complete** | Let the ground speed, slow and shelter the wind. Separate the winds that start sand from those that keep it moving. Carry sand and dust downwind over a test world, and let stones close the bed they are left on. | Each class of grain balances on the bed and in the air. The same crater fills alike anywhere on the cube. No planet uses it yet, so existing maps do not change. |
-| **M124 · Mars, Titan, the Earth-like and the Moon** | Run the transport on the finished planets and on one world in between. Give sorted sand a layer of its own. Let steep deposits slump after the wind has passed. | Balance on each body, no wind work on the Moon. Compare with the reference maps. Look for stripes, steps and deposits one cell wide. |
+| **[M124 · Mars, Titan, the Earth-like and the Moon](#the-hundred-and-twenty-fourth-milestone-the-wind-on-finished-worlds) · Complete** | Run the transport on the finished planets and on one world in between. Give sorted sand a layer of its own. Let steep deposits slump after the wind has passed. | Grains balance on each body and the Moon is untouched. Mars's sand covers about the area of its mapped dunes, but too little of it lies in the north. 88% of Titan's lies within 30° of the equator, as its dunes do, but it is ten thousand times too little. |
 | **M125 · Titan's sand** | An organic source of sand, and the winds near the equator, before any verdict on its dunes. | Where the sand comes from, and which way it moves. |
 
-M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. Before applying rates on Mars and Titan, check the thresholds for starting and sustaining motion and the limits of the gust model. The supply estimates depend on a provisional distribution of fragment sizes.
+M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-twenty-fourth milestone. The wind on finished worlds
+
+**22 December 2026 · F457 to F461.** M123 moved sand and dust over a test world. This milestone runs the same wind over finished planets, as the last thing that shapes them. It adds what that needed: thresholds that hold in dense air, gusts and a stirred depth that follow from each world's day, a rule for sand that arrives moving, a layer for sorted sand, and a solver fast enough for six million cells. The finish advances to version 277.
+
+**When sand starts (F457).** F451's law was fitted in thin air. A published set of 567 wind tunnel runs shows that it starts sand too easily where the gas is dense, by up to 60%. One term in the ratio of densities brings the Venus, Titan and Earth tunnels together, and gives water's threshold too, which it was not fitted to. Mars stays as it was. Two sets of runs from the same tunnel stand a factor of 2.2 apart there, and no law can meet both.
+
+**What arrives moving keeps moving (F459, the user's choice).** A gust or a crest must start sand somewhere. Downwind the lighter sustaining wind is enough. On Mars that is a quarter of the starting one. Each wind of the year is followed from where it starts sand to where it can no longer keep it going.
+
+**The day's heat (F458).** Sunlight warms the ground, the ground stirs its air, and the depth it stirs decides how long dust stays up. One formula from sunlight, thermal inertia, day length and wind gives all three worlds with one stated constant:
+
+| World | Stirred depth | Measured or modelled | Eddies' speed | Measured |
+| --- | ---: | ---: | ---: | ---: |
+| Earth, dry land | 1.5 km | 1 to 2 km | 2.0 m/s | 1 to 2 m/s |
+| Mars | 4.6 km | 3.5 to 9 km | 3.9 m/s | 2 to 4.5 m/s |
+| Titan | 1.1 km | 0.3 to 1 km | 0.12 m/s | |
+
+The same eddies strengthen the gusts by day. M123's candidate for the depth, a twentieth of the scale height, gave Mars 0.56 km.
+
+**The pass (F460, F461).** A million years of the present year's wind, in twelve seasons that fade into one another. In each, the mean wind and six more about it stand for the weather, each bringing its air from as far as its eddies swing it. Sorted sand lies in layers of its own. Heaps steeper than loose grains can stand slide at the end.
+
+### Five worlds
+
+| World | Sand laid down | Dust laid down | Where it lies |
+| --- | ---: | ---: | --- |
+| Mars | 4.2 mm on average, 600 km³ | 0.97 mm | Three quarters of the sand between 30° and 65° in both hemispheres, more of it on low ground, and rims of sand round the polar ice. 70% of the dust in one belt at 5° N. |
+| Titan | 0.34 mm, 28 km³ | 0.09 mm | 88% of the sand within 30° of the equator, in belts broken by the ring structures. |
+| The Earth-like | 0.36 mm, 180 km³ | 0.07 mm | 93% of the sand within 30° of the equator, in dry interiors and along the shores the trade winds blow towards. Half of the dust falls into the sea off the west coasts. |
+| Mars under ten times its air | 4.4 mm, 640 km³ | 1.0 mm | A thin belt just north of the equator, hollows at 38° S and the edges of the polar ice. Steadier motion clears the ground between them. |
+| The Moon | none | none | No air. 52 of its 54 files match M122's, and the other two gain only the new, empty entry. |
+
+**Against the measured dunes.** Volumes here are of solid grains.
+
+- **Mars.** Its mapped dunes cover some [975,000 km²](https://www.usgs.gov/publications/mars-global-digital-dune-database-mgd3-global-dune-distribution-and-wind-pattern), 0.67% of the planet. Here 0.87% lies under more than 0.1 m of sand. As on Mars, the thickest sand away from the poles lies in hollows, 170 m below the ground about it on average. Two things differ. The mapped dunes hold several times more sand, [3,600 km³](https://pubs.usgs.gov/publication/70031263) between 65° S and 65° N and [1,130 to 3,250 km³](https://pubs.usgs.gov/publication/70034487) round the north pole. And 87% of their area lies round that pole, where this pass brings 7% of the sand. The pass covers a million years, a small part of the time those dunes had to grow.
+- **Titan.** Its dunes keep [within 30° of the equator](https://hal.archives-ouvertes.fr/hal-00911014), as here. They hold 170,000 to 440,000 km³. Weathered ice gives 28. The missing sand is organic, which is M125's subject.
+- **Mars's dust** gathers where the climate model keeps the air calm all year, in one narrow belt. The real mantles cover Tharsis, Arabia and Elysium. The place to mend that is the winds near the equator, with M125.
+
+### What the maps showed first
+
+- **A string of dust blobs along 5° N on Mars, one every 8°.** The wind was read from the climate's grid by a curve with corners, and dust gathered at each. It is read through F450's smooth stencil now.
+- **Thin stripes where the year's mean wind turns.** The belts stood still at the same latitude in every wind. Weather carries them to and fro by some 10°, and now each weather wind brings its belts along.
+- **A quarter more sand than the beds gave.** Winds that reverse pass sand back and forth, and thousands of sweeps had not settled it. A ladder of coarser grids settles it, and any overdraft is shared out, so mass balances to one part in 10¹² however soon it stops.
+- **Sand in dotted lines where opposite winds meet.** A grain now runs on for as long as the weather holds its direction, some days, so it ends up scattered over its run and not in one row of cells.
+- **Four patches a quarter of the globe apart on Mars, and a row of crescents along the equator of the in-between world.** Both were unfinished arithmetic. A grain can cross back and forth 100,000 times before it rests, and the search stopped when its error was small beside that traffic, though larger than the deposits. It now stops when at most 0.1% of the mass can still lie in the wrong place, and it solves whole rows of cells at a time to get there.
+
+**Checks.** Sand started on one windy patch keeps moving round a body in a light wind, and stops in a calm belt. Days-long runs scatter sand alike on two grids, leave an even bed even, and leave a deep bed where it is under winds as strong to as fro. The solver finds what following every grain step by step finds, and never has more mass out of place than it reports. The ground stands above the sea's level exactly where the maps draw land. The sorted layers gain what the beds give on every world. Each of 40 deliberate mistakes in the new code fails at least one check. The fast tier passes 589 of 589 tests and the whole-body tier 639 of 639 in 53 minutes. Clippy is clean in all three configurations.
+
+**Cost.** At 1,024 cells a face the pass takes 9 of the 16 minutes of Titan's finish, with nothing beside it: 2.8 to find the year's wind and 6.2 to settle the grains. A sweep down the columns of a face takes 2.6 times as long as one along its rows, so the layout in memory is the first thing to improve.
+
+**Still open.** Grains come in three fixed sizes and never wear down. The wind keeps its direction over any terrain. The climate's cycles do not move the grains. Each grain runs as it would over hard ground, so the edges of a deep sand sea should be sharper than here. In the in-between world one hollow fills with 344 m of sand, near the height of Earth's largest dunes, because the wind is found again only between the pass's six steps. Films of liquid a few micrometres to millimetres deep count as lakes, as they did before. Where centimetres of sand cover one it becomes land, and the height map, which draws a lake's cells at the level of the ground about them, then changes by more than 1 m: in 247 of 524,288 pixels on Titan and 1,071 on the Earth-like, whose lakes go from 2.96% to 2.94% of the body.
+
+**Next.** M125 finds Titan's organic sand and the winds near its equator.
 
 ## The hundred-and-twenty-third milestone. Wind over terrain
 

@@ -5,8 +5,13 @@
 //! of the wind at the climate's places, before asking what material is exposed.
 //! The modules follow the grains from there: [supply] counts those in the bed (F452,
 //! F456), [terrain] finds the wind's stress on uneven ground (F453), [saltation] how much
-//! sand it carries (F454) and [transport] where sand and dust come to rest (F455).
+//! sand it carries (F454) and [transport] where sand and dust come to rest (F455). [day]
+//! gives the air its depth and gusts (F458), and [pass] runs it all over a finished world
+//! (F461).
 
+pub mod day;
+mod ladder;
+pub mod pass;
 pub mod saltation;
 pub mod supply;
 pub mod terrain;
@@ -63,6 +68,12 @@ fn coefficient(re: f64) -> f64 {
     }
 }
 
+/// F457. Dense gases start grains later than Iversen & White's law, fitted in thin air:
+/// 1 + (first) / (1 + s / second) times its friction speed, s the grain's density over the
+/// gas's. Fitted to 339 thresholds of sand over 100 µm (Gunn & Jerolmack 2022, their
+/// Supplementary Data 1), from the Venus and Titan tunnels to Earth's.
+const DENSE_GAS: (f64, f64) = (0.95, 50.0);
+
 impl Grain {
     /// Fluid threshold friction speed in m/s, at gravity in m/s², air density
     /// in kg/m³ and dynamic viscosity in Pa s. None outside the law's domain.
@@ -80,15 +91,17 @@ impl Grain {
         if !factor.is_finite() || factor * coefficient(0.03) < 0.03 {
             return None;
         }
+        let dense = 1.0 + DENSE_GAS.0 / (1.0 + grain / rho / DENSE_GAS.1);
         let mut a = 0.12;
         for _ in 0..16 {
             let next = coefficient((factor * a).max(0.03));
-            if (next - a).abs() < 1e-10 {
-                return Some(next * scale);
-            }
+            let settled = (next - a).abs() < 1e-10;
             a = next;
+            if settled {
+                break;
+            }
         }
-        Some(a * scale)
+        Some(a * scale * dense)
     }
 }
 
@@ -325,8 +338,50 @@ mod tests {
             (GRAINS[3], 1.35, 5.1, 6.3e-6, 0.0352054),
         ] {
             let u = grain.threshold(g, rho, eta).unwrap();
-            assert!((u - expected).abs() < 1e-7, "{grain:?}: {u}");
+            let dense = 1.0 + 0.95 / (1.0 + grain.density_kg_m3 / rho / 50.0);
+            assert!((u / dense - expected).abs() < 1e-7, "{grain:?}: {u}");
         }
+    }
+
+    /// F457. One run of each experiment, the middle one by how far it stands from the thin
+    /// air's law, as Gunn & Jerolmack (2022) list them: 9.81 m/s² throughout.
+    #[test]
+    fn dense_gases_start_grains_as_late_as_the_tunnels_measured() {
+        // Diameter, µm. Grain and gas, kg/m³. Kinematic viscosity, m²/s. Threshold, m/s.
+        let runs = [
+            (462.0, 400.0, 17.784, 1.028e-6, 0.0647),
+            (275.0, 400.0, 9.494, 1.926e-6, 0.0627),
+            (138.0, 1100.0, 23.386, 7.820e-7, 0.0455),
+            (138.0, 1100.0, 14.670, 1.247e-6, 0.0557),
+            (138.0, 1100.0, 9.453, 1.935e-6, 0.0667),
+            (165.0, 2500.0, 17.733, 1.031e-6, 0.0605),
+            (162.0, 2500.0, 9.446, 1.936e-6, 0.0837),
+            (162.0, 2500.0, 3.546, 5.157e-6, 0.1203),
+            (138.0, 1100.0, 1.182, 1.547e-5, 0.1710),
+            (519.0, 2500.0, 1.240, 1.400e-5, 0.3797),
+            (488.0, 2500.0, 1.226, 1.460e-5, 0.3606),
+            (510.0, 2650.0, 1.225, 1.479e-5, 0.3706),
+        ];
+        let mut mean = 0.0;
+        for (um, density, rho, nu, seen) in runs {
+            let grain = Grain {
+                diameter_m: um * 1e-6,
+                density_kg_m3: density,
+            };
+            let off = (seen / grain.threshold(9.81, rho, nu * rho).unwrap()).ln();
+            assert!(off.abs() < 0.2, "{um} um, {rho} kg/m³: {off}");
+            mean += off / runs.len() as f64;
+        }
+        assert!(mean.abs() < 0.05, "{mean}");
+        // Water, which the fit leaves out of its tunnels, moves sand at a Shields number of
+        // 0.05 (0.045 to 0.06).
+        let sand = Grain {
+            diameter_m: 4e-3,
+            density_kg_m3: 2650.0,
+        };
+        let u = sand.threshold(9.81, 1000.0, 1e-3).unwrap();
+        let shields = u * u / (1.65 * 9.81 * 4e-3);
+        assert!((0.045..0.06).contains(&shields), "{shields}");
     }
 
     #[test]
