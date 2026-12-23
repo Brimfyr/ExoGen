@@ -985,6 +985,7 @@ At the close, 2 of 40 calving cells touched connected open ocean on the continen
 - The wind keeps its direction over any terrain (F453). No dust devils, attrition or slip faces (F461).
 - A million years of the present year's wind. The climate's own cycles do not move the grains, and Mars's dunes hold several times more sand than they gather in that time (F461).
 - Mars's dust lies in one narrow belt at 5° N, where the climate model keeps the air calm all year. The winds near the equator, with M125.
+- The ices' flow (F447) ends its steps unsettled, and a volatile ice grows by the height of the bare ground, not of its own surface. Where Pluto's and Triton's nitrogen gathers, and how high it piles, hangs on small changes.
 
 **Gate:** Mars's dust albedo correlates with its topography and wind as on Mars, its colours measured; Titan's dark equatorial dunes.
 

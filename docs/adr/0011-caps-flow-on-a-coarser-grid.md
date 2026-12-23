@@ -1,6 +1,6 @@
 # ADR 0011: The caps flow on a coarser grid than the ground
 
-Status: accepted, in effect since M117 (2026-12-04), recorded 2026-12-22. Amends ADR 0010's decision 2, which laid each cap on the finest grid.
+Status: accepted, in effect since M117 (2026-12-04), recorded 2026-12-22. Decision 3 mended the same day (F462). Amends ADR 0010's decision 2, which laid each cap on the finest grid.
 
 ## Context
 
@@ -10,10 +10,11 @@ M117 (F447) replaced the caps' plastic profile with ice that flows. The flow is 
 
 1. Each ice flows on a grid of at most 256 cells a face (GLACIER_SIA_FACE_SIZE), some 21 km on Mars, 7 km on Pluto and 39 km on Earth.
 2. An ice still gathers in its own traps (ADR 0010, decisions 1, 3 and 4), read on that grid from the shape of the ground averaged to it.
-3. The surface of the flowing ice is then read smoothly on the finest grid, and the thickness is what lies between it and the ground there. A cap still meets the ground at every scale the ground resolves.
+3. The ice's margin is found within the coarse cell it crosses, from how the ice thins towards it, and drawn smoothly on the finest grid. The ice's surface is read there too, and the thickness is what lies between it and the ground. Thick ice hides the finer ground's shape, so hills at its margin stand out of it and hollows beside it hold some. Thin ice drapes that ground. Every neighbourhood of coarse cells keeps the ice that flowed into it. Margins are drawn once, after climate, ice and sea have settled. The rounds that settle them still spread the ice up to a coarse cell too far.
 
 ## Consequences
 
 - Measured on Mars at 1,024 cells a face, M116 against 2026-12-22: the ice covers 1.48% of the body, then 1.42%. The outlines keep their shape and the ice within is smoother. Within 14° of the poles, patches over 100 km² go from five to two in the north and from six to four in the south.
 - Craters and troughs narrower than a coarse cell can lose their own ice.
+- From M117 until F462 decision 3 did not hold. The ice reached every fine cell within one coarse cell of an iced one, so each cap had a skirt up to 1.6 coarse cells wide, 34 km on Mars, whose outline followed the coarse grid's squares. The user found it by eye in Mars's southern crater ice. The first version of this record said that caps met the ground at every scale. It had compared areas and counts of patches, and not looked at an outline.
 - The Earth's glacial troughs are cut on the same grid, so none is narrower than some 40 km.

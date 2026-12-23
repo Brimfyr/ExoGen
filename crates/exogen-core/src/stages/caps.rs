@@ -51,6 +51,19 @@ pub struct Cap {
     pub calving_km3_yr: f64,
     pub shelf_inflow_km3_yr: f64,
     pub sia: Option<SiaSnapshot>,
+    /// The ice as it flowed, where its grid was coarser than the ground's.
+    pub flowed: Option<Flowed>,
+}
+
+/// Ice on the coarse grid it flowed on: its bed, m, where the sea is, its thickness, m, and
+/// the thickness it reaches one cell from a margin, m.
+#[derive(Clone, Debug)]
+pub struct Flowed {
+    pub grid: CubeSphere,
+    pub bed: Vec<f64>,
+    pub sea: Vec<bool>,
+    pub thickness: Vec<f64>,
+    pub edge: f64,
 }
 
 impl Cap {
@@ -238,7 +251,6 @@ pub fn lay(
             .growth
             .as_ref()
             .is_none_or(|(g, _)| g.species != ice.species);
-        let ground = standing(layers);
         // The ice's own traps (F427): the table its exchange answers the orbit's cycles by or
         // the traps', the frost's own gas's its growth; none where the climate's cells run
         // their own.
@@ -254,25 +266,7 @@ pub fn lay(
             });
         // The ground's shape the grid resolves above the datum (F423), the caps already laid
         // on it: a cell's own relief at its scale decides neither its height nor its slope.
-        let land_fine: Vec<f32> = layers
-            .liquid
-            .as_slice()
-            .iter()
-            .map(|&l| if l > 0.0 { 0.0 } else { 1.0 })
-            .collect();
-        let above_fine: Vec<f32> = ground
-            .as_slice()
-            .iter()
-            .map(|&h| {
-                let h = if h.is_finite() { h } else { 0.0 };
-                if datum.is_finite() {
-                    (h - datum as f32).max(0.0)
-                } else {
-                    h
-                }
-            })
-            .collect();
-        let resolved_fine_vec = crate::shares::shape_of(&grid, &above_fine, &land_fine);
+        let (land_fine, resolved_fine_vec) = resolved_ground(layers, datum);
         let resolved_fine = Field::from_fn(grid, |c, _| resolved_fine_vec[grid.index(c)]);
         // Coarsen resolved terrain, ocean depth, and land mask onto `sia_grid` when `grid` is finer.
         let (resolved_sia, bed_sia, sea_sia, water_depth_sia) = if same_grid {
@@ -684,6 +678,13 @@ pub fn lay(
                 100.0 * covered_area / whole
             );
         }
+        let flowed = (!same_grid).then(|| Flowed {
+            grid: sia_grid,
+            bed: bed_sia.clone(),
+            sea: sea_sia.clone(),
+            thickness: sia_res.thickness.clone(),
+            edge: rise * (sia_grid.delta() * radius).sqrt(),
+        });
         let sia_snap = (fastest_sliding_m_yr > 1e-4).then(|| SiaSnapshot {
             grid: sia_grid,
             bed: bed_sia.iter().map(|&v| v as f32).collect(),
@@ -705,9 +706,72 @@ pub fn lay(
             calving_km3_yr,
             shelf_inflow_km3_yr,
             sia: sia_snap,
+            flowed,
         });
     }
     caps
+}
+
+/// Where the land is, as ones, and the shape of the ground the grid resolves above the datum,
+/// m, with the caps already laid on it.
+fn resolved_ground(layers: &LayerSet, datum: f64) -> (Vec<f32>, Vec<f32>) {
+    let dry = |&l: &f32| if l > 0.0 { 0.0 } else { 1.0 };
+    let land: Vec<f32> = layers.liquid.as_slice().iter().map(dry).collect();
+    let above: Vec<f32> = standing(layers)
+        .as_slice()
+        .iter()
+        .map(|&h| {
+            let h = if h.is_finite() { h } else { 0.0 };
+            if datum.is_finite() {
+                (h - datum as f32).max(0.0)
+            } else {
+                h
+            }
+        })
+        .collect();
+    let resolved = crate::shares::shape_of(&layers.grid, &above, &land);
+    (land, resolved)
+}
+
+/// F462. Give the caps their true margins, once climate, ice and sea have settled. `bare` is
+/// the ice that lay before them. Each keeps its volume, and those laid later lie on those
+/// before.
+///
+/// The rounds that settle them read the ice on the finer ground by `prolongate_surface`,
+/// which spreads it up to a coarse cell too far. They are left so. Where a soft ice gathers
+/// can hang on the least change in them.
+pub fn outline(layers: &mut LayerSet, bare: &Field<f32>, caps: &mut [Cap], datum: f64) {
+    let grid = layers.grid;
+    layers.ice.clone_from(bare);
+    let areas = grid.face_areas();
+    let volume =
+        |t: &[f32]| crate::fields::det_sum(t.len(), |k| t[k] as f64 * areas[k % areas.len()]);
+    for cap in caps {
+        if let Some(flowed) = &cap.flowed {
+            let (land, resolved) = resolved_ground(layers, datum);
+            let mut drawn = ice_on_ground(
+                (flowed.grid, grid),
+                (&flowed.bed, &flowed.sea, &flowed.thickness),
+                (&resolved, &land),
+                datum,
+                flowed.edge,
+            );
+            let (held, now) = (volume(cap.thickness.as_slice()), volume(&drawn));
+            if now > 0.0 {
+                let scale = (held / now) as f32;
+                drawn.iter_mut().for_each(|t| *t *= scale);
+                cap.thickness.as_mut_slice().copy_from_slice(&drawn);
+            }
+        }
+        for (ice, &t) in layers
+            .ice
+            .as_mut_slice()
+            .iter_mut()
+            .zip(cap.thickness.as_slice())
+        {
+            *ice += t;
+        }
+    }
 }
 
 /// Prolongate SIA ice surface elevation `s = bed_sia + h_sia` from `sia_grid` onto fine `grid`
@@ -792,6 +856,314 @@ fn prolongate_surface(
         })
         .collect()
 }
+
+/// Bring ice that flowed on a coarse grid onto the finer ground, with its true margin (F462).
+///
+/// Near its margin ice thins as the square root of the distance to it, so the square of its
+/// thickness falls in a straight line. Carried on past the last iced cells, that line crosses
+/// nothing where the margin lies, somewhere within a coarse cell. Read smoothly between the
+/// cells, the crossing draws an edge that shows none of their squares. The ice's surface
+/// stands that thickness over the coarse ground, and what lies between it and the finer
+/// ground is ice: hills at the margin stand out of it, and hollows beside it hold some. Every
+/// neighbourhood keeps the volume that flowed into it.
+///
+/// That holds for thick ice. Thin ice drapes the ground instead, or it would lie in specks,
+/// one in every small hollow. Where ice flows steadily down a slope, its surface follows the
+/// bed's low waves of number k by 1 / (1 + x²) of their height, x = k n / (n + 2) H / slope,
+/// from the shallow ice's flux of H^(n+2) slope^n. At the yield stress that `edge` stands for,
+/// x is 2 pi 3/5 (H / edge)² for n = 3 and waves two coarse cells long. Where the ground's own
+/// waves, R high, are steeper than that slope, ice leaves them as its weight there exceeds the
+/// stress, by 2 pi R H / edge². x is the sum of the two.
+///
+/// Ice does not climb the walls of its basin, nor thin towards a sea it ends at. `edge` is
+/// the thickness ice reaches one coarse cell from its margin, m. Well above it the thickness
+/// itself is read between the cells, not its square.
+fn ice_on_ground(
+    (sia_grid, fine_grid): (CubeSphere, CubeSphere),
+    (bed_sia, sea_sia, h_sia): (&[f64], &[bool], &[f64]),
+    (resolved_fine, land_fine): (&[f32], &[f32]),
+    datum: f64,
+    edge: f64,
+) -> Vec<f32> {
+    let iced = |k: usize| !sea_sia[k] && h_sia[k] > 1e-3;
+    // In a straight line near the margin, then as the thickness, and back.
+    let line = |h: f64| h * h / (h + edge);
+    let thick = |g: f64| {
+        let a = g.abs();
+        0.5 * (a + (a * (a + 4.0 * edge)).sqrt()) * g.signum()
+    };
+    let about = |k: usize| {
+        let c = sia_grid.cell(k);
+        let steps = (-1..=1).flat_map(|dj| (-1..=1).map(move |di| (di, dj)));
+        steps.filter(|&s| s != (0, 0)).map(move |(di, dj)| {
+            let at = |n: i32| sia_grid.index(sia_grid.neighbor(c, n * di, n * dj));
+            // Cells across a corner count for less.
+            (at(1), at(2), if di == 0 || dj == 0 { 1.0 } else { 0.5 })
+        })
+    };
+    // The thickest ice of a cell and those about it.
+    let thickest = |k: usize| {
+        let near = about(k).map(|(near, ..)| near).filter(|&n| iced(n));
+        near.fold(k, |a, n| if h_sia[n] > h_sia[a] { n } else { a })
+    };
+    let bed: Vec<f32> = bed_sia.iter().map(|&b| b as f32).collect();
+    let tangents = fine_grid.center_tangents();
+    let ground = |kf: usize| resolved_fine[kf] as f64 + if datum.is_finite() { datum } else { 0.0 };
+    // The ground's height about the coarse ground's within each cell the ice may reach, m.
+    let mut relief = vec![(0.0f64, 0u32); h_sia.len()];
+    let near_ice: Vec<bool> = (0..h_sia.len()).map(|k| iced(thickest(k))).collect();
+    let heights: Vec<Option<(u32, f64)>> = (0..fine_grid.cell_count())
+        .into_par_iter()
+        .map(|kf| {
+            let d = CubeSphere::center_from(fine_grid.cell(kf), &tangents);
+            let own = sia_grid.index(sia_grid.locate(d).0);
+            (land_fine[kf] > 0.0 && near_ice[own]).then(|| {
+                (
+                    own as u32,
+                    ground(kf) - sample_monotone(&sia_grid, &bed, d) as f64,
+                )
+            })
+        })
+        .collect();
+    for &(own, r) in heights.iter().flatten() {
+        let (sum, count) = &mut relief[own as usize];
+        *sum += r * r;
+        *count += 1;
+    }
+    // How far the ice levels the ground's shape within a coarse cell, and does not drape it.
+    let fills: Vec<f32> = (0..h_sia.len())
+        .into_par_iter()
+        .map(|k| {
+            let (sum, count) = relief[k];
+            let (h, rough) = (h_sia[thickest(k)], (sum / count.max(1) as f64).sqrt());
+            let x = std::f64::consts::TAU * h * (0.6 * h + rough) / (edge * edge);
+            (x * x / (1.0 + x * x)) as f32
+        })
+        .collect();
+    // How far ice ends at rising ground and not by thinning. Of an iced cell, how much of
+    // what it is thinner by is its higher ground. Of a bare one, how far it stands into the
+    // ice about it: none on the level, the whole over that ice, as a basin's wall does.
+    let wall: Vec<f32> = (0..h_sia.len())
+        .into_par_iter()
+        .map(|k| {
+            let share = if iced(k) {
+                let inner = thickest(k);
+                (bed_sia[k] - bed_sia[inner]) / (h_sia[inner] - h_sia[k]).max(1e-3)
+            } else if sea_sia[k] {
+                0.0
+            } else {
+                let rises = |(near, ..): (usize, usize, f64)| {
+                    (bed_sia[k] - bed_sia[near]) / h_sia[near].max(1e-3)
+                };
+                about(k)
+                    .filter(|&(near, ..)| iced(near))
+                    .map(rises)
+                    .fold(0.0, f64::max)
+            };
+            share.clamp(0.0, 1.0) as f32 * fills[k]
+        })
+        .collect();
+    // An iced cell at the margin is covered in part. Set beside the thickest of its
+    // neighbours, its mean thickness tells how much of it, and so on which side of its middle
+    // the margin runs.
+    let own = |k: usize| {
+        let (h, inner) = (h_sia[k], h_sia[thickest(k)]);
+        let open = about(k).any(|(near, ..)| !iced(near) && !sea_sia[near]);
+        let covered = (h / (WHOLE_EDGE * inner)).powf(0.8);
+        if !open || covered >= 1.0 {
+            return line(h);
+        }
+        let past = covered - 0.5;
+        let square = inner * inner * past / (1.0 + past);
+        let thin = line(square.abs().sqrt()) * past.signum();
+        thin + (line(h) - thin) * wall[k] as f64
+    };
+    // Past the last iced cells: beside them, then one cell on for the reading's own reach.
+    let beside: Vec<Option<f64>> = (0..h_sia.len())
+        .into_par_iter()
+        .map(|k| {
+            if iced(k) {
+                return Some(own(k));
+            }
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for (near, inner, w) in about(k) {
+                if !iced(near) {
+                    continue;
+                }
+                let (h, g) = (h_sia[near], own(near));
+                let past = if sea_sia[k] {
+                    g
+                } else {
+                    // The ice has not reached this cell, so its margin lies nearer that one.
+                    let on = if iced(inner) {
+                        (2.0 * g - line(h_sia[inner])).min(-g.abs())
+                    } else {
+                        -g.abs()
+                    };
+                    let rises = ((bed_sia[k] - bed_sia[near]) / h).clamp(0.0, 1.0);
+                    on + (line(h) - on) * rises * fills[near] as f64
+                };
+                sum += w * past;
+                weight += w;
+            }
+            (weight > 0.0).then(|| sum / weight)
+        })
+        .collect();
+    let margin: Vec<f32> = (0..h_sia.len())
+        .into_par_iter()
+        .map(|k| {
+            let on = beside[k].unwrap_or_else(|| {
+                let (mut sum, mut weight) = (0.0, 0.0);
+                for (near, inner, w) in about(k) {
+                    if let Some(g) = beside[near] {
+                        sum += w * (2.0 * g - beside[inner].unwrap_or(g)).min(g);
+                        weight += w;
+                    }
+                }
+                if weight > 0.0 { sum / weight } else { -edge }
+            });
+            on as f32
+        })
+        .collect();
+    let f_sia = sia_grid.face_size() as i32;
+    // Every cell of the finer ground near enough to hold ice.
+    let spots: Vec<Spot> = (0..fine_grid.cell_count())
+        .into_par_iter()
+        .filter(|&kf| land_fine[kf] > 0.0)
+        .filter_map(|kf| {
+            let d = CubeSphere::center_from(fine_grid.cell(kf), &tangents);
+            let (c, fx, fy) = sia_grid.locate(d);
+            let (u, v) = (fx - 0.5, fy - 0.5);
+            let (i0, j0) = (u.floor() as i32, v.floor() as i32);
+            let (tx, ty) = ((u - i0 as f64), (v - j0 as f64));
+            // The level of the iced cells about it, which ice in a basin keeps to its walls.
+            let (mut weight, mut level) = (0.0, 0.0);
+            let about: [(u32, f32); 4] = std::array::from_fn(|n| {
+                let (dx, dy) = (n as i32 % 2, n as i32 / 2);
+                let w = if dx == 0 { 1.0 - tx } else { tx } * if dy == 0 { 1.0 - ty } else { ty };
+                let (ni, nj) = (i0 + dx, j0 + dy);
+                let nb = if (0..f_sia).contains(&ni) && (0..f_sia).contains(&nj) {
+                    crate::grid::Cell {
+                        face: c.face,
+                        i: ni as u32,
+                        j: nj as u32,
+                    }
+                } else {
+                    sia_grid.neighbor(c, ni - c.i as i32, nj - c.j as i32)
+                };
+                let k = sia_grid.index(nb);
+                if iced(k) {
+                    weight += w;
+                    level += w * (bed_sia[k] + h_sia[k]);
+                }
+                (k as u32, w as f32)
+            });
+            if weight <= 1e-6 {
+                return None;
+            }
+            let read = |values: &[f32]| sample_monotone(&sia_grid, values, d) as f64;
+            let level = level / weight;
+            let (low, fills) = (read(&bed), read(&fills));
+            let draped = thick(read(&margin));
+            let stands = (low + draped).min(level + LEVEL_SLACK * edge);
+            let filled = stands + (level - stands) * read(&wall) - ground(kf);
+            Some(Spot {
+                fine: kf as u32,
+                own: sia_grid.index(c) as u32,
+                depth: (draped + (filled - draped) * fills) as f32,
+                about,
+            })
+        })
+        .collect();
+    // The ground within a coarse cell is not level, and ice that lay evenly over its mean
+    // gathers in its hollows. Each neighbourhood keeps the ice that flowed into it: its level
+    // rises or falls until what the finer ground holds there is as much.
+    let fine_area = fine_grid.face_areas();
+    let area = |k: u32| fine_area[k as usize % fine_area.len()];
+    let coarse_area = sia_grid.face_areas();
+    let window = |values: &[f64], k: usize| {
+        let sides = about(k).map(|(near, _, w)| w * values[near]);
+        values[k] + sides.sum::<f64>()
+    };
+    let flowed: Vec<f64> = (0..h_sia.len())
+        .map(|k| {
+            if iced(k) {
+                h_sia[k] * coarse_area[k % coarse_area.len()]
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut shift = vec![0.0f64; h_sia.len()];
+    let depth = |spot: &Spot, shift: &[f64]| -> f64 {
+        let moved = spot
+            .about
+            .iter()
+            .map(|&(k, w)| w as f64 * shift[k as usize]);
+        (spot.depth as f64 + moved.sum::<f64>()).max(0.0)
+    };
+    for _ in 0..LEVEL_ROUNDS {
+        let (mut held, mut covered) = (vec![0.0f64; shift.len()], vec![0.0f64; shift.len()]);
+        for spot in &spots {
+            let (h, a) = (depth(spot, &shift), area(spot.fine));
+            if h > 0.0 {
+                held[spot.own as usize] += h * a;
+                covered[spot.own as usize] += a;
+            }
+        }
+        let own: Vec<f64> = (0..shift.len())
+            .into_par_iter()
+            .map(|k| {
+                if !iced(k) {
+                    return 0.0;
+                }
+                // Where little is covered yet a small rise covers more.
+                let over = window(&covered, k).max(0.05 * coarse_area[k % coarse_area.len()]);
+                let short = window(&flowed, k) - window(&held, k);
+                shift[k] + (short / over).clamp(-edge, edge)
+            })
+            .collect();
+        // Beside the ice the level follows the ice's.
+        shift = (0..shift.len())
+            .into_par_iter()
+            .map(|k| {
+                if iced(k) {
+                    return own[k];
+                }
+                let near = about(k).filter(|&(near, ..)| iced(near));
+                let (sum, weight) = near.fold((0.0, 0.0), |(s, all), (near, _, w)| {
+                    (s + w * own[near], all + w)
+                });
+                if weight > 0.0 { sum / weight } else { 0.0 }
+            })
+            .collect();
+    }
+    let mut thickness = vec![0.0f32; fine_grid.cell_count()];
+    for spot in &spots {
+        thickness[spot.fine as usize] = depth(spot, &shift) as f32;
+    }
+    thickness
+}
+
+/// A cell of the finer ground that ice may reach: its index and its coarse cell's, how far the
+/// ice's surface stands over it, m, and the coarse cells about it by their weight.
+struct Spot {
+    fine: u32,
+    own: u32,
+    depth: f32,
+    about: [(u32, f32); 4],
+}
+
+/// Rounds in which the ice finds its level over the finer ground.
+const LEVEL_ROUNDS: usize = 12;
+
+/// Mean thickness of a cell whose outer side is the ice's margin, over that of the next cell
+/// in, where the ice thins as the square root of the distance: 1 / (2^1.5 - 1).
+const WHOLE_EDGE: f64 = 0.547;
+
+/// How far over the level of the iced cells about it ice may stand between them, as a share of
+/// the thickness one cell from a margin. Domes rise between cells by less.
+const LEVEL_SLACK: f64 = 0.05;
 
 /// The surface the caps stand on and their margins rise from (F287): the ground, and over the
 /// sea the sea's surface, where an ice that ends at the sea meets the water; from the sea's
@@ -1047,19 +1419,35 @@ fn plastic(d: f64, slope: f64, rise: f64) -> f64 {
 }
 
 /// The ground's colour under the caps (F241), each in the order laid hiding what is under
-/// it by its cover.
-pub fn over(albedo: &Field<[f32; 3]>, caps: &[Cap]) -> Field<[f32; 3]> {
+/// it by its cover. A margin's cells take the ice's colour by its share of the `land` about
+/// them (F462, ADR 0008), so that a glacier keeps its whole width where it ends at the sea.
+pub fn over(albedo: &Field<[f32; 3]>, caps: &[Cap], land: &[f32]) -> Field<[f32; 3]> {
     if caps.is_empty() {
         return albedo.clone();
     }
     let grid = albedo.grid();
+    let about = crate::shares::over_cells(&grid, land);
+    let covers: Vec<Vec<f32>> = caps
+        .iter()
+        .map(|cap| {
+            let own: Vec<f32> = (0..land.len()).map(|k| cap.cover(k) as f32).collect();
+            let sum = crate::shares::over_cells(&grid, &own);
+            let share = |k: usize| {
+                if land[k] > 0.0 {
+                    sum[k] / about[k]
+                } else {
+                    own[k]
+                }
+            };
+            (0..land.len()).map(|k| share(k).min(1.0)).collect()
+        })
+        .collect();
     Field::from_fn(grid, |c, _| {
         let k = grid.index(c);
         let mut a = albedo.get(c);
-        for cap in caps {
-            let cover = cap.cover(k) as f32;
+        for (cap, cover) in caps.iter().zip(&covers) {
             for (v, &ice) in a.iter_mut().zip(&cap.ice.colour) {
-                *v += (ice - *v) * cover;
+                *v += (ice - *v) * cover[k];
             }
         }
         a
@@ -1614,6 +2002,252 @@ pub(crate) mod tests {
         println!("half way in, of Nye's dome: {rows:.3} along the grid, {diagonals:.3} across it");
         assert!((rows - 1.0).abs() < 0.05, "{rows}");
         assert!((diagonals / rows - 1.0).abs() < 0.02, "{diagonals} {rows}");
+    }
+
+    /// F462. A round dome that flowed on a grid four times coarser than the ground stays round.
+    /// Its edge lies where the dome's own does, and shows none of the coarse grid's squares.
+    #[test]
+    fn a_coarse_dome_has_a_round_edge_on_the_finer_ground() {
+        let (coarse, fine) = (CubeSphere::new(64), CubeSphere::new(256));
+        let (radius, rise) = (1.0e6, 5.0);
+        let cell = coarse.delta();
+        // One on a face, one over an edge, one over a corner of the cube.
+        for axis in [[0.9, 0.3, 0.2], [0.7, 0.72, 0.1], [0.6, 0.55, 0.58]] {
+            let axis = crate::geom::normalize(axis);
+            for edge in [3.3 * cell, 7.8 * cell] {
+                let off = |d: [f64; 3]| edge - angle_between(axis, d);
+                let dome = Field::from_fn(fine, |_, d| {
+                    (rise * (off(d).max(0.0) * radius).sqrt()) as f32
+                });
+                let mean = crate::climate::coarsen(&dome, coarse);
+                let h: Vec<f64> = mean.as_slice().iter().map(|&v| v as f64).collect();
+                let (n, m) = (coarse.cell_count(), fine.cell_count());
+                let (flat, dry) = (vec![0.0; n], vec![false; n]);
+                let back = ice_on_ground(
+                    (coarse, fine),
+                    (&flat, &dry, &h),
+                    (&vec![0.0; m], &vec![1.0; m]),
+                    f64::NAN,
+                    rise * (cell * radius).sqrt(),
+                );
+                // How far outside the true edge the ice reaches, and how far inside it gives
+                // out, in coarse cells.
+                let (mut out, mut short) = (0.0f64, 0.0f64);
+                for (k, &t) in back.iter().enumerate() {
+                    let at = off(fine.center(fine.cell(k))) / cell;
+                    if t > 0.0 {
+                        out = out.max(-at);
+                    } else {
+                        short = short.max(at);
+                    }
+                }
+                println!(
+                    "{axis:?} of {:.1} cells: {out:.2} out, {short:.2} short",
+                    edge / cell
+                );
+                assert!(out < 0.2 && short < 0.2, "{out} {short}");
+            }
+        }
+    }
+
+    /// F462. Ice in troughs narrower than a coarse cell, beside a broad sheet. Each keeps what
+    /// flowed into it: the troughs' ice lies in their beds, and the sheet does not swell for
+    /// what the troughs could not hold.
+    #[test]
+    fn ice_keeps_its_volume_place_by_place() {
+        let (coarse, fine) = (CubeSphere::new(64), CubeSphere::new(256));
+        let cell = coarse.delta();
+        let sheet = crate::geom::normalize([0.9, -0.3, 0.2]);
+        let away = |d: [f64; 3]| angle_between(sheet, d) / cell;
+        // Troughs 2 km deep and half a coarse cell wide, on the far side of the globe.
+        let trough = |d: [f64; 3]| {
+            let across = ((d[1] / cell) / 6.0).rem_euclid(1.0) * 6.0;
+            if d[0] < -0.5 && across < 0.5 {
+                -2000.0
+            } else {
+                0.0
+            }
+        };
+        let ground = Field::from_fn(fine, |_, d| trough(d) as f32);
+        let low = crate::climate::coarsen(&ground, coarse);
+        let beds: Vec<f64> = low.as_slice().iter().map(|&v| v as f64).collect();
+        let h: Vec<f64> = (0..coarse.cell_count())
+            .map(|k| {
+                let d = coarse.center(coarse.cell(k));
+                if away(d) < 6.0 {
+                    1000.0 * (1.0 - away(d) / 6.0).sqrt()
+                } else if beds[k] < -300.0 {
+                    150.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let back = ice_on_ground(
+            (coarse, fine),
+            (&beds, &vec![false; beds.len()], &h),
+            (ground.as_slice(), &vec![1.0; fine.cell_count()]),
+            f64::NAN,
+            5.0 * (cell * 1.0e6).sqrt(),
+        );
+        let volume = |far: bool, grid: CubeSphere, t: &dyn Fn(usize) -> f64| -> f64 {
+            (0..grid.cell_count())
+                .filter(|&k| (grid.center(grid.cell(k))[0] < 0.0) == far)
+                .map(|k| t(k) * grid.cell_area(grid.cell(k)))
+                .sum()
+        };
+        for far in [false, true] {
+            let (flowed, held) = (
+                volume(far, coarse, &|k| h[k]),
+                volume(far, fine, &|k| back[k] as f64),
+            );
+            println!("far {far}: {:.3} of what flowed", held / flowed);
+            assert!((held / flowed - 1.0).abs() < 0.03, "{far}: {held} {flowed}");
+        }
+        let mut strays = 0;
+        for (k, &t) in back.iter().enumerate() {
+            let d = fine.center(fine.cell(k));
+            assert!(t < 1300.0, "{d:?}: {t}");
+            // On the plain between the troughs there is none, but a trace where one begins.
+            if d[0] < -0.55 && trough(d) >= 0.0 && t > 0.0 {
+                assert!(t < 5.0, "{d:?}: {t}");
+                strays += 1;
+            }
+        }
+        assert!(strays < 5, "{strays}");
+    }
+
+    /// F462. On rough ground that slopes, thin ice lies as a whole sheet and is not broken into
+    /// specks in the hollows. Thick ice hides the same ground under a smooth surface.
+    #[test]
+    fn thin_ice_drapes_the_ground_and_thick_ice_levels_it() {
+        let (coarse, fine) = (CubeSphere::new(64), CubeSphere::new(256));
+        let cell = coarse.delta();
+        let axis = crate::geom::normalize([0.9, 0.3, 0.2]);
+        let away = |d: [f64; 3]| angle_between(axis, d) / cell;
+        // A slope of 100 m a coarse cell, and on it hills and hollows of 100 m less than two
+        // coarse cells apart.
+        let even = |d: [f64; 3]| 100.0 * d[2] / cell;
+        let wave = |v: f64| (std::f64::consts::TAU * v / (1.7 * cell)).sin();
+        let rough = |d: [f64; 3]| 100.0 * wave(d[1]) * wave(d[2]);
+        let ground = Field::from_fn(fine, |_, d| (even(d) + rough(d)) as f32);
+        let low = crate::climate::coarsen(&ground, coarse);
+        let beds: Vec<f64> = low.as_slice().iter().map(|&v| v as f64).collect();
+        for (thickness, drapes) in [(10.0, true), (3000.0, false)] {
+            let h: Vec<f64> = (0..coarse.cell_count())
+                .map(|k| away(coarse.center(coarse.cell(k))) < 12.0)
+                .map(|on| if on { thickness } else { 0.0 })
+                .collect();
+            let back = ice_on_ground(
+                (coarse, fine),
+                (&beds, &vec![false; beds.len()], &h),
+                (ground.as_slice(), &vec![1.0; fine.cell_count()]),
+                f64::NAN,
+                5.0 * (cell * 1.0e6).sqrt(),
+            );
+            // How far the ice's thickness, or else its surface, is from even.
+            let mut off = 0.0f64;
+            for (k, &t) in back.iter().enumerate() {
+                let d = fine.center(fine.cell(k));
+                if away(d) < 7.0 {
+                    let t = t as f64 - thickness;
+                    off = off.max(if drapes { t } else { t + rough(d) }.abs());
+                }
+            }
+            println!("{thickness} m: {off:.1} m from even");
+            assert!(off < if drapes { 2.0 } else { 40.0 }, "{thickness}: {off}");
+        }
+    }
+
+    /// F462. Ice shades into the ground over its margin's cells and stays whole at the sea.
+    #[test]
+    fn a_cap_s_colour_fades_at_its_margin_and_not_at_the_sea() {
+        let grid = CubeSphere::new(48);
+        let (graph, _) = crate::presets::preset("Mars").unwrap().to_graph();
+        let ice = ice_of(&graph, "H2O");
+        // Ice on the half of the globe that is east, on land that is its north.
+        let iced = |d: [f64; 3]| d[1] > 0.0 && d[2] > 0.0;
+        let cap = Cap {
+            ice,
+            thickness: Field::from_fn(grid, |_, d| if iced(d) { 500.0 } else { 0.0 }),
+            laid: 1.0,
+            from_sea: 0.0,
+            shelf: None,
+            calving_km3_yr: 0.0,
+            shelf_inflow_km3_yr: 0.0,
+            sia: None,
+            flowed: None,
+        };
+        let ground = [0.1f32; 3];
+        let at = |k: usize| grid.center(grid.cell(k));
+        let n = grid.cell_count();
+        let land: Vec<f32> = (0..n)
+            .map(|k| if at(k)[2] > 0.0 { 1.0 } else { 0.0 })
+            .collect();
+        let shown = over(
+            &Field::filled(grid, ground),
+            std::slice::from_ref(&cap),
+            &land,
+        );
+        let cell = grid.delta();
+        let mut faded = 0;
+        for (k, a) in shown.as_slice().iter().enumerate() {
+            let d = at(k);
+            let share = (a[0] - ground[0]) / (ice.colour[0] - ground[0]);
+            if d[2] <= 0.0 {
+                assert_eq!(share, 0.0);
+            } else if d[1] > 5.0 * cell {
+                // As white beside the sea as inland.
+                assert!(share > 0.98, "{d:?}: {share}");
+            } else if d[1] < -5.0 * cell {
+                assert!(share < 0.02, "{d:?}: {share}");
+            } else if (0.2..0.8).contains(&share) {
+                faded += 1;
+            }
+        }
+        assert!(faded > 48, "{faded}");
+    }
+
+    /// F462. Ice that fills a basin meets its walls and does not climb them.
+    #[test]
+    fn ice_in_a_basin_ends_at_its_walls() {
+        let (coarse, fine) = (CubeSphere::new(64), CubeSphere::new(256));
+        let cell = coarse.delta();
+        let axis = crate::geom::normalize([0.9, 0.3, 0.2]);
+        let away = |d: [f64; 3]| angle_between(axis, d) / cell;
+        // A flat floor out to five coarse cells, then a wall 4 km high over two of them.
+        let bed = |d: [f64; 3]| 4000.0 * ((away(d) - 5.0) / 2.0).clamp(0.0, 1.0);
+        let (level, m) = (1000.0, fine.cell_count());
+        let ground = Field::from_fn(fine, |_, d| bed(d) as f32);
+        let low = crate::climate::coarsen(&ground, coarse);
+        let beds: Vec<f64> = low.as_slice().iter().map(|&v| v as f64).collect();
+        let filled = Field::from_fn(fine, |_, d| {
+            let inside = away(d) < 7.0;
+            if inside {
+                (level - bed(d)).max(0.0) as f32
+            } else {
+                0.0
+            }
+        });
+        let mean = crate::climate::coarsen(&filled, coarse);
+        let h: Vec<f64> = mean.as_slice().iter().map(|&v| v as f64).collect();
+        let back = ice_on_ground(
+            (coarse, fine),
+            (&beds, &vec![false; beds.len()], &h),
+            (ground.as_slice(), &vec![1.0; m]),
+            f64::NAN,
+            5.0 * (cell * 1.0e6).sqrt(),
+        );
+        for (k, &t) in back.iter().enumerate() {
+            let d = fine.center(fine.cell(k));
+            let top = bed(d) + t as f64;
+            // The wall rises past the ice's level half a coarse cell out from its foot, at 5.5.
+            if away(d) < 5.3 {
+                assert!((top - level).abs() < 0.1 * level, "{:.2}: {top}", away(d));
+            }
+            assert!(t <= 0.0 || away(d) < 5.65, "{:.2}: {top}", away(d));
+            assert!(t > 0.0 || away(d) > 5.35, "{:.2}", away(d));
+        }
     }
 
     /// F282: a working liquid's ice stands where its own ground keeps it frozen: on the

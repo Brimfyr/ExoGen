@@ -24,6 +24,41 @@ M123 added the effect of terrain on the wind to this plan, which nothing in the 
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
 
+## After M124. The ice's edges and a faster wind
+
+**23 December 2026 · F414, F461, F462.** The user saw staircases round three patches of water ice near Mars's south pole and asked whether the map's projection made them. It did in part. From above the pole they were still there, in steps of 21 km. The finish advances to version 278.
+
+**What was wrong.** Since M117 the ice flows on a grid of at most 256 cells a face, 21 km on Mars, and is then brought to the finer ground. Every fine cell within one coarse cell of an iced one got some ice, so each cap wore a skirt up to 1.6 coarse cells wide whose outline followed the coarse squares. M102 had placed each cap's outline by its own ground, as the user chose. ADR 0011, written the day before, said that this still held. It did not, and is mended.
+
+**The edge (F462).** Ice thins towards its margin in a known way, so the coarse cells say where within them the margin runs. It is read smoothly, meets the walls of a basin at the ice's own level, stays whole where a glacier ends at the sea, and takes its colour by its share of each cell. A round dome averaged onto cells four times coarser comes back round, with its edge within 0.15 of a coarse cell of the truth, where it was up to 1.62 beyond it.
+
+**Two versions that failed.**
+
+- The first drew clean edges on Mars and put ice 24 km thick on Triton. Its ice lies in troughs narrower than a coarse cell, and one factor for the whole body had to make up for what those could not hold. Each neighbourhood now keeps the ice that flowed into it. M117's way moved a quarter of Pluto's methane to other coarse cells. Now 4% moves.
+- The second broke Pluto's thinnest ice into specks, one in every small hollow. It let ice of some metres find a level as ice of a kilometre does. Thin ice now drapes the ground, and how far ice levels it follows from its weight against its strength.
+
+**On the worlds.** Every ice keeps its volume.
+
+| World | Ground under more than 1 cm of ice, before | After | What moved |
+|---|---|---|---|
+| Mars, 4,096 px | 1.91% | 1.84% | Smooth outlines where there were steps. The frost and the ground elsewhere are as they were. |
+| Pluto | 20.9% | 12.8% | Films of decimetres in its ring craters stood 12 m deep, and now stand 0.16 m deep in the middle case. The nitrogen sheet stays where it was. |
+| Triton | 9.7% | 8.3% | The same, 9 m to 0.17 m, over its northern lowlands. |
+| Earth-like | 2.11% | 2.08% | The lake against its southern ice sheet stands some 40 m lower, as the ice's edge beside it moved. |
+
+Films of a few millimetres on single coarse cells still show as faint flecks on Pluto, for a millimetre of ice already hides most of the ground's colour (F239).
+
+**A tower on the Earth-like (F414).** Its first map with the new edges had a round bite in a coast, and its record a temperature of −83,000 K. The rivers' last step gives what full seas could not hold to the mouths whose seas have room. One mouth was left, and the same step had just built its delta up to the sea's level. Rounding put the delta a tenth of a millimetre over the level, so it counted as a wall, and 1.6 million km³ of sediment stood behind it on one cell. In M124 the rounding had fallen the other way. The code is as old as M99. A delta at the level no longer dams its river, a filled sea passes its rest on, at last to the open sea, and the Earth-like's check now requires that nothing is left over. With it the floor sinks by 1,502 m at most, where M124 had 1,490, and the wind's deposits are as M124's within 1%.
+
+**A faster wind (F461).** The wind step takes 337 s on Titan at full size where it took 538 s. All 54 of Titan's files are the same to the last bit. The solver keeps its working memory from sweep to sweep, reads each cell once, and copies in blocks. Fewer time steps were tried and not kept. So was skipping the step where the strongest wind could start no grain, since every world has some slope so steep that its worst case could. Against 24 steps the present six already put 8% of Mars's dust and 19% of its finer sand elsewhere, and five or four do worse.
+
+**Checks.** Each of eight deliberate mistakes in the new ice code and four in the sediment's fails at least one check. The whole-body tier passes 646 of 646 in 52 minutes. Clippy is clean in all three configurations.
+
+**Still open: how M117's ice flows.** The new edges show it more plainly and do not change it.
+
+- **Its steps end unsettled.** The search for each step's ice stops at 200 iterations. On Triton's ground, on a grid four times coarser, 192 searches ran 193 iterations on average, so nearly every one stopped at the limit. Settled fully on the ladder built for the wind, the ice piled up more, not less: four passes a step cannot follow a flow that grows with about the sixth power of the thickness. That, more passes, and a limit to how steep ice can stand were tried and not kept. The flow needs a better way to step.
+- **Where Pluto's nitrogen gathers hangs on a near tie.** Its growth is fixed by the height of the bare ground, so the best cell keeps winning however thick its ice grows. A narrow trough at 80° W wins and carries a sheet up to 2.7 km thick over open ground. Small changes to the margins, fed back while the ice settled, moved the sheet to the basin at 180° or raised it to 28 km. So the margins are drawn once, after everything has settled.
+
 ## The hundred-and-twenty-fourth milestone. The wind on finished worlds
 
 **22 December 2026 · F457 to F461.** M123 moved sand and dust over a test world. This milestone runs the same wind over finished planets, as the last thing that shapes them. It adds what that needed: thresholds that hold in dense air, gusts and a stirred depth that follow from each world's day, a rule for sand that arrives moving, a layer for sorted sand, and a solver fast enough for six million cells. The finish advances to version 277.

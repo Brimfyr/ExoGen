@@ -218,9 +218,7 @@ pub fn erode_over(
             }
         }
         // What a full sea cannot hold is held for the next step's rivers. At the last step of
-        // carrying, it is given to the mouths whose seas had room, by their shares, as what
-        // found no way is, and laid from them; what then finds no room is spread over all its
-        // sea reached, over its level.
+        // carrying, it is laid where there is room.
         let last = !holding && pass + 1 == 2 * steps;
         let clock = std::time::Instant::now();
         // The waves lay each mouth's load along its coast (F429).
@@ -251,31 +249,15 @@ pub fn erode_over(
             }
             if last && !rests.is_empty() {
                 let back: f64 = rests.iter().map(|r| r.1).sum();
-                let open_sea: Vec<bool> = (0..n).map(|k| wet[k] && !filled[k]).collect();
-                let mut open: Vec<f64> = (0..n)
-                    .map(|k| if open_sea[k] { mouths[k] } else { 0.0 })
-                    .collect();
-                let room: f64 = open.iter().sum();
-                if room > 0.0 {
-                    open.iter_mut().for_each(|m| *m *= back / room);
-                } else {
-                    let span: f64 = (0..n).filter(|&k| open_sea[k]).map(|k| area[k]).sum();
-                    for k in (0..n).filter(|&k| open_sea[k]) {
-                        open[k] = back * area[k] / span.max(1e-30);
-                    }
-                }
-                let now: Vec<f32> = (0..n)
-                    .map(|k| (h.as_slice()[k] as f64 + floor[k]) as f32)
-                    .collect();
-                let (more, left, _) = crate::stages::seafloor::wedges(
+                let now: Vec<f64> = (0..n).map(|k| h.as_slice()[k] as f64 + floor[k]).collect();
+                let (more, over) = find_room(
                     grid,
                     &now,
-                    &open_sea,
-                    &open,
+                    (&wet, &mut filled),
+                    (&mouths, back),
                     (sea_level, radius),
-                    false,
                 );
-                out.over += left.iter().map(|r| r.1).sum::<f64>();
+                out.over += over;
                 for (f, m) in floor.iter_mut().zip(more) {
                     *f += m;
                 }
@@ -336,6 +318,80 @@ pub fn erode_over(
         );
     }
     out
+}
+
+/// Rounds in which the last step's load looks for seas with room (F414).
+const ROOM_ROUNDS: usize = 8;
+
+/// Lay `back`, m³, what the full seas still hold at the last step, where there is room (F414).
+/// It is given to the `mouths` whose seas have some, by their shares. A sea it fills passes its
+/// rest on to the others' mouths, and where none is left it goes over the open sea, by area.
+/// `ground` is the height, m, with what the step laid. `wet` is the sea, and `filled` those of
+/// its cells that stand full. Returns the depth laid at each cell, m, and what no sea had room
+/// for, m³, spread over them all.
+///
+/// A mouth's own delta, laid this step up to the sea's level, stands at it and not over it.
+/// Rounded up by a ten-thousandth of a metre it dammed its river, whose load, the last of the
+/// Earth-like's, then stood on that one cell by thousands of kilometres.
+fn find_room(
+    grid: CubeSphere,
+    ground: &[f64],
+    (wet, filled): (&[bool], &mut [bool]),
+    (mouths, mut back): (&[f64], f64),
+    (sea_level, radius): (f64, f64),
+) -> (Vec<f64>, f64) {
+    let n = ground.len();
+    let areas = grid.face_areas();
+    let area = |k: usize| areas[k % areas.len()] * radius * radius;
+    let whole = |on: &[bool]| -> f64 { (0..n).filter(|&k| on[k]).map(area).sum() };
+    let mut floor = vec![0.0f64; n];
+    for _ in 0..ROOM_ROUNDS {
+        let open: Vec<bool> = (0..n).map(|k| wet[k] && !filled[k]).collect();
+        let mut given: Vec<f64> = (0..n)
+            .map(|k| if open[k] { mouths[k] } else { 0.0 })
+            .collect();
+        let room: f64 = given.iter().sum();
+        if room > 0.0 {
+            given.iter_mut().for_each(|m| *m *= back / room);
+        } else {
+            let span = whole(&open);
+            if span <= 0.0 {
+                break;
+            }
+            for k in (0..n).filter(|&k| open[k]) {
+                given[k] = back * area(k) / span;
+            }
+        }
+        let now: Vec<f32> = (0..n)
+            .map(|k| {
+                let h = (ground[k] + floor[k]) as f32;
+                if open[k] && h as f64 > sea_level {
+                    (sea_level as f32).next_down()
+                } else {
+                    h
+                }
+            })
+            .collect();
+        let (more, left, full) =
+            crate::stages::seafloor::wedges(grid, &now, &open, &given, (sea_level, radius), true);
+        for (f, m) in floor.iter_mut().zip(more) {
+            *f += m;
+        }
+        // A mouth that holds some back has no more room, whether its sea was filled or not.
+        let held = left.iter().map(|r| r.0);
+        for k in full.iter().map(|&c| c as usize).chain(held) {
+            filled[k] = true;
+        }
+        back = left.iter().map(|r| r.1).sum();
+        if back <= 0.0 {
+            return (floor, 0.0);
+        }
+    }
+    let span = whole(wet).max(1e-30);
+    for k in (0..n).filter(|&k| wet[k]) {
+        floor[k] += back / span;
+    }
+    (floor, back)
 }
 
 /// How far the ground sinks under what a step laid on the sea's floor (F415), m: `floor` the
@@ -1211,6 +1267,89 @@ mod tests {
             ((kept - moved.to_sea) / moved.to_sea).abs() < 1e-9,
             "{moved:?}"
         );
+    }
+
+    /// F414: at the last step the only mouth is in a small hollow, which can hold a hundredth
+    /// of the load. The hollow fills to the sea's level, and the rest lies thin over the open
+    /// sea. On a world with no other sea it lies over the hollow, and is told as such.
+    #[test]
+    fn a_hollow_too_small_passes_its_load_to_the_open_sea() {
+        let grid = CubeSphere::new(48);
+        let (n, radius) = (grid.cell_count(), 2e6);
+        let area = |k: usize| grid.cell_area(grid.cell(k)) * radius * radius;
+        let away = |k: usize| grid.center(grid.cell(k))[2].clamp(-1.0, 1.0).acos();
+        for ocean in [true, false] {
+            let ground: Vec<f64> = (0..n)
+                .map(|k| match away(k) {
+                    r if r < 0.1 => -300.0,
+                    r if r < 0.4 || !ocean => 500.0,
+                    _ => -3_000.0,
+                })
+                .collect();
+            let wet: Vec<bool> = ground.iter().map(|&g| g < 0.0).collect();
+            let hollow: Vec<usize> = (0..n).filter(|&k| away(k) < 0.1).collect();
+            let holds: f64 = hollow.iter().map(|&k| 300.0 * area(k)).sum();
+            let mut mouths = vec![0.0; n];
+            mouths[hollow[0]] = 1.0;
+            let mut filled = vec![false; n];
+            let back = 100.0 * holds;
+            let load = (mouths.as_slice(), back);
+            let (floor, over) = find_room(grid, &ground, (&wet, &mut filled), load, (0.0, radius));
+            let laid: f64 = (0..n).map(|k| floor[k] * area(k)).sum();
+            let top = (0..n)
+                .filter(|&k| wet[k])
+                .map(|k| ground[k] + floor[k])
+                .fold(f64::NEG_INFINITY, f64::max);
+            println!("ocean {ocean}: the highest at {top:.2} m, {over:.3e} m³ over");
+            assert!((laid / back - 1.0).abs() < 1e-6, "{laid} {back}");
+            assert!((0..n).all(|k| wet[k] || floor[k] == 0.0));
+            assert!(hollow.iter().all(|&k| ground[k] + floor[k] > -1.0));
+            if ocean {
+                assert!(over == 0.0 && top < 1.0, "{over} {top}");
+            } else {
+                assert!((over / back - 0.99).abs() < 0.001, "{over} {back}");
+            }
+        }
+    }
+
+    /// F414: the last step has built a delta to the sea's level, a hair over it as its height is
+    /// rounded. The rest of its river's load runs out over it and lies off its coast, not dammed
+    /// on it, nor strewn over the whole sea.
+    #[test]
+    fn a_delta_at_the_sea_s_level_does_not_dam_its_river() {
+        let grid = CubeSphere::new(48);
+        let (n, radius) = (grid.cell_count(), 2e6);
+        let area = |k: usize| grid.cell_area(grid.cell(k)) * radius * radius;
+        let away = |k: usize| grid.center(grid.cell(k))[2].clamp(-1.0, 1.0).acos();
+        let top = 1_000.1f32 as f64;
+        let level = top - 1e-4;
+        let mut ground: Vec<f64> = (0..n)
+            .map(|k| top + if away(k) < 0.4 { 500.0 } else { -3_000.0 })
+            .collect();
+        let wet: Vec<bool> = ground.iter().map(|&g| g < level).collect();
+        let mouth = (0..n)
+            .filter(|&k| wet[k])
+            .min_by(|&a, &b| away(a).total_cmp(&away(b)))
+            .unwrap();
+        ground[mouth] = top;
+        let mut mouths = vec![0.0; n];
+        mouths[mouth] = 1.0;
+        let back = 30.0 * 3_000.0 * area(mouth);
+        let mut filled = vec![false; n];
+        let load = (mouths.as_slice(), back);
+        let (floor, over) = find_room(grid, &ground, (&wet, &mut filled), load, (level, radius));
+        let at = grid.center(grid.cell(mouth));
+        let (mut laid, mut near) = (0.0, 0.0);
+        for (k, &f) in floor.iter().enumerate() {
+            laid += f * area(k);
+            if dot(grid.center(grid.cell(k)), at) > 0.5f64.cos() {
+                near += f * area(k);
+            }
+            assert!(f == 0.0 || ground[k] + f < level + 0.01, "{f}");
+        }
+        println!("{:.4} of it laid, {:.4} near", laid / back, near / back);
+        assert_eq!(over, 0.0);
+        assert!((laid / back - 1.0).abs() < 1e-6 && near / laid > 0.999);
     }
 
     /// F414: a small hollow under a plate that holds its load where it lies sinks by most of

@@ -98,6 +98,58 @@ fn check_grain_inventory(body: &Body) {
     assert!(mass > 0.0);
 }
 
+/// F462 on a finished world. Its ice flowed on a coarser grid. Read back from it carelessly,
+/// the ice ends along the lines through the middles of that grid's cells, in steps as long as
+/// they are. No such line may draw its edges. The layers hold what the caps do.
+fn check_ice_margins(body: &Body) {
+    let out = &body.out.finish;
+    let grid = out.grid;
+    let caps: Vec<_> = out.caps.iter().filter(|c| c.flowed.is_some()).collect();
+    assert!(!caps.is_empty());
+    let mut layers = vec![0.0f32; grid.cell_count()];
+    for cap in &out.caps {
+        for (sum, &t) in layers.iter_mut().zip(cap.thickness.as_slice()) {
+            *sum += t;
+        }
+    }
+    let ice = out.layers.ice.as_slice();
+    assert!(
+        layers
+            .iter()
+            .zip(ice)
+            .all(|(a, b)| (a - b).abs() <= 1e-3 * b.max(1.0))
+    );
+    for cap in caps {
+        let flowed = cap.flowed.as_ref().unwrap();
+        let ratio = grid.face_size() / flowed.grid.face_size();
+        let iced = |k: usize| cap.thickness.as_slice()[k] > 0.0;
+        // Where along a coarse cell each edge of the ice runs, along rows and down columns.
+        let mut lines = vec![0usize; ratio as usize];
+        for k in 0..grid.cell_count() {
+            let c = grid.cell(k);
+            for (di, dj, at) in [(1, 0, c.i), (0, 1, c.j)] {
+                if at + 1 < grid.face_size()
+                    && iced(k) != iced(grid.index(grid.neighbor(c, di, dj)))
+                {
+                    lines[((at + 1) % ratio) as usize] += 1;
+                }
+            }
+        }
+        let (all, middle) = (lines.iter().sum::<usize>(), lines[ratio as usize / 2]);
+        println!(
+            "{}: edges by the coarse grid's lines {lines:?}",
+            cap.ice.species
+        );
+        if all > 200 {
+            assert!(
+                (middle as f64) < (1.0 / ratio as f64 + 0.1) * all as f64,
+                "{}: {lines:?}",
+                cap.ice.species
+            );
+        }
+    }
+}
+
 /// F461 on a finished world. Grains are moved, not made. The layers it leaves add up to the
 /// height it reports, and nothing lies steeper than it can stand.
 fn check_wind_pass(body: &Body) {
@@ -176,6 +228,7 @@ fn mars_s_body() {
     crate::testkit::checks(&[
         ("seasonal_grain_winds: Mars", &|| check_grain_winds(&body)),
         ("grain_inventory: Mars", &|| check_grain_inventory(&body)),
+        ("the_ice_s_margins: Mars", &|| check_ice_margins(&body)),
         ("the_wind_s_pass: Mars", &|| check_wind_pass(&body)),
         ("mars_raises_a_rise_with_shields_and_a_canyon", &|| {
             mars_raises_a_rise_with_shields_and_a_canyon(&body)
@@ -1122,6 +1175,8 @@ fn the_rivers_lay_their_load_on_the_sea_floor(body: &Body) {
         e.to_sea > 0.0 && ((kept - e.to_sea) / e.to_sea).abs() < 1e-6,
         "{e:?}"
     );
+    // The open sea has room for all of it.
+    assert_eq!(e.over, 0.0, "{e:?}");
     assert!(most < 0.5, "{most}");
 }
 

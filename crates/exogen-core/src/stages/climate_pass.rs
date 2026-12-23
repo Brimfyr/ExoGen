@@ -386,6 +386,11 @@ pub(crate) fn run_climate_and_caps(
             break;
         }
     }
+    // The caps' margins on the finer ground (F462), and the sea about them.
+    if !laid.is_empty() {
+        caps::outline(layers, &bare_ice, &mut laid, full_sea);
+        (sea_level, ocean_fraction) = hydrosphere_fill(graph, layers, taken(&laid));
+    }
 
     ClimateAndCaps {
         balance,
