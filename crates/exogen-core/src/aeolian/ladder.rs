@@ -104,28 +104,49 @@ impl Links {
         6 * self.face * self.face
     }
 
-    /// Go over the grid line by line, along its rows and then its columns, up and back down.
-    /// Each line is solved whole, with what the lines beside it send as they stand, for winds
-    /// that blow along it pass its grains from end to end and hardly to the next. It runs a
-    /// few cells on into the faces at both ends, so that it knows what lies there. `near` is
-    /// what a cell keeps near its level, as in [`Law::keeps`]. `now(cell, level, arrivals)`
-    /// then takes the place of its level.
-    ///
-    /// Blocks of lines run side by side, two to a face, each reading the others as they
-    /// stood before, so threads cannot change the answer.
-    pub fn sweep<R: Copy + Into<f64> + Sync>(
-        &self,
-        rate: &[[R; 4]],
-        levels: &mut [f64],
-        near: &(dyn Fn(usize, f64) -> (f64, f64) + Sync),
-        now: &(dyn Fn(usize, f64, f64) -> f64 + Sync),
-    ) {
+    /// Lines in each block that goes over the grid by itself, two blocks to a face.
+    fn wide(&self) -> usize {
         let f = self.face;
-        let wide = if f >= 64 && f.is_multiple_of(2) {
+        if f >= 64 && f.is_multiple_of(2) {
             f / 2
         } else {
             f
-        };
+        }
+    }
+
+    /// Room for a sweep's blocks, to use again and again. Asking for it anew at each sweep
+    /// takes longer than the sweep.
+    pub fn rooms<C: Copy>(&self, any: C) -> Vec<Room<C>> {
+        let (f, wide, more) = (self.face, self.wide(), BEYOND.min(self.face));
+        (0..6 * f / wide)
+            .map(|_| Room {
+                mine: vec![0.0; wide * f],
+                few: Few::new(f, any),
+                on: Line::new(f + 2 * more),
+                path: [vec![(0, [0; 4]); more], vec![(0, [0; 4]); more]],
+            })
+            .collect()
+    }
+
+    /// Go over the grid line by line, along its rows and then its columns, up and back down.
+    /// Each line is solved whole, with what the lines beside it send as they stand, for winds
+    /// that blow along it pass its grains from end to end and hardly to the next. It runs a
+    /// few cells on into the faces at both ends, so that it knows what lies there. `cell`
+    /// gives all that decides what a cell does. `near` is what it keeps near its level, as in
+    /// [`Law::keeps`]. `now(cell, level, arrivals)` then takes the place of its level.
+    ///
+    /// Blocks of lines run side by side, two to a face, each reading the others as they
+    /// stood before, so threads cannot change the answer.
+    pub fn sweep<R: Copy + Into<f64> + Sync, C: Copy + Send + Sync>(
+        &self,
+        rooms: &mut [Room<C>],
+        rate: &[[R; 4]],
+        levels: &mut [f64],
+        cell: impl Fn(usize) -> C + Sync,
+        near: impl Fn(&C, f64) -> (f64, f64) + Sync,
+        now: impl Fn(&C, f64, f64) -> f64 + Sync,
+    ) {
+        let (f, wide) = (self.face, self.wide());
         let more = BEYOND.min(f);
         let r = |k: usize, side: usize| -> f64 { rate[k][side].into() };
         for (columns, back) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -133,9 +154,20 @@ impl Links {
             // and before it.
             let sides = if columns { [1, 3, 0, 2] } else { [0, 2, 1, 3] };
             let old: &[f64] = levels;
-            let blocks: Vec<Vec<f64>> = (0..6 * f / wide)
-                .into_par_iter()
-                .map(|block| {
+            let [end, start, after, before] = sides;
+            // Waking the other threads takes longer than going over a small grid alone.
+            let least = if f <= ALONE { 6 } else { 1 };
+            rooms
+                .par_iter_mut()
+                .with_min_len(least)
+                .enumerate()
+                .for_each(|(block, room)| {
+                    let Room {
+                        mine,
+                        few,
+                        on,
+                        path,
+                    } = room;
                     let (face, first) = (block * wide / f, block * wide % f);
                     let at = |line: usize, m: usize| {
                         let (i, j) = if columns {
@@ -149,116 +181,302 @@ impl Links {
                         let (q, back) = self.across(k, side);
                         old[q] * r(q, back)
                     };
-                    let mut mine: Vec<f64> = (0..wide * f).map(|n| old[at(n / f, n % f)]).collect();
-                    let mut path = vec![(0, sides); f + 2 * more];
-                    // What reaches a cell from beside its line, and its level as so much of
-                    // its own and a share of the next one's.
-                    let mut beside = vec![0.0; path.len()];
-                    let (mut own, mut next) = (beside.clone(), beside.clone());
+                    let fetch = |few: &mut Few<C>, mine: &mut [f64], now: usize| {
+                        let from = if back {
+                            (now + 1).saturating_sub(STRIP)
+                        } else {
+                            now
+                        };
+                        few.first = from;
+                        let lines = from.saturating_sub(1)..(from + STRIP + 1).min(wide);
+                        // Lines gone over already keep what they found.
+                        let fresh = |line: usize| if back { line <= now } else { line >= now };
+                        if columns {
+                            for m in 0..f {
+                                let base = at(lines.start, m);
+                                let row = &rate[base..base + lines.len()];
+                                let mut c = (lines.start + 1 - from) * f + m;
+                                for (n, rate) in row.iter().enumerate() {
+                                    few.take(c, rate, sides, cell(base + n));
+                                    let line = lines.start + n;
+                                    if fresh(line) {
+                                        mine[line * f + m] = old[base + n];
+                                    }
+                                    c += f;
+                                }
+                            }
+                        } else {
+                            for line in lines {
+                                let base = at(line, 0);
+                                let c = (line + 1 - from) * f;
+                                for (m, rate) in rate[base..base + f].iter().enumerate() {
+                                    few.take(c + m, rate, sides, cell(base + m));
+                                }
+                                if fresh(line) {
+                                    let mine = &mut mine[line * f..(line + 1) * f];
+                                    mine.copy_from_slice(&old[base..base + f]);
+                                }
+                            }
+                        }
+                    };
+                    let own = more..more + f;
                     for n in 0..wide {
                         let line = if back { wide - 1 - n } else { n };
-                        for m in 0..f {
-                            path[more + m].0 = at(line, m);
+                        if n % STRIP == 0 {
+                            fetch(few, mine, line);
                         }
-                        for m in 0..more {
-                            let (k, [_, start, ..]) = path[more - m];
-                            let (q, end) = self.across(k, start);
-                            path[more - 1 - m] =
-                                (q, [end, (end + 2) % 4, (end + 1) % 4, (end + 3) % 4]);
-                            let (k, [end, ..]) = path[more + f - 1 + m];
-                            let (q, start) = self.across(k, end);
-                            path[more + f + m] = (
-                                q,
-                                [(start + 2) % 4, start, (start + 1) % 4, (start + 3) % 4],
-                            );
-                        }
-                        // What a cell gets from the ones before and after it on the line.
-                        let from = |m: usize, levels: &[f64]| {
-                            let mut all = 0.0;
-                            if m > 0 {
-                                all += levels[m - 1] * r(path[m - 1].0, path[m - 1].1[0]);
+                        let row = (line + 1 - few.first) * f;
+                        let (this, next, last) = (row..row + f, row + f, row.wrapping_sub(f));
+                        // What reaches each cell from the lines beside it.
+                        let beside = &mut on.beside[own.clone()];
+                        if line + 1 < wide {
+                            let there = &mine[(line + 1) * f..(line + 2) * f];
+                            let sent = &few.before[next..next + f];
+                            for ((b, level), sent) in beside.iter_mut().zip(there).zip(sent) {
+                                *b = level * sent;
                             }
-                            if m + 1 < path.len() {
-                                all += levels[m + 1] * r(path[m + 1].0, path[m + 1].1[1]);
-                            }
-                            all
-                        };
-                        // The share of the cell before that does not come back to it.
-                        let mut lost = 0.0;
-                        for (m, &(k, [end, start, after, before])) in path.iter().enumerate() {
-                            let here = (more..more + f).contains(&m).then(|| line * f + m - more);
-                            beside[m] = match here {
-                                Some(c) if line + 1 < wide => {
-                                    mine[c + f] * r(at(line + 1, m - more), before)
-                                }
-                                _ => over(k, after),
-                            } + match here {
-                                Some(c) if line > 0 => {
-                                    mine[c - f] * r(at(line - 1, m - more), after)
-                                }
-                                _ => over(k, before),
-                            };
-                            let (keeps, gives) = near(k, here.map_or(old[k], |c| mine[c]));
-                            let mut leaves = keeps + r(k, after) + r(k, before);
-                            let mut comes = gives;
-                            if m > 0 {
-                                leaves += r(k, start) * lost;
-                                comes += own[m - 1] * r(path[m - 1].0, path[m - 1].1[0]);
-                            } else {
-                                leaves += r(k, start);
-                                beside[m] += over(k, start);
-                            }
-                            let mut returns = 0.0;
-                            if let Some((next, sides)) = path.get(m + 1) {
-                                returns = r(*next, sides[1]);
-                            } else {
-                                beside[m] += over(k, end);
-                            }
-                            // Sums of what is positive alone, so nothing drowns in rounding.
-                            let all = leaves + r(k, end);
-                            if all > NOTHING {
-                                lost = leaves / all;
-                                own[m] = (comes + beside[m]) / all;
-                                next[m] = returns / all;
-                            } else {
-                                (lost, own[m], next[m]) = (1.0, 0.0, 0.0);
+                        } else {
+                            for (m, b) in beside.iter_mut().enumerate() {
+                                *b = over(at(line, m), after);
                             }
                         }
-                        for m in (0..path.len() - 1).rev() {
-                            own[m] += next[m] * own[m + 1];
+                        if line > 0 {
+                            let there = &mine[(line - 1) * f..line * f];
+                            let sent = &few.after[last..last + f];
+                            for ((b, level), sent) in beside.iter_mut().zip(there).zip(sent) {
+                                *b += level * sent;
+                            }
+                        } else {
+                            for (m, b) in beside.iter_mut().enumerate() {
+                                *b += over(at(line, m), before);
+                            }
                         }
-                        for m in more..more + f {
-                            let level = &mut mine[line * f + m - more];
-                            *level = now(path[m].0, *level, beside[m] + from(m, &own));
+                        // What each keeps, and what it sends on, back, and to both sides.
+                        let cells = &few.cells[this.clone()];
+                        let levels = &mut mine[line * f..(line + 1) * f];
+                        let keeps = on.keeps[own.clone()].iter_mut();
+                        let kept = keeps.zip(&mut on.gives[own.clone()]);
+                        for (((keeps, gives), cell), &level) in kept.zip(cells).zip(&*levels) {
+                            (*keeps, *gives) = near(cell, level);
                         }
-                    }
-                    mine
-                })
-                .collect();
-            levels
-                .par_chunks_mut(f)
-                .enumerate()
-                .for_each(|(row, levels)| {
-                    let (face, j) = (row / f, row % f);
-                    for (i, level) in levels.iter_mut().enumerate() {
-                        let (line, m) = if columns { (i, j) } else { (j, i) };
-                        *level = blocks[(face * f + line) / wide][line % wide * f + m];
+                        on.end[own.clone()].copy_from_slice(&few.end[this.clone()]);
+                        on.start[own.clone()].copy_from_slice(&few.start[this.clone()]);
+                        let aside = few.after[this.clone()]
+                            .iter()
+                            .zip(&few.before[this.clone()]);
+                        for ((a, b), keeps) in aside.zip(&mut on.keeps[own.clone()]) {
+                            *keeps = *keeps + a + b;
+                        }
+                        // The same for the cells beyond.
+                        let [low, high] = path;
+                        let (mut k, mut out) = (at(line, 0), start);
+                        for (m, step) in low.iter_mut().enumerate() {
+                            let (q, end) = self.across(k, out);
+                            let sides = [end, (end + 2) % 4, (end + 1) % 4, (end + 3) % 4];
+                            *step = (q, sides);
+                            on.take(more - 1 - m, near(&cell(q), old[q]), sides.map(|s| r(q, s)));
+                            on.beside[more - 1 - m] = over(q, sides[2]) + over(q, sides[3]);
+                            (k, out) = (q, sides[1]);
+                        }
+                        on.beside[0] += over(k, out);
+                        let (mut k, mut out) = (at(line, f - 1), end);
+                        for (m, step) in high.iter_mut().enumerate() {
+                            let (q, start) = self.across(k, out);
+                            let sides = [(start + 2) % 4, start, (start + 1) % 4, (start + 3) % 4];
+                            *step = (q, sides);
+                            on.take(more + f + m, near(&cell(q), old[q]), sides.map(|s| r(q, s)));
+                            on.beside[more + f + m] = over(q, sides[2]) + over(q, sides[3]);
+                            (k, out) = (q, sides[0]);
+                        }
+                        let beyond = on.beside.len() - 1;
+                        on.beside[beyond] += over(k, out);
+                        on.solve();
+                        let own = on.level[own.clone()].iter().zip(&on.arrives[own.clone()]);
+                        for ((level, cell), (_, &arrives)) in levels.iter_mut().zip(cells).zip(own)
+                        {
+                            *level = now(cell, *level, arrives);
+                        }
                     }
                 });
+            let rooms = &*rooms;
+            // Back in the order of the grid, some rows at a time.
+            let rows = STRIP.min(f);
+            let parts = levels.par_chunks_mut(f * f).with_min_len(least);
+            parts.enumerate().for_each(|(face, levels)| {
+                let blocks = &rooms[face * f / wide..(face + 1) * f / wide];
+                let parts = levels.par_chunks_mut(rows * f).with_min_len(least);
+                parts.enumerate().for_each(|(part, levels)| {
+                    let first = part * rows;
+                    if !columns {
+                        for (n, row) in levels.chunks_exact_mut(f).enumerate() {
+                            let line = first + n;
+                            let from = line % wide * f;
+                            row.copy_from_slice(&blocks[line / wide].mine[from..from + f]);
+                        }
+                        return;
+                    }
+                    for (n, line) in blocks
+                        .iter()
+                        .flat_map(|b| b.mine.chunks_exact(f))
+                        .enumerate()
+                    {
+                        let mine = &line[first..first + levels.len() / f];
+                        for (row, &level) in levels.chunks_exact_mut(f).zip(mine) {
+                            row[n] = level;
+                        }
+                    }
+                });
+            });
+        }
+    }
+}
+
+/// Lines fetched at a time.
+const STRIP: usize = 16;
+
+/// Cells a side of the faces that one thread goes over alone.
+const ALONE: usize = 32;
+
+/// What one block of lines works in: its levels line after line, the few lines at hand, the
+/// line being solved, and its cells beyond the face at its start and its end.
+pub(super) struct Room<C> {
+    mine: Vec<f64>,
+    few: Few<C>,
+    on: Line,
+    path: [Vec<(usize, [usize; 4])>; 2],
+}
+
+/// What a few lines send to their ends, their starts and the lines after and before them, and
+/// all that decides what their cells do, from the line before `first`.
+struct Few<C> {
+    first: usize,
+    end: Vec<f64>,
+    start: Vec<f64>,
+    after: Vec<f64>,
+    before: Vec<f64>,
+    cells: Vec<C>,
+}
+
+impl<C: Copy> Few<C> {
+    #[inline(always)]
+    fn take<R: Copy + Into<f64>>(&mut self, c: usize, rate: &[R; 4], sides: [usize; 4], cell: C) {
+        let [end, start, after, before] = sides;
+        self.end[c] = rate[end].into();
+        self.start[c] = rate[start].into();
+        self.after[c] = rate[after].into();
+        self.before[c] = rate[before].into();
+        self.cells[c] = cell;
+    }
+
+    fn new(f: usize, any: C) -> Self {
+        let none = || vec![0.0; (STRIP + 2) * f];
+        Self {
+            first: 0,
+            end: none(),
+            start: none(),
+            after: none(),
+            before: none(),
+            cells: vec![any; (STRIP + 2) * f],
+        }
+    }
+}
+
+/// One line of cells and what passes along it.
+struct Line {
+    /// What each keeps or sends to its sides per unit of its level, and gives from the start.
+    keeps: Vec<f64>,
+    gives: Vec<f64>,
+    /// What it sends to its end and its start per unit.
+    end: Vec<f64>,
+    start: Vec<f64>,
+    /// What reaches it from beside the line, and in all.
+    beside: Vec<f64>,
+    arrives: Vec<f64>,
+    level: Vec<f64>,
+    /// Its level's share of the next one's.
+    next: Vec<f64>,
+}
+
+impl Line {
+    fn new(cells: usize) -> Self {
+        let none = || vec![0.0; cells];
+        Self {
+            keeps: none(),
+            gives: none(),
+            end: none(),
+            start: none(),
+            beside: none(),
+            arrives: none(),
+            level: none(),
+            next: none(),
+        }
+    }
+
+    /// Set a cell by what it keeps and gives, and what it sends to each side.
+    fn take(&mut self, m: usize, (keeps, gives): (f64, f64), sent: [f64; 4]) {
+        let [end, start, after, before] = sent;
+        self.keeps[m] = keeps + after + before;
+        self.gives[m] = gives;
+        (self.end[m], self.start[m]) = (end, start);
+    }
+
+    /// The levels at which every cell passes on what reaches it, all at once, and what then
+    /// arrives at each. Sums of what is positive alone, so nothing drowns in rounding.
+    fn solve(&mut self) {
+        let n = self.level.len();
+        let (keeps, gives) = (&self.keeps[..n], &self.gives[..n]);
+        let (end, start) = (&self.end[..n], &self.start[..n]);
+        let (beside, arrives) = (&self.beside[..n], &mut self.arrives[..n]);
+        let (level, next) = (&mut self.level[..n], &mut self.next[..n]);
+        // The share of the cell before that does not come back to it, and what it sends.
+        let (mut lost, mut sent) = (1.0, 0.0);
+        for m in 0..n {
+            let leaves = keeps[m] + start[m] * lost;
+            let all = leaves + end[m];
+            let returns = if m + 1 < n { start[m + 1] } else { 0.0 };
+            let comes = gives[m] + sent + beside[m];
+            (lost, level[m], next[m]) = if all > NOTHING {
+                (leaves / all, comes / all, returns / all)
+            } else {
+                (1.0, 0.0, 0.0)
+            };
+            sent = level[m] * end[m];
+        }
+        for m in (0..n - 1).rev() {
+            level[m] += next[m] * level[m + 1];
+        }
+        for m in 0..n {
+            let low = if m > 0 {
+                level[m - 1] * end[m - 1]
+            } else {
+                0.0
+            };
+            let high = if m + 1 < n {
+                level[m + 1] * start[m + 1]
+            } else {
+                0.0
+            };
+            arrives[m] = beside[m] + (low + high);
         }
     }
 }
 
 /// What a cell does with what reaches it, all in kg/s but the level.
 pub(super) trait Law: Sync {
+    /// All that decides it.
+    type Cell: Copy + Send + Sync;
+    fn cell(&self, k: usize) -> Self::Cell;
     /// Its level when `arrives` comes in.
-    fn level(&self, k: usize, arrives: f64) -> f64;
+    fn level(cell: &Self::Cell, arrives: f64) -> f64;
     /// What it keeps back near a level, as a straight line: the first times the level, less
     /// the second.
-    fn keeps(&self, k: usize, level: f64) -> (f64, f64);
+    fn keeps(cell: &Self::Cell, level: f64) -> (f64, f64);
     /// All it could send if it kept nothing, beyond what arrives.
-    fn holds(&self, k: usize) -> f64;
+    fn holds(cell: &Self::Cell) -> f64;
 }
+
+/// Cells one thread takes at least.
+const LEAST: usize = 4096;
 
 /// Cells a line runs on into the next face.
 const BEYOND: usize = 8;
@@ -267,6 +485,9 @@ const BEYOND: usize = 8;
 /// rungs of it still make a number.
 const NOTHING: f64 = 1e-150;
 const MOST: f64 = 1e6;
+
+/// What a group keeps per unit, gives from the start and loses in all per unit.
+type Kept = (f64, f64, f64);
 
 pub(super) struct Ladder {
     rungs: Vec<Links>,
@@ -278,6 +499,8 @@ struct Rung {
     keeps: Vec<f64>,
     gives: Vec<f64>,
     rate: Vec<[f64; 4]>,
+    /// All that leaves it per unit, what it keeps among it.
+    out: Vec<f64>,
 }
 
 impl Ladder {
@@ -302,11 +525,12 @@ impl Ladder {
         rung: usize,
         rate: &[[R; 4]],
         levels: &[f64],
-        law: &(dyn Fn(usize, f64) -> (f64, f64) + Sync),
+        law: impl Fn(usize, f64) -> (f64, f64) + Sync,
     ) -> Rung {
         let (f, g) = (self.rungs[rung].face, self.rungs[rung + 1].face);
         let groups: Vec<(f64, f64, [f64; 4])> = (0..6 * g * g)
             .into_par_iter()
+            .with_min_len(LEAST)
             .map(|group| {
                 let (face, i, j) = (group / (g * g), group % g, group / g % g);
                 let (mut keeps, mut gives, mut out) = (0.0, 0.0, [0.0; 4]);
@@ -328,8 +552,9 @@ impl Ladder {
         // it only crosses from cell to cell. Half of it does the same work over the whole
         // distance. What one sends the other beyond that stands.
         let links = &self.rungs[rung + 1];
-        let rate = (0..groups.len())
+        let rate: Vec<[f64; 4]> = (0..groups.len())
             .into_par_iter()
+            .with_min_len(LEAST)
             .map(|k| {
                 std::array::from_fn(|side| {
                     let (q, back) = links.across(k, side);
@@ -339,6 +564,11 @@ impl Ladder {
             })
             .collect();
         Rung {
+            out: rate
+                .iter()
+                .zip(&groups)
+                .map(|(r, g)| r.iter().sum::<f64>() + g.0)
+                .collect(),
             keeps: groups.iter().map(|g| g.0).collect(),
             gives: groups.iter().map(|g| g.1).collect(),
             rate,
@@ -348,7 +578,8 @@ impl Ladder {
     /// Scale each group's cells by what `by` gives it.
     fn spread(&self, rung: usize, levels: &mut [f64], by: &[f64]) {
         let (f, g) = (self.rungs[rung].face, self.rungs[rung + 1].face);
-        levels.par_iter_mut().enumerate().for_each(|(k, level)| {
+        let levels = levels.par_iter_mut().with_min_len(LEAST);
+        levels.enumerate().for_each(|(k, level)| {
             let (face, r) = (k / (f * f), k % (f * f));
             *level *= by[(face * g + r / f / 2) * g + r % f / 2];
         });
@@ -402,14 +633,15 @@ impl Ladder {
     }
 
     /// By how much each group on a rung must rise for its budget to close.
-    fn raise(&self, rung: usize, on: &Rung) -> Vec<f64> {
+    fn raise(&self, rooms: &mut [Vec<Room<Kept>>], rung: usize, on: &Rung) -> Vec<f64> {
         let links = &self.rungs[rung];
         let mut by = vec![1.0; links.cells()];
-        let law = |k: usize, was: f64, arrives: f64| {
-            let out: f64 = on.rate[k].iter().sum::<f64>() + on.keeps[k];
+        let cell = |k: usize| (on.keeps[k], on.gives[k], on.out[k]);
+        let near = |&(keeps, gives, _): &Kept, _: f64| (keeps, gives);
+        let law = |&(_, gives, out): &Kept, was: f64, arrives: f64| {
             // A group that holds next to nothing has nothing to raise.
             if out > NOTHING {
-                ((on.gives[k] + arrives) / out).min(MOST)
+                ((gives + arrives) / out).min(MOST)
             } else {
                 was
             }
@@ -417,14 +649,13 @@ impl Ladder {
         if rung + 1 == self.rungs.len() {
             return Self::solve(links, on);
         }
-        let near = |k: usize, _: f64| (on.keeps[k], on.gives[k]);
-        links.sweep(&on.rate, &mut by, &near, &law);
+        links.sweep(&mut rooms[rung], &on.rate, &mut by, cell, near, law);
         // Twice round the coarser grids, which cost little.
         for _ in 0..2 {
-            let next = self.gather(rung, &on.rate, &by, &near);
-            let above = self.raise(rung + 1, &next);
+            let next = self.gather(rung, &on.rate, &by, |k, _| (on.keeps[k], on.gives[k]));
+            let above = self.raise(rooms, rung + 1, &next);
             self.spread(rung, &mut by, &above);
-            links.sweep(&on.rate, &mut by, &near, &law);
+            links.sweep(&mut rooms[rung], &on.rate, &mut by, cell, near, law);
         }
         by
     }
@@ -432,10 +663,10 @@ impl Ladder {
     /// The levels at which every cell's budget closes, the rounds it took, and the most of
     /// the mass that can still lie in the wrong place, as a share of it all. A few sweeps more
     /// then lower any cell that would send more than it has.
-    pub fn settle(
+    pub fn settle<L: Law>(
         &self,
         rate: &[[f32; 4]],
-        law: &dyn Law,
+        law: &L,
         (limit, close): (usize, f64),
     ) -> (Vec<f64>, usize, f64) {
         let links = self.finest();
@@ -450,13 +681,25 @@ impl Ladder {
                 .sum()
         };
         // From no transport at all, so that a search cut short has only moved too little.
-        let mut levels: Vec<f64> = (0..n).into_par_iter().map(|k| law.level(k, 0.0)).collect();
-        let near = |k: usize, level: f64| law.keeps(k, level);
-        let follow = |k: usize, _: f64, arrives: f64| law.level(k, arrives);
+        let mut levels: Vec<f64> = (0..n)
+            .into_par_iter()
+            .map(|k| L::level(&law.cell(k), 0.0))
+            .collect();
         let (mut rounds, mut short) = (0, 1.0);
-        let whole = det_sum(n, |k| law.holds(k));
+        let whole = det_sum(n, |k| L::holds(&law.cell(k)));
+        let mut rooms = links.rooms(law.cell(0));
+        let none = (0.0, 0.0, 0.0);
+        let mut coarse: Vec<_> = self.rungs.iter().map(|links| links.rooms(none)).collect();
+        coarse[0] = Vec::new();
         while rounds < limit {
-            links.sweep(rate, &mut levels, &near, &follow);
+            links.sweep(
+                &mut rooms,
+                rate,
+                &mut levels,
+                |k| law.cell(k),
+                L::keeps,
+                |cell, _, arrives| L::level(cell, arrives),
+            );
             rounds += 1;
             // By how much the budgets still fail to close. However often a grain crosses back
             // and forth, no more than this can come to rest in the wrong cell, for what is
@@ -464,24 +707,25 @@ impl Ladder {
             // take next. A cell deep in sand keeps and gives such large amounts that their
             // difference would drown in rounding.
             let left = det_sum(n, |k| {
-                let off = (law.level(k, arrives(&levels, k)) - levels[k]).abs();
-                off * (sum(k) + law.keeps(k, levels[k]).0)
+                let cell = law.cell(k);
+                let off = (L::level(&cell, arrives(&levels, k)) - levels[k]).abs();
+                off * (sum(k) + L::keeps(&cell, levels[k]).0)
             });
             short = if whole > 0.0 { left / whole } else { 0.0 };
             if short <= close || rounds == limit {
                 break;
             }
             if self.rungs.len() > 1 {
-                let up = self.gather(0, rate, &levels, &near);
-                let by = self.raise(1, &up);
+                let up = self.gather(0, rate, &levels, |k, level| L::keeps(&law.cell(k), level));
+                let by = self.raise(&mut coarse, 1, &up);
                 self.spread(0, &mut levels, &by);
             }
         }
         // Down to what each cell has. Whatever that takes from the cells downwind follows.
         for _ in 0..8 {
-            let over = (0..n)
-                .into_par_iter()
-                .any(|k| levels[k] * sum(k) > (law.holds(k) + arrives(&levels, k)) * (1.0 + 1e-14));
+            let over = (0..n).into_par_iter().any(|k| {
+                levels[k] * sum(k) > (L::holds(&law.cell(k)) + arrives(&levels, k)) * (1.0 + 1e-14)
+            });
             if !over {
                 break;
             }
@@ -490,7 +734,7 @@ impl Ladder {
                 .map(|k| {
                     let (was, out) = (levels[k], sum(k));
                     if out > 0.0 {
-                        was.min((law.holds(k) + arrives(&levels, k)) / out)
+                        was.min((L::holds(&law.cell(k)) + arrives(&levels, k)) / out)
                     } else {
                         was
                     }
@@ -513,14 +757,18 @@ mod tests {
     }
 
     impl Law for Plain {
-        fn level(&self, k: usize, arrives: f64) -> f64 {
-            (self.start[k] + arrives) / (self.keep[k] + self.out[k])
+        type Cell = [f64; 3];
+        fn cell(&self, k: usize) -> [f64; 3] {
+            [self.keep[k], self.start[k], self.out[k]]
         }
-        fn keeps(&self, k: usize, _: f64) -> (f64, f64) {
-            (self.keep[k], self.start[k])
+        fn level(&[keep, start, out]: &[f64; 3], arrives: f64) -> f64 {
+            (start + arrives) / (keep + out)
         }
-        fn holds(&self, k: usize) -> f64 {
-            self.start[k]
+        fn keeps(&[keep, start, _]: &[f64; 3], _: f64) -> (f64, f64) {
+            (keep, start)
+        }
+        fn holds(&[_, start, _]: &[f64; 3]) -> f64 {
+            start
         }
     }
 
@@ -561,7 +809,7 @@ mod tests {
                         let (q, back) = ladder.finest().across(k, side);
                         rate[q][back] as f64 * slow[q]
                     });
-                    law.level(k, arrives.sum())
+                    Plain::level(&law.cell(k), arrives.sum())
                 })
                 .collect();
         }

@@ -202,7 +202,7 @@ impl Mesh {
             })
             .collect();
         let mut odds: Vec<f32> = stretches.iter().map(|s| s.0).collect();
-        let hopeless = odds.iter().all(|&o| o < 1e-3);
+        let hopeless = odds.iter().all(|&o| o < HOPELESS);
         for _ in 0..if hopeless { 0 } else { REACH_ROUNDS } {
             let mut gained = 0.0f32;
             for order in 0..4 {
@@ -321,6 +321,9 @@ impl Material {
     }
 }
 
+/// Odds of a start too small to count.
+const HOPELESS: f32 = 1e-3;
+
 /// One wind at a cell: its velocity, the rate at which dust falls out of the air it stirs,
 /// 1/s, and what it does to each sand.
 struct Here {
@@ -343,6 +346,8 @@ pub struct Winds {
     /// kg/m² of each class that covers the ground one grain deep.
     layer: [f64; CLASSES],
     grains: [Grain; CLASSES],
+    /// What each wind does at each cell, room kept from one wind to the next.
+    here: Vec<Here>,
 }
 
 /// Grains on the move, kg/m² of the ground they lie on or fly over.
@@ -411,7 +416,7 @@ impl Winds {
         for breeze in breezes {
             out.blow(relief, breeze, drag, free);
         }
-        out
+        out.done()
     }
 
     /// A year with no wind yet.
@@ -427,7 +432,14 @@ impl Winds {
             layer: grains.map(|g| 2.0 / 3.0 * g.density_kg_m3 * g.diameter_m),
             grains,
             mesh,
+            here: Vec::new(),
         }
+    }
+
+    /// Every wind has blown. Give up the room they needed.
+    pub fn done(mut self) -> Self {
+        self.here = Vec::new();
+        self
     }
 
     /// Add one wind. The sand a side passes is what the wind carries midway between the
@@ -440,11 +452,12 @@ impl Winds {
         drag: f64,
         free: &(dyn Fn(usize) -> f64 + Sync),
     ) {
+        let mut here = std::mem::take(&mut self.here);
         let (mesh, grains) = (&self.mesh, &self.grains);
         let grid = mesh.grid;
         let speed = |v: [f64; 3]| dot(v, v).sqrt();
         let tangents = grid.center_tangents();
-        let here: Vec<Here> = (0..grid.cell_count())
+        (0..grid.cell_count())
             .into_par_iter()
             .map(|k| {
                 let wind = (breeze.centres)(k, CubeSphere::center_from(grid.cell(k), &tangents));
@@ -460,8 +473,9 @@ impl Winds {
                         Blow::new(friction, drag, lift, at.climb).lasting(breeze.time, drag)
                     });
                     for ((drift, class), limits) in drifts.iter_mut().zip(SAND).zip(sky.limits) {
+                        let grain = grains[class];
                         let [day, night] =
-                            blows.map(|blow| grains[class].drift(&sky.air, limits, blow));
+                            grain.drifts(&sky.air, limits, friction, at.climb, blows);
                         *drift = day.or(night);
                     }
                 }
@@ -471,7 +485,7 @@ impl Winds {
                     drifts,
                 }
             })
-            .collect();
+            .collect_into_vec(&mut here);
         // The wind at the middle of a side. Along the cube's edges rows of centres meet
         // askew, and halfway between two of them is not the middle.
         let beside = |k: usize, side: usize| {
@@ -506,7 +520,8 @@ impl Winds {
                 (free(k) > 0.0).then_some((d.start as f32, d.keeps))
             });
             let pad = |part: usize| {
-                let values: Vec<f32> = here.iter().map(|h| h.drifts[m].flux[part] as f32).collect();
+                let flux = |h: &Here| h.drifts[m].flux[part] as f32;
+                let values: Vec<f32> = here.par_iter().map(flux).collect();
                 PaddedField::new(&grid, &values)
             };
             let (own, more) = (pad(0), pad(1));
@@ -553,6 +568,7 @@ impl Winds {
                     }
                 });
         }
+        self.here = here;
     }
 
     pub fn mesh(&self) -> &Mesh {
@@ -652,7 +668,7 @@ impl Winds {
             .into_par_iter()
             .map(|k| {
                 let down = dt * self.fall[k] as f64 * levels[k];
-                let (rest, up) = law.exchange(k, down, 1.0);
+                let (rest, up) = law.cell(k).exchange(down, 1.0);
                 let bed = rest.min(all[k]);
                 [bed, all[k] - bed, up, down]
             })
@@ -698,16 +714,20 @@ impl Sands {
 }
 
 impl Law for Sands {
-    fn level(&self, k: usize, arrives: f64) -> f64 {
-        let [start, cover, reach, each] = self.cells[k];
+    type Cell = [f64; 4];
+
+    fn cell(&self, k: usize) -> [f64; 4] {
+        self.cells[k]
+    }
+
+    fn level(&[start, cover, reach, each]: &[f64; 4], arrives: f64) -> f64 {
         let rest = remaining(start + arrives / each, reach, cover);
         rest / (rest + cover)
     }
 
-    fn keeps(&self, k: usize, level: f64) -> (f64, f64) {
+    fn keeps(&[start, cover, _, each]: &[f64; 4], level: f64) -> (f64, f64) {
         // It keeps cover x level / (1 - level). Near a level that is a straight line of this
         // slope, and what the line has too much is given back.
-        let [start, cover, _, each] = self.cells[k];
         let bare = (1.0 - level).max(1e-9);
         let beside = level / bare;
         (
@@ -716,8 +736,8 @@ impl Law for Sands {
         )
     }
 
-    fn holds(&self, k: usize) -> f64 {
-        self.cells[k][0] * self.cells[k][3]
+    fn holds(&[start, _, _, each]: &[f64; 4]) -> f64 {
+        start * each
     }
 }
 
@@ -737,42 +757,71 @@ impl Dusts<'_> {
     fn leaves(&self, k: usize) -> f64 {
         self.winds.air[k].iter().map(|&r| r as f64).sum::<f64>() / self.winds.mesh.area(k)
     }
+}
 
+/// All that decides a column of dust: on the bed and in the air, kg/m², what a bed of dust
+/// alone would lose in the step, kg/m², what else covers the ground, kg/m², the rates at which
+/// it falls and leaves, 1/s, its area, m², and the step, s.
+#[derive(Clone, Copy)]
+struct Dusty {
+    dust: f64,
+    air: f64,
+    lifted: f64,
+    cover: f64,
+    fall: f64,
+    leaves: f64,
+    area: f64,
+    dt: f64,
+}
+
+impl Dusty {
     /// Bed at the end if `down` kg/m² fell on it, and what was raised from it. Only the share
     /// `again` of that is lost to the bed, where the rest falls back within the step.
-    fn exchange(&self, k: usize, down: f64, again: f64) -> (f64, f64) {
-        let (cover, lifted) = ((self.cover)(k), self.dt * self.lifted[k]);
-        let rest = remaining(self.dust[k] + down, lifted * again, cover);
-        (rest, lifted * rest / (rest + cover))
+    fn exchange(&self, down: f64, again: f64) -> (f64, f64) {
+        let rest = remaining(self.dust + down, self.lifted * again, self.cover);
+        (rest, self.lifted * rest / (rest + self.cover))
     }
 }
 
 impl Law for Dusts<'_> {
-    fn level(&self, k: usize, arrives: f64) -> f64 {
-        let (dt, fall) = (self.dt, self.winds.fall[k] as f64);
-        let stay = 1.0 / (1.0 + dt * (fall + self.leaves(k)));
-        let held = stay * (self.air[k] + dt * arrives / self.winds.mesh.area(k));
+    type Cell = Dusty;
+
+    fn cell(&self, k: usize) -> Dusty {
+        Dusty {
+            dust: self.dust[k],
+            air: self.air[k],
+            lifted: self.dt * self.lifted[k],
+            cover: (self.cover)(k),
+            fall: self.winds.fall[k] as f64,
+            leaves: self.leaves(k),
+            area: self.winds.mesh.area(k),
+            dt: self.dt,
+        }
+    }
+
+    fn level(c: &Dusty, arrives: f64) -> f64 {
+        let stay = 1.0 / (1.0 + c.dt * (c.fall + c.leaves));
+        let held = stay * (c.air + c.dt * arrives / c.area);
         // Some of what is raised falls back within the step.
-        let (_, up) = self.exchange(k, dt * fall * held, 1.0 - stay * dt * fall);
+        let (_, up) = c.exchange(c.dt * c.fall * held, 1.0 - stay * c.dt * c.fall);
         held + stay * up
     }
 
-    fn keeps(&self, k: usize, level: f64) -> (f64, f64) {
-        let each = self.winds.mesh.area(k) / self.dt;
-        let fall = self.dt * self.winds.fall[k] as f64;
+    fn keeps(c: &Dusty, level: f64) -> (f64, f64) {
+        let each = c.area / c.dt;
+        let fall = c.dt * c.fall;
         // The bed's own straight line near what falls on it at this level.
-        let cover = (self.cover)(k);
-        let (rest, _) = self.exchange(k, fall * level, 1.0);
-        let raised = self.dt * self.lifted[k] * cover / (rest + cover).powi(2);
+        let (rest, _) = c.exchange(fall * level, 1.0);
+        let raised = c.lifted * c.cover / (rest + c.cover).powi(2);
         let slope = fall / (1.0 + raised);
         (
             each * (1.0 + slope),
-            each * (self.air[k] + (self.dust[k] - rest + slope * level).max(0.0)),
+            each * (c.air + (c.dust - rest + slope * level).max(0.0)),
         )
     }
 
-    fn holds(&self, k: usize) -> f64 {
-        self.winds.mesh.area(k) / self.dt * (self.air[k] + self.dust[k])
+    fn holds(c: &Dusty) -> f64 {
+        c.area / c.dt * (c.air + c.dust)
     }
 }
 

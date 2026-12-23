@@ -95,39 +95,41 @@ fn below(x: f64) -> f64 {
 /// `mean` with spread `sigma`. It certainly moves above `start` and rests under `stop`.
 /// In between it keeps the state of the threshold last crossed. A Gaussian signal crosses
 /// a level u at a rate proportional to exp(-(u - mean)² / 2 sigma²) (Rice 1944), which
-/// gives the odds of either having been the last.
-fn activity(mean: f64, sigma: f64, start: f64, stop: f64) -> f64 {
+/// gives the odds of either having been the last. `rests` is the share of the time it spends
+/// under `stop`.
+fn activity(mean: f64, sigma: f64, start: f64, stop: f64, rests: f64) -> f64 {
     let start = start.max(stop);
     if sigma <= 0.0 {
         return f64::from(mean > start);
     }
     let (a, b) = ((start - mean) / sigma, (stop - mean) / sigma);
     let from_start = 1.0 / (1.0 + (0.5 * (a * a - b * b)).exp());
-    let above = 1.0 - below(a);
-    (above + from_start * (below(a) - below(b))).clamp(0.0, 1.0)
+    let under = below(a);
+    ((1.0 - under) + from_start * (under - rests)).clamp(0.0, 1.0)
 }
 
 /// Means over a Gaussian signal of what it does above `floor`: how often it is there, and
-/// the integrals of u² - floor² and of its square.
-fn over(mean: f64, sigma: f64, floor: f64) -> [f64; 3] {
+/// the integrals of u² - floor² and of its square. Last, how often it is below.
+fn over(mean: f64, sigma: f64, floor: f64) -> [f64; 4] {
     let f2 = floor * floor;
     if sigma <= 0.0 {
         let gain = mean * mean - f2;
         return if mean > floor {
-            [1.0, gain, gain * gain]
+            [1.0, gain, gain * gain, 0.0]
         } else {
-            [0.0; 3]
+            [0.0, 0.0, 0.0, 1.0]
         };
     }
     let z = (floor - mean) / sigma;
     // One moment in a billion.
     if z > 6.0 {
-        return [0.0; 3];
+        return [0.0, 0.0, 0.0, 1.0];
     }
     // Moments of u above the floor, each from the two before it.
     let edge = sigma * (-0.5 * z * z).exp() / (2.0 * PI).sqrt();
     let s2 = sigma * sigma;
-    let m0 = 1.0 - below(z);
+    let rests = below(z);
+    let m0 = 1.0 - rests;
     let m1 = mean * m0 + edge;
     let m2 = mean * m1 + s2 * m0 + edge * floor;
     let m3 = mean * m2 + 2.0 * s2 * m1 + edge * f2;
@@ -136,6 +138,7 @@ fn over(mean: f64, sigma: f64, floor: f64) -> [f64; 3] {
         m0,
         (m2 - f2 * m0).max(0.0),
         (m4 - 2.0 * f2 * m2 + f2 * f2 * m0).max(0.0),
+        rests,
     ]
 }
 
@@ -256,41 +259,59 @@ impl Grain {
     /// What the wind `blow` does to a bed of this grain. The same slope weighs on grains at
     /// rest and in motion.
     pub fn drift(self, air: &Medium, limits: Limits, blow: Blow) -> Drift {
-        let grade = 1.0 + blow.climb / LAYER_FRICTION;
+        self.drifts(air, limits, blow.mean, blow.climb, [blow])[0]
+    }
+
+    /// The same for winds of one `mean` up one slope that differ in their gusts, as a day's
+    /// and a night's do.
+    pub fn drifts<const N: usize>(
+        self,
+        air: &Medium,
+        limits: Limits,
+        mean: f64,
+        climb: f64,
+        blows: [Blow; N],
+    ) -> [Drift; N] {
+        let grade = 1.0 + climb / LAYER_FRICTION;
         let Some((g, s)) = self.buoyancy(air).filter(|_| grade > 0.0) else {
-            return Drift::default();
+            return [Drift::default(); N];
         };
         let steep = grade.sqrt();
         let (start, stop) = (limits.start * steep, limits.stop * steep);
-        let [able, one, two] = over(blow.mean, blow.gusts, stop);
-        if able <= 0.0 {
-            return Drift::default();
-        }
-        // Gusts can blow against a light wind.
-        let [_, back, back2] = over(-blow.mean, blow.gusts, stop);
         // Equation 3.19 of Pähtz et al. (2023), kg/m/s, by the excess of the Shields number
         // over the sustaining one and by its square, with the slope as in Pähtz et al. (2021).
         let shields = (s * g * self.diameter_m * grade).recip();
         let dense = 1.0 / (1.0 + (10.0 / s).sqrt());
-        let scale =
-            self.density_kg_m3 * (g * self.diameter_m.powi(3) * grade).sqrt() * s.cbrt() * shields
-                / able;
-        let rate = |one: f64, two: f64| scale * (1.7 * one + 13.0 * dense * two * shields);
-        let (along, against) = (rate(one, two), rate(back, back2));
-        let own = activity(blow.mean, blow.gusts, start, stop).min(able);
-        let kept = able * sustaining(blow.mean, stop);
-        let more = (kept - own).max(0.0);
-        // The strongest of so many gusts, against beds that start sooner or later.
-        let strongest = blow.mean + blow.gusts * (2.0 * blow.trials.ln()).sqrt();
-        Drift {
-            flux: [own, more].map(|m| m * (along - against)),
-            stir: [own, more].map(|m| m * (along + against)),
-            start: below((strongest / start).ln() / SCATTER),
-            keeps: kept > FADED,
-            // The first term of the flux is the moving mass, its excess stress over its
-            // friction and weight, times this speed.
-            pace: 1.7 * LAYER_FRICTION * s.cbrt() * (g * self.diameter_m).sqrt() * (own + more),
-        }
+        let light = s.cbrt();
+        let bed =
+            self.density_kg_m3 * (g * self.diameter_m.powi(3) * grade).sqrt() * light * shields;
+        // The first term of the flux is the moving mass, its excess stress over its friction
+        // and weight, times this speed.
+        let speed = 1.7 * LAYER_FRICTION * light * (g * self.diameter_m).sqrt();
+        let lives = sustaining(mean, stop);
+        blows.map(|blow| {
+            let [able, one, two, rests] = over(mean, blow.gusts, stop);
+            if able <= 0.0 {
+                return Drift::default();
+            }
+            // Gusts can blow against a light wind.
+            let [_, back, back2, _] = over(-mean, blow.gusts, stop);
+            let scale = bed / able;
+            let rate = |one: f64, two: f64| scale * (1.7 * one + 13.0 * dense * two * shields);
+            let (along, against) = (rate(one, two), rate(back, back2));
+            let own = activity(mean, blow.gusts, start, stop, rests).min(able);
+            let kept = able * lives;
+            let more = (kept - own).max(0.0);
+            // The strongest of so many gusts, against beds that start sooner or later.
+            let strongest = mean + blow.gusts * (2.0 * blow.trials.ln()).sqrt();
+            Drift {
+                flux: [own, more].map(|m| m * (along - against)),
+                stir: [own, more].map(|m| m * (along + against)),
+                start: below((strongest / start).ln() / SCATTER),
+                keeps: kept > FADED,
+                pace: speed * (own + more),
+            }
+        })
     }
 
     /// Fall through still air, m/s: Stokes with slip, and the drag of a sphere at larger
@@ -321,6 +342,10 @@ pub(crate) mod tests {
             diameter_m: um * 1e-6,
             density_kg_m3: density,
         }
+    }
+
+    fn active(mean: f64, sigma: f64, start: f64, stop: f64) -> f64 {
+        activity(mean, sigma, start, stop, below((stop - mean) / sigma))
     }
 
     /// Gravity, pressure, molar mass, temperature, viscosity.
@@ -399,17 +424,17 @@ pub(crate) mod tests {
                 time += usize::from(moving);
             }
             let seen = time as f64 / STEPS as f64;
-            let found = activity(0.0, 1.0, start, stop);
+            let found = active(0.0, 1.0, start, stop);
             assert!(
                 (seen - found).abs() < 0.03,
                 "{start} {stop}: {seen} {found}"
             );
         }
-        assert_eq!(activity(0.5, 0.0, 0.6, 0.2), 0.0);
-        assert_eq!(activity(0.7, 0.0, 0.6, 0.2), 1.0);
+        assert_eq!(active(0.5, 0.0, 0.6, 0.2), 0.0);
+        assert_eq!(active(0.7, 0.0, 0.6, 0.2), 1.0);
         // Far above both, far below both, and even odds midway.
-        assert!(activity(5.0, 0.1, 1.0, 0.5) == 1.0 && activity(0.1, 0.05, 1.0, 0.5) < 1e-12);
-        assert!((activity(0.75, 0.1, 1.0, 0.5) - 0.5).abs() < 1e-12);
+        assert!(active(5.0, 0.1, 1.0, 0.5) == 1.0 && active(0.1, 0.05, 1.0, 0.5) < 1e-12);
+        assert!((active(0.75, 0.1, 1.0, 0.5) - 0.5).abs() < 1e-12);
     }
 
     /// Sand along the wind where grains arrive already moving, and by its own starts.
@@ -453,8 +478,8 @@ pub(crate) mod tests {
                 );
             }
         }
-        assert_eq!(over(0.5, 0.0, 0.3), [1.0, 0.16, 0.16 * 0.16]);
-        assert_eq!(over(0.3, 0.0, 0.5), [0.0; 3]);
+        assert_eq!(over(0.5, 0.0, 0.3), [1.0, 0.16, 0.16 * 0.16, 0.0]);
+        assert_eq!(over(0.3, 0.0, 0.5), [0.0, 0.0, 0.0, 1.0]);
     }
 
     /// Panofsky et al. (1977): 2.3 friction speeds in a neutral wind, 0.58 of the

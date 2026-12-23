@@ -35,18 +35,14 @@ impl PaddedField {
         let f = grid.face_size() as usize;
         let p = f + 2;
         let mut data = vec![0.0f32; 6 * p * p];
-        for face in 0..6u8 {
-            for j in 0..f {
-                for i in 0..f {
-                    let c = Cell {
-                        face,
-                        i: i as u32,
-                        j: j as u32,
-                    };
-                    data[(face as usize * p + j + 1) * p + i + 1] = values[grid.index(c)];
-                }
+        // Cells run face by face and row by row, in the padded rows as on the grid.
+        data.par_chunks_mut(p).enumerate().for_each(|(row, data)| {
+            let (face, j) = (row / p, row % p);
+            if (1..=f).contains(&j) {
+                let from = (face * f + j - 1) * f;
+                data[1..=f].copy_from_slice(&values[from..from + f]);
             }
-        }
+        });
         let delta = grid.delta();
         for face in 0..6u8 {
             for k in -1..=(f as i64) {

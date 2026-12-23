@@ -559,7 +559,7 @@ pub(crate) fn run(
                 );
             }
         }
-        winds
+        winds.done()
     };
 
     let mut pass = Pass {
