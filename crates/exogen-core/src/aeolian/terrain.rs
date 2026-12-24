@@ -19,7 +19,7 @@
 //! and as it fills the shelter it comes back into the wind.
 
 use crate::fields::Field;
-use crate::geom::{angle_between, dot, local_basis, offset};
+use crate::geom::{angle_between, dot, local_basis, normalize};
 use crate::grid::CubeSphere;
 use crate::grid::projection::{PaddedField, sample_bilinear, sample_cubic};
 use rayon::prelude::*;
@@ -408,7 +408,9 @@ impl Relief {
 
         // The steepest line of sight up to higher ground on each ray, and how far the
         // ground must be raised for no slope around it to exceed separation.
-        let search = |k: usize| {
+        let rays: [(f64, f64); RAYS] =
+            std::array::from_fn(|r| (TAU * r as f64 / RAYS as f64).sin_cos());
+        let search = |steps: &mut Vec<(f64, f64, f64)>, k: usize| {
             let here = grid.center(grid.cell(k));
             let h = eased.as_slice()[k] as f64;
             let (east, north) = local_basis(here);
@@ -417,13 +419,22 @@ impl Relief {
             let mut horizons = [0.0f32; RAYS];
             let mut raised = 0.0f64;
             let (mut pocket, mut level) = (0.0f64, 0.0f64);
-            for (r, horizon) in horizons.iter_mut().enumerate() {
-                let azimuth = TAU * r as f64 / RAYS as f64;
-                let rise = |x: f64| {
-                    let d = offset(here, east, north, x, azimuth);
-                    sample_bilinear(&grid, &skyline, d) as f64 - h
+            let step = |x: f64| (0.5 * cell).max(x / 8.0);
+            // Every ray takes the same steps outward: how far they reach, and that arc's sine
+            // and cosine.
+            let reach = |x: f64| {
+                let (sin, cos) = x.sin_cos();
+                (x, sin, cos)
+            };
+            steps.clear();
+            steps.push(reach(cell));
+            for (horizon, &(sin, cos)) in horizons.iter_mut().zip(&rays) {
+                let toward: [f64; 3] = std::array::from_fn(|n| east[n] * cos + north[n] * sin);
+                let rise_at = |(_, sin, cos): (f64, f64, f64)| {
+                    let d: [f64; 3] = std::array::from_fn(|n| here[n] * cos + toward[n] * sin);
+                    sample_bilinear(&grid, &skyline, normalize(d)) as f64 - h
                 };
-                let step = |x: f64| (0.5 * cell).max(x / 8.0);
+                let rise = |x: f64| rise_at(reach(x));
                 let slope = |x: f64, rise: f64| rise / (x * radius);
                 let above = |x: f64, rise: f64| rise - SEPARATION * x * radius;
                 let brim = |x: f64, rise: f64| rise - LEVEL * x * radius;
@@ -431,7 +442,7 @@ impl Relief {
                 let mut calm = (0.0f64, cell);
                 let mut steepest = (0.0f64, cell);
                 let mut highest = (0.0f64, cell);
-                let mut x = cell;
+                let (mut x, mut n) = (cell, 0);
                 let (mut ring, mut edge) = (0, summits.inner);
                 // Beyond this no summit is high enough to matter.
                 while (top - h > steepest.0.max(REATTACHMENT) * x * radius
@@ -443,15 +454,19 @@ impl Relief {
                         edge *= 2.0;
                     }
                     let most = rings[ring] as f64 - h;
+                    if n + 1 == steps.len() {
+                        steps.push(reach(x + step(x)));
+                    }
+                    let next = steps[n + 1].0;
                     if slope(x, most) <= steepest.0
                         && above(x, most) <= highest.0
                         && brim(x, most) <= level
                         && met(x, most) <= calm.0
                     {
-                        x += step(x);
+                        (x, n) = (next, n + 1);
                         continue;
                     }
-                    let up = rise(x);
+                    let up = rise_at(steps[n]);
                     level = level.max(brim(x, up));
                     for (best, value) in [
                         (&mut steepest, slope(x, up)),
@@ -462,7 +477,7 @@ impl Relief {
                             *best = (value, x);
                         }
                     }
-                    x += step(x);
+                    (x, n) = (next, n + 1);
                 }
                 // A crest lies between two steps. Close in on it, or the pocket behind
                 // would end sooner or later by where the steps happen to fall.
@@ -492,7 +507,10 @@ impl Relief {
             }
             (horizons, raised as f32, [pocket as f32, level as f32])
         };
-        let seen: Vec<_> = (0..grid.cell_count()).into_par_iter().map(search).collect();
+        let seen: Vec<_> = (0..grid.cell_count())
+            .into_par_iter()
+            .map_init(Vec::new, search)
+            .collect();
         let mut lift = Field::<f32>::new(grid);
         let mut lee = Vec::new();
         let mut rows = vec![0u32; seen.len()];
@@ -558,9 +576,15 @@ impl Relief {
     }
 
     /// The exposure of cell `k` to a wind blowing toward `wind`, of any length.
+    #[cfg(test)]
     pub fn exposure(&self, k: usize, wind: [f64; 3]) -> Exposure {
+        self.exposure_at(k, self.grid.center(self.grid.cell(k)), wind)
+    }
+
+    /// The same, given the cell's centre `here`.
+    pub fn exposure_at(&self, k: usize, here: [f64; 3], wind: [f64; 3]) -> Exposure {
         let local = &self.local[k];
-        let (east, north) = local_basis(self.grid.center(self.grid.cell(k)));
+        let (east, north) = local_basis(here);
         let (x, y) = (dot(wind, east), dot(wind, north));
         let speed = x.hypot(y);
         if speed == 0.0 {
@@ -581,8 +605,10 @@ impl Relief {
         } else {
             // Look back toward where the wind comes from, between the two nearest rays.
             let row = &self.lee[local.lee as usize - 1];
-            let r = (-y).atan2(-x).rem_euclid(TAU) / TAU * RAYS as f64;
-            let (i, f) = (r.floor() as usize, r.fract());
+            let from = (-y).atan2(-x);
+            let r = if from < 0.0 { from + TAU } else { from } / TAU * RAYS as f64;
+            let i = r as usize;
+            let f = r - i as f64;
             let [a, b] = [i % RAYS, (i + 1) % RAYS].map(|i| row[i] as f64);
             shelter(a + (b - a) * f)
         };
@@ -598,7 +624,7 @@ impl Relief {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::geom::{cross, normalize, rotate};
+    use crate::geom::{cross, normalize, offset, rotate};
     use crate::grid::Cell;
 
     /// Wind circling an axis, one speed at its equator, smooth across every face.

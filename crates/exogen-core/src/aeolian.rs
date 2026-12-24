@@ -18,6 +18,7 @@ pub mod storms;
 pub mod supply;
 pub mod terrain;
 pub mod transport;
+mod year;
 
 use crate::climate::Cycle;
 use crate::constants::GAS_CONSTANT;

@@ -22,6 +22,7 @@
 use super::Grain;
 use crate::constants::{GAS_CONSTANT, VON_KARMAN, WIND_REFERENCE_HEIGHT};
 use std::f64::consts::PI;
+use std::sync::LazyLock;
 
 /// The least friction speed that sustains motion, and its grain size, in units of the fall
 /// of a grain through the air's viscosity: (D*, u+) from the measurements in fig. 9b of
@@ -36,6 +37,7 @@ const LAYER_FRICTION: f64 = 0.63;
 /// first times the friction speed's plus the second times the convection's. The second is
 /// their 0.5 (z/L) with von Karman's constant, w*³ being u*³ z / (0.4 L).
 const TURBULENCE: (f64, f64) = (12.0, 0.5 * VON_KARMAN);
+const SHEAR: f64 = 2.289_428_485_106_663_7;
 
 /// F459. Scatter of measured starting thresholds about F457's law, as a logarithm: a factor
 /// of 1.17 either way over the same 339 runs. Beds differ, so a start is a matter of odds.
@@ -86,8 +88,35 @@ impl Medium {
     }
 }
 
-/// Standard normal probability below `x`.
+/// Standard normal probability below `x`, to within 1 part in 10^8 of itself. A year of wind asks
+/// for it some ten billion times, so it is read from a table.
 fn below(x: f64) -> f64 {
+    static TABLE: LazyLock<Vec<[f64; 2]>> = LazyLock::new(|| {
+        // At each step the probability, and how fast it rises a step.
+        (0..=2 * (REACH * STEPS) as usize + 1)
+            .map(|n| {
+                let x = n as f64 / STEPS - REACH;
+                let rise = (-0.5 * x * x).exp() / (2.0 * PI).sqrt();
+                [normal(x), rise / STEPS]
+            })
+            .collect()
+    });
+    const REACH: f64 = 9.0;
+    const STEPS: f64 = 256.0;
+    let at = (x + REACH) * STEPS;
+    if !(0.0..2.0 * REACH * STEPS).contains(&at) {
+        return normal(x);
+    }
+    // A cubic with the right values and slopes at both ends.
+    let n = at as usize;
+    let t = at - n as f64;
+    let [[a, da], [b, db]] = [TABLE[n], TABLE[n + 1]];
+    let rise = b - a;
+    a + t * (da + t * ((3.0 * rise - 2.0 * da - db) + t * (da + db - 2.0 * rise)))
+}
+
+/// The same worked out.
+fn normal(x: f64) -> f64 {
     0.5 * libm::erfc(-x / std::f64::consts::SQRT_2)
 }
 
@@ -164,11 +193,23 @@ pub struct Blow {
 impl Blow {
     /// A mean friction speed `mean` over ground of drag coefficient `drag` at the reference
     /// height, with convection of speed `lift` m/s above it.
+    #[cfg(test)]
     pub fn new(mean: f64, drag: f64, lift: f64, climb: f64) -> Self {
+        Self::over(mean, drag.sqrt(), lift, climb)
+    }
+
+    /// The same, given the square root of the drag coefficient.
+    pub fn over(mean: f64, root: f64, lift: f64, climb: f64) -> Self {
         let (shear, heat) = TURBULENCE;
         Self {
             mean,
-            gusts: drag.sqrt() * (shear * mean.powi(3) + heat * lift.max(0.0).powi(3)).cbrt(),
+            gusts: root
+                * if lift > 0.0 {
+                    (shear * mean.powi(3) + heat * lift.powi(3)).cbrt()
+                } else {
+                    // The cube root of the shear's part alone.
+                    SHEAR * mean
+                },
             climb,
             trials: 1.0,
         }
@@ -176,8 +217,14 @@ impl Blow {
 
     /// Blowing for `time` s. A gust lasts as long as it takes to blow past, and a Gaussian
     /// signal passes its mean upward once in 2 pi such times (Rice 1944).
+    #[cfg(test)]
     pub fn lasting(self, time: f64, drag: f64) -> Self {
-        let speed = (self.mean + self.gusts) / drag.sqrt();
+        self.during(time, drag.sqrt())
+    }
+
+    /// The same, given the square root of the drag coefficient.
+    pub fn during(self, time: f64, root: f64) -> Self {
+        let speed = (self.mean + self.gusts) / root;
         Self {
             trials: (FETCH / (GUST * GUST) * time * speed / (2.0 * PI * GUST)).max(1.0),
             ..self
@@ -193,12 +240,19 @@ pub struct Drift {
     pub flux: [f64; 2],
     /// The same two for sand moved either way along the wind, which raises the dust.
     pub stir: [f64; 2],
-    /// The odds that a gust starts sand somewhere on this ground while the wind blows.
+    /// The strongest gust while the wind blows over the one that starts sand. `odds` tells how
+    /// likely that is to start some somewhere on this ground.
     pub start: f64,
     /// Whether motion that arrives lives on here.
     pub keeps: bool,
     /// How fast a grain in reach of the wind gets along, m/s, its rests included.
     pub pace: f64,
+}
+
+/// The odds that a gust starts sand somewhere, on beds that start sooner or later, given how it
+/// compares with what starts the middle one of them.
+pub fn odds(start: f64) -> f64 {
+    below(start.ln() / SCATTER)
 }
 
 impl Drift {
@@ -272,12 +326,43 @@ impl Grain {
         climb: f64,
         blows: [Blow; N],
     ) -> [Drift; N] {
+        self.moved::<N, true>(air, limits, mean, climb, blows)
+    }
+
+    /// Only the flux of `drifts`.
+    pub fn fluxes<const N: usize>(
+        self,
+        air: &Medium,
+        limits: Limits,
+        mean: f64,
+        climb: f64,
+        blows: [Blow; N],
+    ) -> [[f64; 2]; N] {
+        self.moved::<N, false>(air, limits, mean, climb, blows)
+            .map(|drift| drift.flux)
+    }
+
+    /// `drifts`, or without `ALL` only its flux.
+    fn moved<const N: usize, const ALL: bool>(
+        self,
+        air: &Medium,
+        limits: Limits,
+        mean: f64,
+        climb: f64,
+        blows: [Blow; N],
+    ) -> [Drift; N] {
+        let still = [Drift::default(); N];
         let grade = 1.0 + climb / LAYER_FRICTION;
         let Some((g, s)) = self.buoyancy(air).filter(|_| grade > 0.0) else {
-            return [Drift::default(); N];
+            return still;
         };
         let steep = grade.sqrt();
         let (start, stop) = (limits.start * steep, limits.stop * steep);
+        // Most places move nothing most of the time. Find that out first.
+        let above = blows.map(|blow| over(mean, blow.gusts, stop));
+        if above.iter().all(|&[able, ..]| able <= 0.0) {
+            return still;
+        }
         // Equation 3.19 of Pähtz et al. (2023), kg/m/s, by the excess of the Shields number
         // over the sustaining one and by its square, with the slope as in Pähtz et al. (2021).
         let shields = (s * g * self.diameter_m * grade).recip();
@@ -289,10 +374,19 @@ impl Grain {
         // and weight, times this speed.
         let speed = 1.7 * LAYER_FRICTION * light * (g * self.diameter_m).sqrt();
         let lives = sustaining(mean, stop);
-        blows.map(|blow| {
-            let [able, one, two, rests] = over(mean, blow.gusts, stop);
+        let mut out = still;
+        let mut last: Option<(Blow, Drift)> = None;
+        for ((blow, [able, one, two, rests]), out) in blows.into_iter().zip(above).zip(&mut out) {
             if able <= 0.0 {
-                return Drift::default();
+                continue;
+            }
+            // Under a sky that does not stir, day and night are alike.
+            if let Some((same, drift)) = last
+                && same.gusts == blow.gusts
+                && same.trials == blow.trials
+            {
+                *out = drift;
+                continue;
             }
             // Gusts can blow against a light wind.
             let [_, back, back2, _] = over(-mean, blow.gusts, stop);
@@ -302,16 +396,18 @@ impl Grain {
             let own = activity(mean, blow.gusts, start, stop, rests).min(able);
             let kept = able * lives;
             let more = (kept - own).max(0.0);
-            // The strongest of so many gusts, against beds that start sooner or later.
-            let strongest = mean + blow.gusts * (2.0 * blow.trials.ln()).sqrt();
-            Drift {
-                flux: [own, more].map(|m| m * (along - against)),
-                stir: [own, more].map(|m| m * (along + against)),
-                start: below((strongest / start).ln() / SCATTER),
-                keeps: kept > FADED,
-                pace: speed * (own + more),
+            out.flux = [own, more].map(|m| m * (along - against));
+            if ALL {
+                // The strongest of so many gusts.
+                let strongest = mean + blow.gusts * (2.0 * blow.trials.ln()).sqrt();
+                out.stir = [own, more].map(|m| m * (along + against));
+                out.start = strongest / start;
+                out.keeps = kept > FADED;
+                out.pace = speed * (own + more);
             }
-        })
+            last = Some((blow, *out));
+        }
+        out
     }
 
     /// Fall through still air, m/s: Stokes with slip, and the drag of a sphere at larger
@@ -544,14 +640,14 @@ pub(crate) mod tests {
         let limits = grain.limits(&air).unwrap();
         assert!(limits.start > 3.5 * limits.stop);
         let light = grain.drift(&air, limits, level(1.8 * limits.stop));
-        assert!(light.keeps && light.start < 1e-5);
+        assert!(light.keeps && odds(light.start) < 1e-5);
         assert!(light.flux[0] < 1e-9 * light.flux[1] && light.flux[1] > 0.0);
         // Below the sustaining threshold what arrives comes to rest.
         let weak = grain.drift(&air, limits, level(0.6 * limits.stop));
         assert!(!weak.keeps && weak.flux[1] < 1e-6 * light.flux[1]);
         // Above the starting threshold arrivals change little.
         let strong = grain.drift(&air, limits, level(1.1 * limits.start));
-        assert!(strong.start > 0.7 && strong.flux[1] < 0.05 * strong.flux[0]);
+        assert!(odds(strong.start) > 0.7 && strong.flux[1] < 0.05 * strong.flux[0]);
         // Air too thin for F451 starts nothing, yet keeps what arrives.
         let thin = Medium::new(0.62, 1e-3, 0.028, 40.0, 3e-6).unwrap();
         let limits = grain.limits(&thin).unwrap();
@@ -611,5 +707,55 @@ pub(crate) mod tests {
                 last = w;
             }
         }
+    }
+
+    /// Read from its table the normal distribution is as good as worked out, far into its tail
+    /// and past both ends.
+    #[test]
+    fn the_table_of_odds_reads_as_worked_out() {
+        for n in -120_000..=120_000 {
+            let x = n as f64 * 1.000_7e-4;
+            let (read, made) = (below(x), normal(x));
+            assert!((read / made - 1.0).abs() < 1e-8, "{x}: {read} {made}");
+        }
+        assert_eq!((below(f64::NEG_INFINITY), below(f64::INFINITY)), (0.0, 1.0));
+        assert!((SHEAR.powi(3) / TURBULENCE.0 - 1.0).abs() < 1e-14);
+        // A sky that only just stirs gusts as one that does not.
+        let gusts = |lift: f64| Blow::new(0.4, drag_of(LAND_ROUGHNESS), lift, 0.0).gusts;
+        assert!((gusts(1e-9) / gusts(0.0) - 1.0).abs() < 1e-14);
+    }
+
+    /// Worked out together, a day and a night are what each is alone, and a flux alone is what it
+    /// is among the rest.
+    #[test]
+    fn a_day_and_a_night_count_each_by_itself() {
+        let (grain, air) = (sand(125.0, 3000.0), mars());
+        let limits = grain.limits(&air).unwrap();
+        let drag = drag_of(LAND_ROUGHNESS);
+        let mut moved = 0;
+        for share in [0.1, 0.5, 0.9, 1.3, 2.0, 6.0] {
+            for (day, night) in [(0.0, 0.0), (2.0, 0.0), (0.0, 3.0), (2.0, 2.0)] {
+                for hours in [0.0, 1.0, 1e4] {
+                    let mean = share * limits.stop;
+                    let blow = |lift: f64, hours: f64| {
+                        Blow::new(mean, drag, lift, 0.05).lasting(3600.0 * hours, drag)
+                    };
+                    // As long a day as a night, and one that lasts longer. In no time at all
+                    // both have but one gust.
+                    for blows in [
+                        [blow(day, 10.0 * hours), blow(night, 10.0 * hours)],
+                        [blow(day, 10.0), blow(night, 10.0 * hours)],
+                    ] {
+                        let both = grain.drifts(&air, limits, mean, 0.05, blows);
+                        let alone = blows.map(|b| grain.drift(&air, limits, b));
+                        assert_eq!(both, alone);
+                        let fluxes = grain.fluxes(&air, limits, mean, 0.05, blows);
+                        assert_eq!(fluxes, alone.map(|d| d.flux));
+                        moved += usize::from(alone.iter().any(|d| d.flux[1] > 0.0));
+                    }
+                }
+            }
+        }
+        assert!(moved > 40, "{moved}");
     }
 }

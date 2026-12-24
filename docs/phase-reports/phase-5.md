@@ -18,11 +18,56 @@ The findings continue Phase 4F's numbering from F234.
 | **[M122 · Where is material available?](#the-hundred-and-twenty-second-milestone-available-dust-and-sand) · Complete** | Trace dust and sand back to loose deposits and weathered bed. Separate exposed stock from wet, frozen, submerged and buried material. | The four inventories balance. Repeated withdrawals stop at the exposed mass. Exchanging fines between regolith and dust preserves solid height. All 206 existing maps match. |
 | **[M123 · Where does it settle?](#the-hundred-and-twenty-third-milestone-wind-over-terrain) · Complete** | Let the ground speed, slow and shelter the wind. Separate the winds that start sand from those that keep it moving. Carry sand and dust downwind over a test world, and let stones close the bed they are left on. | Each class of grain balances on the bed and in the air. The same crater fills alike anywhere on the cube. No planet uses it yet, so existing maps do not change. |
 | **[M124 · Mars, Titan, the Earth-like and the Moon](#the-hundred-and-twenty-fourth-milestone-the-wind-on-finished-worlds) · Complete** | Run the transport on the finished planets and on one world in between. Give sorted sand a layer of its own. Let steep deposits slump after the wind has passed. | Grains balance on each body and the Moon is untouched. Mars's sand covers about the area of its mapped dunes, but too little of it lies in the north. 88% of Titan's lies within 30° of the equator, as its dunes do, but it is ten thousand times too little. |
-| **[M125 · Titan's sand](#the-hundred-and-twenty-fifth-milestone-titans-sand-and-the-winds-near-the-equator) · Complete** | An organic source of sand, and the winds near the equator, before any verdict on its dunes. | Titan's haze makes 371,000 km³ of sand, as much as its dunes hold. Storms carry it east, and most of what lies dry gathers in belts at 16° S and 14° N. More than half still fills the lakes of old craters. |
+| **[M125 · Titan's sand](#the-hundred-and-twenty-fifth-milestone-titans-sand-and-the-winds-near-the-equator) · Complete** | An organic source of sand, and the winds near the equator, before any verdict on its dunes. | Titan's haze makes 371,000 km³ of sand, as much as its dunes hold. Storms carry it east, and most of what lies dry gathers in belts at 16° S and 14° N. More than half still fills hollows of old craters that lie below its sea's level. |
+| **[M126 · A faster wind](#the-hundred-and-twenty-sixth-milestone-a-faster-wind) · Complete** | Cut what M125 added to the wind's running time, with the maps as they were. | Titan's wind step takes half the processor time, 9,056 s where it took 18,184. All eight worlds keep M125's maps, with 0.002% of Titan's sand and 0.06% of the Earth-like's dust elsewhere. |
 
 M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-twenty-sixth milestone. A faster wind
+
+**24 December 2026 · F455, F461.** M125 gave the wind a third kind of sand, storms and a second look at sheltered ground, and with them a wind step nearly six times as long as M124's (2,239 s against 378 on Titan at half size). This milestone cuts it to about half, with maps that agree with M125's. The finish advances to version 280.
+
+**The measure.** Earlier reports gave times by the clock, on a computer that other programs share. These are processor seconds, which depend far less on what else runs.
+
+| World at full size | M125 | M126 |
+|---|---|---|
+| Titan, the wind step | 18,184 s | 9,056 s |
+| Titan, one year of wind | 3,681 s | 1,646 s |
+
+At half size Mars's wind step takes 746 s where it took 1,224 s. At full size the other seven worlds take from 1,084 s (Triton) to 5,587 s (Mars).
+
+**What was slow.** A year has 84 winds and on rainy worlds 24 more for storms, over six million cells. For each wind the ground was gone over up to a dozen times, once and more for each kind of sand, and every value was fetched from memory again each time.
+
+**What changed.**
+
+- **One pass for all sands.** Each cell finds its own wind once, and what crosses its sides is worked out once for all kinds of sand. Cells where nothing moves, with none moving beside them, are passed over. What the cube's faces read from each other is laid out once and not for each wind.
+- **Less arithmetic.** The odds of a gust come from a table, good to one part in 10⁸. Day and night are worked out once where the sky does not stir. Several tables of the climate are read at one place together.
+- **A lighter search.** On its coarse grids the search for where sand comes to rest makes half a sweep where it made a whole one. It is as accurate, and 14% cheaper. It also stops asking whether it is done as soon as the answer is clearly no.
+
+The first two alone gave Titan's maps back to the last bit, all but the table. The year of wind now has a module of its own, `aeolian/year.rs`, and what one wind does is in `aeolian/transport/blow.rs`.
+
+**Tried and not kept.** Both were faster and both made the maps worse, which only a comparison with a closer answer showed.
+
+- **Finding the wind again less often.** Titan's is found four times as its sand reshapes the ground, once for 187 cells of 6.3 million. Waiting until 5% of the sand was concerned saved two of the four. Against finding it at every step, it put 1.44% of the sand elsewhere where M125 puts 0.75%, and nine times as much slid down heaps that had grown too steep.
+- **Starting the search from the last step's answer.** It was done sooner, and its own measure of error was as small. But it was further out where sand lies in thin films, and those decide how much dust is raised. 9.4% of the Earth-like's dust fell elsewhere, against a search a thousand times closer, where M125's puts 0.5%. A limit ten times stricter mends it and costs as much as it saves.
+
+**On the worlds.** All eight agree with M125's maps.
+
+| World | What lies elsewhere |
+|---|---|
+| Titan | 0.002% of its haze's sand, under 0.01% of its other sand and its dust |
+| The Earth-like | 0.06% of its dust, under 0.001% of its sand |
+| TRAPPIST-1e | 0.02% of its dust, under 0.001% of its sand |
+| Mars, Mars under ten times its air, Venus | under 0.001% of either |
+| Pluto, Triton | nothing that shows. The wind lays down 2,700 tonnes of grains on Pluto in a million years, and a tenth of a gram on Triton. |
+
+Where dust lies a micrometre deep or more, it agrees to within 10% on all but 0.03% of every world. Away from shores no height moves by as much as a metre. On a shore the last grain of sand can decide whether a cell at the water's level is land, and with it which cells a pixel's height is the mean of. 84 of Titan's 524,288 pixels move by over a metre that way, by 73 m at most, and one of the Earth-like's by 5 m.
+
+**Checks.** Each of 36 deliberate mistakes in the new code fails at least one check. The whole-body tier passes 676 of 676 in 64 minutes. No climate changed, so the two years under their own clouds were not run again. Clippy is clean in all three configurations, now also in the newest version, which CI uses.
+
+**Still slow.** Nearly three quarters of Titan's wind step still finds the year's wind, four times over. Each of the last three changes little of the ground, so finding the wind again only where the ground has changed could save most of them. It would have to keep, for each wind, how far moving sand gets.
 
 ## The hundred-and-twenty-fifth milestone. Titan's sand and the winds near the equator
 
@@ -57,7 +102,7 @@ Its haze makes 371,000 km³ of sand where weathered ice gave 28. Its real dunes 
 
 | World | What moved |
 |---|---|
-| Mars | Its sand lies where it did, 577 km³ of it. Its dust belt was a line from 3° to 6° N. It now reaches from 5° to 11° N, broken by the ground, and still holds two thirds of the dust. |
+| Mars | Its sand lies where it did, 598 km³ of it (first given as 577, by a wrong density). Its dust belt was a line from 3° to 6° N. It now reaches from 5° to 11° N, broken by the ground, and still holds two thirds of the dust. |
 | Mars under ten times its air | Its dust leaves the line at 5° N for hollows as far as 30° N. One hollow still takes 304 m of sand, for it is that deep. |
 | Venus | As before. 96% of its dust lies within 1.5° of the equator, which M124 had too and did not say. |
 | The Earth-like | As before, but for a sharp point in the dust off its west coasts at the equator, which is gone. |
@@ -68,7 +113,7 @@ Its haze makes 371,000 km³ of sand where weathered ice gave 28. Its real dunes 
 
 **Checks.** Sand fills a crater to its rim, a ridge's lee to where the wind comes down, and a lake to its level, and none of them further. Winds that meet spread it into a wider sea the more of it there is. What stays and what goes make up all that came however full a shelter is. The search never has more sand out of place than it reports. On finished worlds no open sand may stand three times deeper than what doubles its wind, and Titan's stands 0.7 times at most. Titan's haze must make as much sand as its dunes hold, drifting east in storms and west between them. Each of 45 deliberate mistakes in the new code fails at least one check. The whole-body tier passes 669 of 669 in 67 minutes, Titan's group on a second run, after a check that took rounding for a loss was mended. The fast tier passes 619 of 619 and the two years under their own clouds pass. Clippy is clean in all three configurations.
 
-**Cost.** At 1,024 cells a face Titan's wind step takes 29 minutes with nothing beside it, where it took 5.6. Four fifths of that finds the year's wind, 345 s each time, and it is found four times as the haze reshapes the ground. Storms add 24 winds to the year's 84, the haze is a third kind of sand, and every sheltered cell looks at its wind twice. This is the first thing to make faster.
+**Cost.** At 1,024 cells a face Titan's wind step takes 29 minutes with nothing beside it, where it took 5.6. Four fifths of that finds the year's wind, 345 s each time, and it is found four times as the haze reshapes the ground. Storms add 24 winds to the year's 84, the haze is a third kind of sand, and every sheltered cell looks at its wind twice. [M126](#the-hundred-and-twenty-sixth-milestone-a-faster-wind) brings it to about half.
 
 **Still open.**
 

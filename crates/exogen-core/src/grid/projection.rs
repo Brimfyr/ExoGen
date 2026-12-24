@@ -103,6 +103,65 @@ impl PaddedField {
     }
 }
 
+/// The ring `PaddedField::new` gives each face, but for its corners, worked out once for a grid
+/// so that many fields can take theirs quickly.
+pub(crate) struct Ring {
+    /// A cell of the ring, the four cells it is read between and how far it lies from the first
+    /// of them, all at their places in a padded field.
+    reads: Vec<(u32, [u32; 4], [f64; 2])>,
+}
+
+impl Ring {
+    pub(crate) fn new(grid: &CubeSphere) -> Self {
+        let f = grid.face_size() as i64;
+        let at =
+            |face: u8, i: i64, j: i64| ((face as i64 * (f + 2) + j + 1) * (f + 2) + i + 1) as u32;
+        let mut reads = Vec::with_capacity(24 * f as usize);
+        for face in 0..6u8 {
+            for k in 0..f {
+                for (i, j) in [(-1, k), (f, k), (k, -1), (k, f)] {
+                    let angle = |g: i64| -FRAC_PI_4 + (g as f64 + 0.5) * grid.delta();
+                    let d = CubeSphere::direction(face, angle(i), angle(j));
+                    let (c, [i0, j0], along) = within(grid, d);
+                    let from =
+                        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| at(c.face, i0 + a, j0 + b));
+                    reads.push((at(face, i, j), from, along));
+                }
+            }
+        }
+        Self { reads }
+    }
+
+    /// Fill in the ring of a padded field of `N` pairs of values a cell.
+    pub(crate) fn fill<const N: usize>(&self, field: &mut [[[f32; 2]; N]]) {
+        for &(at, from, along) in &self.reads {
+            let four = from.map(|q| field[q as usize]);
+            field[at as usize] = std::array::from_fn(|n| {
+                std::array::from_fn(|m| between(four.map(|v| v[n][m] as f64), along))
+            });
+        }
+    }
+}
+
+/// The first of the four cells about `d` on the face that contains it, and how far `d` lies from
+/// that cell towards the others, both kept on the face.
+fn within(grid: &CubeSphere, d: [f64; 3]) -> (Cell, [i64; 2], [f64; 2]) {
+    let (c, x, y) = grid.locate(d);
+    let last = grid.face_size() as i64 - 2;
+    let first = [x, y].map(|x| ((x - 0.5).floor() as i64).clamp(0, last));
+    let along = [(x, first[0]), (y, first[1])].map(|(x, i)| (x - 0.5 - i as f64).clamp(0.0, 1.0));
+    (c, first, along)
+}
+
+/// A bilinear reading between four cells: the first, the next along each axis, and the one
+/// across from it.
+fn between(v: [f64; 4], [fx, fy]: [f64; 2]) -> f32 {
+    (v[0] * (1.0 - fx) * (1.0 - fy)
+        + v[1] * fx * (1.0 - fy)
+        + v[2] * (1.0 - fx) * fy
+        + v[3] * fx * fy) as f32
+}
+
 /// Bilinear interpolation using only the cells of the face that contains `d`, clamping the
 /// stencil to the face. Exact whenever the four stencil cells lie inside that face.
 fn interior_bilinear(grid: &CubeSphere, values: &[f32], d: [f64; 3]) -> f32 {
@@ -111,23 +170,15 @@ fn interior_bilinear(grid: &CubeSphere, values: &[f32], d: [f64; 3]) -> f32 {
 
 /// The same, reading cells through `value`.
 fn interior_bilinear_with(grid: &CubeSphere, value: &dyn Fn(Cell) -> f32, d: [f64; 3]) -> f32 {
-    let (c, x, y) = grid.locate(d);
-    let f = grid.face_size() as i64;
-    let i0 = ((x - 0.5).floor() as i64).clamp(0, f - 2);
-    let j0 = ((y - 0.5).floor() as i64).clamp(0, f - 2);
-    let fx = (x - 0.5 - i0 as f64).clamp(0.0, 1.0);
-    let fy = (y - 0.5 - j0 as f64).clamp(0.0, 1.0);
+    let (c, [i0, j0], along) = within(grid, d);
     let v = |i: i64, j: i64| {
         value(Cell {
             face: c.face,
-            i: i as u32,
-            j: j as u32,
+            i: (i0 + i) as u32,
+            j: (j0 + j) as u32,
         }) as f64
     };
-    (v(i0, j0) * (1.0 - fx) * (1.0 - fy)
-        + v(i0 + 1, j0) * fx * (1.0 - fy)
-        + v(i0, j0 + 1) * (1.0 - fx) * fy
-        + v(i0 + 1, j0 + 1) * fx * fy) as f32
+    between([v(0, 0), v(1, 0), v(0, 1), v(1, 1)], along)
 }
 
 /// Cubic interpolation from the four by four cells about `d`, of those in `-reach..f + reach`
@@ -364,6 +415,34 @@ pub fn test_field(d: [f64; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ring worked out once gives every field what a padded field finds for itself.
+    #[test]
+    fn a_ring_kept_ready_reads_as_a_padded_field_does() {
+        for f in [2, 5, 16] {
+            let grid = CubeSphere::new(f);
+            let (f, p) = (f as usize, f as usize + 2);
+            let value = |k: usize, n: usize| ((k * 37 + n * 11) % 101) as f32 * 0.1;
+            let mut field = vec![[[0.0f32; 2]; 3]; 6 * p * p];
+            for k in 0..grid.cell_count() {
+                let at = (k / (f * f) * p + k / f % f + 1) * p + k % f + 1;
+                field[at] = [0, 1, 2].map(|n| [value(k, 2 * n), value(k, 2 * n + 1)]);
+            }
+            Ring::new(&grid).fill(&mut field);
+            for n in 0..6 {
+                let values: Vec<f32> = (0..grid.cell_count()).map(|k| value(k, n)).collect();
+                let alone = PaddedField::new(&grid, &values);
+                for (at, found) in field.iter().enumerate() {
+                    let [i, j] = [at % p, at / p % p].map(|i| i as i64 - 1);
+                    let inside = [i, j].map(|i| (0..f as i64).contains(&i));
+                    if inside != [false; 2] {
+                        let expected = alone.get((at / (p * p)) as u8, i, j);
+                        assert_eq!(found[n / 2][n % 2], expected, "{f} {n}: {i} {j}");
+                    }
+                }
+            }
+        }
+    }
 
     /// Max error over an equirectangular resample, split into pixels near a cube corner
     /// (within 1.5 cells) and the rest.

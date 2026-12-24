@@ -447,9 +447,19 @@ pub(crate) fn smooth_grid(table: &[f64], n_lon: usize, lat: f64, lon: f64) -> f6
 /// decide where a thin deposit gathers. It passes near the table's values, not through them.
 /// Past a pole it reads on down the far side.
 pub(crate) fn blended_grid(table: &[f64], n_lon: usize, lat: f64, lon: f64) -> f64 {
-    let n_lat = table.len() / n_lon.max(1);
+    blended_grids([table], n_lon, lat, lon)[0]
+}
+
+/// The same for several tables over the same places, read at one of them.
+pub(crate) fn blended_grids<const N: usize>(
+    tables: [&[f64]; N],
+    n_lon: usize,
+    lat: f64,
+    lon: f64,
+) -> [f64; N] {
+    let n_lat = tables[0].len() / n_lon.max(1);
     if n_lat < 4 {
-        return smooth_grid(table, n_lon, lat, lon);
+        return tables.map(|table| smooth_grid(table, n_lon, lat, lon));
     }
     let last = n_lat as isize - 1;
     let y = ((lat + PI / 2.0) / PI * last as f64).clamp(0.0, last as f64);
@@ -457,7 +467,12 @@ pub(crate) fn blended_grid(table: &[f64], n_lon: usize, lat: f64, lon: f64) -> f
     let down = crate::moisture::lift_weights(y - i);
     let x = (lon + PI).rem_euclid(TAU) / TAU * n_lon as f64;
     let along = crate::moisture::lift_weights(x - x.floor());
-    let mut sum = 0.0;
+    let mut sums = [0.0; N];
+    let mut add = |weight: f64, k: usize| {
+        for (sum, table) in sums.iter_mut().zip(tables) {
+            *sum += weight * table[k];
+        }
+    };
     for (a, wy) in down.into_iter().enumerate() {
         let r = i as isize + a as isize - 2;
         let (row, over) = if r < 0 {
@@ -469,15 +484,18 @@ pub(crate) fn blended_grid(table: &[f64], n_lon: usize, lat: f64, lon: f64) -> f
         };
         let row = row as usize * n_lon;
         if n_lon <= 1 {
-            sum += wy * table[row];
+            add(wy, row);
             continue;
         }
         let from = x.floor() as isize + if over { n_lon as isize / 2 } else { 0 } - 2;
         for (b, wx) in along.into_iter().enumerate() {
-            sum += wy * wx * table[row + (from + b as isize).rem_euclid(n_lon as isize) as usize];
+            add(
+                wy * wx,
+                row + (from + b as isize).rem_euclid(n_lon as isize) as usize,
+            );
         }
     }
-    sum
+    sums
 }
 
 /// A table over latitude from pole to pole, read linearly.

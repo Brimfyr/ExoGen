@@ -36,14 +36,18 @@
 
 use super::Grain;
 use super::ladder::{Ladder, Law, Links, SIDES};
-use super::saltation::{Blow, Drift, Limits, Medium};
+use super::saltation::{Blow, Drift, Limits, Medium, odds};
 use super::terrain::{RISE, Relief};
 use crate::constants::TROPOPAUSE_SCALE_HEIGHTS;
 use crate::fields::det_sum;
 use crate::geom::{cross, dot, normalize};
 use crate::grid::CubeSphere;
-use crate::grid::projection::{PaddedField, sample_bilinear};
+use crate::grid::projection::{PaddedField, Ring, sample_bilinear};
 use rayon::prelude::*;
+
+mod blow;
+
+use blow::Blown;
 
 /// Dust, then sand from fine to coarse, as in `supply::Size`, then sand made of haze (F468).
 pub const CLASSES: usize = 4;
@@ -95,6 +99,14 @@ pub struct Mesh {
     /// face's own axes, and those axes.
     sides: Vec<[[f32; 3]; 4]>,
     axes: [[[f64; 3]; 3]; 6],
+    /// The whole body's area, m².
+    whole: f64,
+    /// What a field with a ring of cells about each face takes there from the faces beside it:
+    /// read between their cells, or from the cell across the side. And the middles of the sides
+    /// along the cube's edges.
+    ring: Ring,
+    beyond: Vec<(u32, u32)>,
+    middles: Vec<[f64; 3]>,
 }
 
 impl Mesh {
@@ -121,7 +133,16 @@ impl Mesh {
                 let quarter = std::f64::consts::FRAC_PI_4;
                 [up, toward(quarter, 0.0), toward(0.0, quarter)]
             }),
+            whole: 0.0,
+            ring: Ring::new(&grid),
+            beyond: Vec::new(),
+            middles: Vec::new(),
         };
+        mesh.whole = det_sum(grid.cell_count(), |k| mesh.area(k));
+        mesh.beyond = blow::beyond(mesh.links(), f as usize);
+        mesh.middles = blow::seam_sides(f as usize)
+            .map(|(k, side)| mesh.side(k, side).middle)
+            .collect();
         mesh.sides = (0..(f * f) as usize)
             .into_par_iter()
             .map(|r| {
@@ -179,7 +200,7 @@ impl Mesh {
     }
 
     /// F459. The odds that moving sand has reached each cell, the best of a start there and
-    /// what comes from upwind. `place` gives the odds of a start in a cell and whether motion
+    /// what comes from upwind. `place` gives the strongest gust in a cell over the one that starts sand and whether motion
     /// lives on in it, or nothing where the ground holds its grains.
     ///
     /// Motion is followed over stretches of cells. One start serves its stretch. Where most
@@ -189,8 +210,10 @@ impl Mesh {
     fn carry(
         &self,
         through: &[[f32; 4]],
-        place: &(dyn Fn(usize) -> Option<(f32, bool)> + Sync),
-    ) -> Vec<f32> {
+        moves: [bool; SAND.len()],
+        place: &(dyn Fn(usize) -> Option<([f64; SAND.len()], [bool; SAND.len()])> + Sync),
+    ) -> Reach {
+        const SANDS: usize = SAND.len();
         let f = self.grid.face_size() as usize;
         let width = |g: usize| self.grid.delta() * self.radius * (f / g) as f64;
         let mut g = f;
@@ -202,18 +225,20 @@ impl Mesh {
         let links = Links::new(g as u32);
         // Each stretch's best start, whether it keeps motion going, and m²/s in through its
         // sides.
-        let stretches: Vec<(f32, bool, [f32; 4])> = (0..grid.cell_count())
+        let stretches: Vec<([f32; SANDS], [bool; SANDS], [f32; 4])> = (0..grid.cell_count())
             .into_par_iter()
             .map(|s| {
                 let (face, i, j) = (s / (g * g), s % g, s / g % g);
-                let (mut start, mut keeps, mut ground) = (0.0f32, 0, 0);
+                let (mut start, mut keeps, mut ground) = ([0.0f64; SANDS], [0; SANDS], 0);
                 let mut inward = [0.0f32; 4];
                 for y in 0..b {
                     for x in 0..b {
                         let k = face * f * f + (j * b + y) * f + i * b + x;
-                        if let Some((odds, kept)) = place(k) {
-                            start = start.max(odds);
-                            keeps += usize::from(kept);
+                        if let Some((gust, kept)) = place(k) {
+                            for m in 0..SANDS {
+                                start[m] = start[m].max(gust[m]);
+                                keeps[m] += usize::from(kept[m]);
+                            }
                             ground += 1;
                         }
                         for (side, outer) in [x + 1 == b, y + 1 == b, x == 0, y == 0]
@@ -226,68 +251,118 @@ impl Mesh {
                         }
                     }
                 }
-                (start, 2 * keeps > ground, inward)
+                let start = start.map(|start| odds(start) as f32);
+                (start, keeps.map(|keeps| 2 * keeps > ground), inward)
             })
             .collect();
-        let mut odds: Vec<f32> = stretches.iter().map(|s| s.0).collect();
-        let hopeless = odds.iter().all(|&o| o < HOPELESS);
-        for _ in 0..if hopeless { 0 } else { REACH_ROUNDS } {
-            let mut gained = 0.0f32;
-            for order in 0..4 {
-                for n in 0..odds.len() {
-                    let (r, base) = (n % (g * g), n / (g * g) * g * g);
-                    let (mut i, mut j) = (r % g, r / g);
-                    if order & 1 == 1 {
-                        i = g - 1 - i;
-                    }
-                    if order & 2 == 2 {
-                        j = g - 1 - j;
-                    }
-                    let s = base + j * g + i;
-                    let (_, keeps, inward) = stretches[s];
-                    if odds[s] >= 1.0 || !keeps {
-                        continue;
-                    }
-                    // Inflow and what it carries, from stretches that keep motion going and
-                    // from those that do not.
-                    let mut inflow = [[0.0f32; 2]; 2];
-                    for (side, w) in inward.into_iter().enumerate() {
-                        if w > 0.0 {
-                            let (q, _) = links.across(s, side);
-                            let from = &mut inflow[usize::from(!stretches[q].1)];
-                            from[0] += w;
-                            from[1] += w * odds[q];
+        // Each sand by itself.
+        let follow = |m: usize| -> Vec<f32> {
+            let mut odds: Vec<f32> = stretches.iter().map(|s| s.0[m]).collect();
+            let hopeless = odds.iter().all(|&o| o < HOPELESS);
+            for _ in 0..if hopeless { 0 } else { REACH_ROUNDS } {
+                let mut gained = 0.0f32;
+                for order in 0..4 {
+                    for n in 0..odds.len() {
+                        let (r, base) = (n % (g * g), n / (g * g) * g * g);
+                        let (mut i, mut j) = (r % g, r / g);
+                        if order & 1 == 1 {
+                            i = g - 1 - i;
+                        }
+                        if order & 2 == 2 {
+                            j = g - 1 - j;
+                        }
+                        let s = base + j * g + i;
+                        let (_, keeps, inward) = stretches[s];
+                        if odds[s] >= 1.0 || !keeps[m] {
+                            continue;
+                        }
+                        // Inflow and what it carries, from stretches that keep motion going and
+                        // from those that do not.
+                        let mut inflow = [[0.0f32; 2]; 2];
+                        for (side, w) in inward.into_iter().enumerate() {
+                            if w > 0.0 {
+                                let (q, _) = links.across(s, side);
+                                let from = &mut inflow[usize::from(!stretches[q].1[m])];
+                                from[0] += w;
+                                from[1] += w * odds[q];
+                            }
+                        }
+                        let [kept, lost] = inflow;
+                        let [w, moving] = if kept[0] > 0.0 { kept } else { lost };
+                        if moving > odds[s] * w {
+                            gained = gained.max(moving / w - odds[s]);
+                            odds[s] = moving / w;
                         }
                     }
-                    let [kept, lost] = inflow;
-                    let [w, moving] = if kept[0] > 0.0 { kept } else { lost };
-                    if moving > odds[s] * w {
-                        gained = gained.max(moving / w - odds[s]);
-                        odds[s] = moving / w;
-                    }
+                }
+                if gained < 1e-3 {
+                    break;
                 }
             }
-            if gained < 1e-3 {
-                break;
-            }
-        }
-        if g == f {
-            return odds;
-        }
-        let odds = PaddedField::new(&grid, &odds);
-        let tangents = self.grid.center_tangents();
-        (0..through.len())
+            odds
+        };
+        let odds: Vec<_> = (0..SANDS)
             .into_par_iter()
-            .map(|k| {
-                let d = CubeSphere::center_from(self.grid.cell(k), &tangents);
-                sample_bilinear(&grid, &odds, d)
+            .map(|m| {
+                let odds = moves[m].then(|| PaddedField::new(&grid, &follow(m)))?;
+                // Between stretches with the same odds there is nothing to read.
+                let even = (0..grid.cell_count()).map(|s| {
+                    let (face, i, j) = ((s / (g * g)) as u8, (s % g) as i64, (s / g % g) as i64);
+                    let own = odds.get(face, i, j);
+                    let same =
+                        (-1..=1).all(|y| (-1..=1).all(|x| odds.get(face, i + x, j + y) == own));
+                    if same || b == 1 { own } else { f32::NAN }
+                });
+                Some((even.collect(), odds))
             })
-            .collect()
+            .collect();
+        Reach {
+            tangents: self.grid.center_tangents(),
+            fine: self.grid,
+            grid,
+            odds,
+        }
     }
 
     /// The cell across a side, and that side's number seen from there.
     fn across(&self, k: usize, side: usize) -> (usize, usize) {
         self.links().across(k, side)
+    }
+}
+
+/// F459. The odds that moving sand has reached each cell, kept over stretches of cells and read
+/// between them.
+struct Reach {
+    fine: CubeSphere,
+    tangents: Vec<f64>,
+    grid: CubeSphere,
+    /// For each sand the wind moves, the odds wherever a stretch and all those about it have the
+    /// same, and otherwise not a number. Then the odds of every stretch.
+    odds: Vec<Option<(Vec<f32>, PaddedField)>>,
+}
+
+impl Reach {
+    fn at(&self, k: usize, m: usize) -> f32 {
+        let Some((even, odds)) = &self.odds[m] else {
+            return 0.0;
+        };
+        let cell = self.fine.cell(k);
+        let b = self.fine.face_size() / self.grid.face_size();
+        let stretch = self.grid.index(crate::grid::Cell {
+            face: cell.face,
+            i: cell.i / b,
+            j: cell.j / b,
+        });
+        let own = even[stretch];
+        if own.is_nan() {
+            sample_bilinear(
+                &self.grid,
+                odds,
+                CubeSphere::center_from(cell, &self.tangents),
+            )
+        } else {
+            own
+        }
     }
 }
 
@@ -384,18 +459,6 @@ impl Floor {
 /// Odds of a start too small to count.
 const HOPELESS: f32 = 1e-3;
 
-/// One wind at a cell: its velocity, the rate at which dust falls out of the air it stirs,
-/// 1/s, and what it does to each sand.
-struct Here {
-    wind: [f32; 3],
-    fall: f32,
-    drifts: [Drift; SAND.len()],
-    /// The same on sand that has filled a shelter, only as a flux, and how deep that sand has
-    /// to lie before this wind begins to find it, m.
-    full: [[f64; 2]; SAND.len()],
-    wakes: [f32; SAND.len()],
-}
-
 /// Rates through a year of winds over one relief. The bed's supply enters at each step.
 pub struct Winds {
     mesh: Mesh,
@@ -429,7 +492,7 @@ pub struct Winds {
     layer: [f64; CLASSES],
     grains: [Grain; CLASSES],
     /// What each wind does at each cell, room kept from one wind to the next.
-    here: Vec<Here>,
+    blown: Blown,
 }
 
 /// Grains on the move, kg/m² of the ground they lie on or fly over.
@@ -567,253 +630,14 @@ impl Winds {
             layer: grains.map(|g| 2.0 / 3.0 * g.density_kg_m3 * g.diameter_m),
             grains,
             mesh,
-            here: Vec::new(),
+            blown: Blown::default(),
         }
     }
 
     /// Every wind has blown. Give up the room they needed.
     pub fn done(mut self) -> Self {
-        self.here = Vec::new();
+        self.blown = Blown::default();
         self
-    }
-
-    /// Add one wind. The sand a side passes is what the wind carries midway between the
-    /// cells it parts. Read at the cells' centres instead, a level bed would wear along the
-    /// cube's edges, where rows of centres meet askew.
-    pub fn blow(
-        &mut self,
-        relief: &Relief,
-        breeze: &Breeze,
-        drag: f64,
-        floor: &(dyn Fn(usize) -> Floor + Sync),
-    ) {
-        let mut here = std::mem::take(&mut self.here);
-        let (mesh, grains) = (&self.mesh, &self.grains);
-        let (hollow, room) = (&self.hollow, &self.room);
-        let grid = mesh.grid;
-        let speed = |v: [f64; 3]| dot(v, v).sqrt();
-        let tangents = grid.center_tangents();
-        (0..grid.cell_count())
-            .into_par_iter()
-            .map(|k| {
-                let wind = (breeze.centres)(k, CubeSphere::center_from(grid.cell(k), &tangents));
-                let sky = (breeze.sky)(k);
-                let fall = (sky.settling / sky.depth) as f32;
-                let speed = speed(wind);
-                let mut drifts = [Drift::default(); SAND.len()];
-                let mut full = [[0.0; 2]; SAND.len()];
-                let mut wakes = [0.0; SAND.len()];
-                if speed > 0.0 && floor(k).risen > 0.0 {
-                    let at = relief.exposure(k, wind);
-                    let friction = speed * (drag * at.stress).sqrt();
-                    // Sand level with its surroundings meets the wind as they do. A hollow of a
-                    // metre is halfway to one that does.
-                    let [pocket, deep, _] = match hollow[k] {
-                        0 => [0.0; 3],
-                        h => room[h as usize - 1].map(|r| r as f64),
-                    };
-                    let hollow = deep / (deep + 1.0);
-                    let plain = speed * drag.sqrt();
-                    // By day and by night.
-                    let time = breeze.time * breeze.often.map_or(1.0, |often| often(k));
-                    let blows = |friction: f64, climb: f64| {
-                        [sky.lift, 0.0]
-                            .map(|lift| Blow::new(friction, drag, lift, climb).lasting(time, drag))
-                    };
-                    let (here, level) = (blows(friction, at.climb), blows(plain, 0.0));
-                    let each = drifts.iter_mut().zip(&mut full).zip(&mut wakes);
-                    for (((drift, full), wakes), (class, limits)) in
-                        each.zip(SAND.into_iter().zip(sky.limits))
-                    {
-                        if !limits.stop.is_finite() {
-                            continue;
-                        }
-                        let grain = grains[class];
-                        let [day, night] = grain.drifts(&sky.air, limits, friction, at.climb, here);
-                        *drift = day.or(night);
-                        *full = drift.flux;
-                        if hollow > 0.0 {
-                            let [day, night] = grain.drifts(&sky.air, limits, plain, 0.0, level);
-                            let out = day.or(night).flux;
-                            for (full, out) in full.iter_mut().zip(out) {
-                                *full += hollow * (out - *full).max(0.0);
-                            }
-                            // Out of the pocket first. Beyond it the stress makes up what it
-                            // lacks in step with the sand, and sand moves again once there is
-                            // enough of it.
-                            let enough = (limits.stop / plain).powi(2);
-                            let lacks = (enough - at.open) / (1.0 - at.open).max(1e-3);
-                            *wakes = (at.still * pocket).max(deep * lacks.clamp(0.0, 1.0)) as f32;
-                        }
-                    }
-                }
-                Here {
-                    wind: wind.map(|v| v as f32),
-                    fall,
-                    drifts,
-                    full,
-                    wakes,
-                }
-            })
-            .collect_into_vec(&mut here);
-        // The wind at the middle of a side. Along the cube's edges rows of centres meet
-        // askew, and halfway between two of them is not the middle.
-        let beside = |k: usize, side: usize| {
-            if mesh.links().on_seam(k, side) {
-                return (breeze.velocity)(mesh.side(k, side).middle);
-            }
-            let (a, b) = (here[k].wind, here[mesh.across(k, side).0].wind);
-            std::array::from_fn(|x| 0.5 * (a[x] as f64 + b[x] as f64))
-        };
-        // m²/s of wind out through each side.
-        let through: Vec<[f32; 4]> = (0..here.len())
-            .into_par_iter()
-            .map(|k| std::array::from_fn(|side| mesh.out(k, side, beside(k, side)) as f32))
-            .collect();
-        let cells = here.len();
-        let share = |k: usize| breeze.share * breeze.often.map_or(1.0, |often| often(k));
-        // How much lighter the stirred air is than the air it returns through, over the body.
-        let weigh = |k: usize| {
-            let sky = (breeze.sky)(k);
-            if !sky.scale_height.is_finite() {
-                return [0.0, mesh.area(k)];
-            }
-            let over = (-sky.depth / sky.scale_height).exp();
-            let above = over - (-TROPOPAUSE_SCALE_HEIGHTS).exp();
-            [(1.0 - over) / above.max(1e-3) * mesh.area(k), mesh.area(k)]
-        };
-        let lighter = det_sum(cells, |k| weigh(k)[0]) / det_sum(cells, |k| weigh(k)[1]);
-        self.stirred
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(k, [depth, all])| {
-                *depth += (share(k) * (breeze.sky)(k).depth) as f32;
-                *all += share(k) as f32;
-            });
-        let (low, high) = self.air.split_at_mut(cells);
-        let (up, down) = self.swap.split_at_mut(cells);
-        low.par_iter_mut()
-            .zip(high)
-            .zip(up.par_iter_mut().zip(down))
-            .zip(self.fall.par_iter_mut())
-            .zip(here.par_iter().zip(&through))
-            .enumerate()
-            .for_each(
-                |(k, ((((low, high), (up, down)), fall), (here, through)))| {
-                    let share = share(k) as f32;
-                    *fall += share * here.fall;
-                    let lighter = lighter as f32;
-                    for ((low, high), &out) in low.iter_mut().zip(high).zip(through) {
-                        *low += share * out.max(0.0);
-                        *high += share * lighter * (-out).max(0.0);
-                    }
-                    // Air that gathers goes up, and where it parts it comes from above. Dust also
-                    // falls out of the air above by its own weight.
-                    if lighter > 0.0 {
-                        let sky = (breeze.sky)(k);
-                        let parts: f32 = through.iter().sum();
-                        let falls = mesh.area(k) * sky.settling / sky.scale_height;
-                        *up += share * (-parts).max(0.0);
-                        *down += share * (lighter * parts.max(0.0) + falls as f32);
-                    }
-                },
-            );
-        for m in 0..SAND.len() {
-            if here.par_iter().all(|h| h.drifts[m] == Drift::default()) {
-                continue;
-            }
-            let reached = mesh.carry(&through, &|k| {
-                let d = &here[k].drifts[m];
-                (floor(k).free > 0.0).then_some((d.start as f32, d.keeps))
-            });
-            let pad = |flux: &(dyn Fn(&Here) -> f64 + Sync)| {
-                let values: Vec<f32> = here.par_iter().map(|h| flux(h) as f32).collect();
-                PaddedField::new(&grid, &values)
-            };
-            let (own, more) = (pad(&|h| h.drifts[m].flux[0]), pad(&|h| h.drifts[m].flux[1]));
-            // Width of a side as the wind sees it, m, and what sand scatters on its way.
-            let passes = |k: usize, s: usize| -> f64 {
-                let out = through[k][s] as f64;
-                let facing = out / speed(beside(k, s)).max(f64::MIN_POSITIVE);
-                // A grain goes on for as long as the weather holds, over many cells or
-                // a part of one, before another wind can turn it back (F461). Passing
-                // from cell to cell already scatters grains as runs one cell long
-                // would. Longer runs scatter them to both sides of where they were.
-                // Both cells read one run and one distance between them, or sand would
-                // creep from strong winds to light ones, and to where the cube's cells
-                // are small.
-                let (length, there) = (mesh.length(k, s), mesh.across(k, s).0);
-                let pace = |k: usize| here[k].drifts[m].pace;
-                let run = 0.5 * (pace(k) + pace(there)) * breeze.spell;
-                let apart = 0.5 * (mesh.area(k) + mesh.area(there)) / length;
-                let slant = facing.abs() / length;
-                let longer = (run * slant - apart).max(0.0);
-                let scattered = 0.5 * slant * longer * length / apart;
-                // And one share of the time.
-                0.5 * (share(k) + share(there)) * (facing.max(0.0) + scattered)
-            };
-            let midway = |v: &PaddedField, k: usize, s: usize| {
-                let (c, (di, dj)) = (grid.cell(k), SIDES[s]);
-                let read = |i, j| v.get(c.face, c.i as i64 + i, c.j as i64 + j) as f64;
-                0.5 * (read(0, 0) + read(di as i64, dj as i64))
-            };
-            self.sand[m]
-                .par_iter_mut()
-                .zip(&mut self.moving[m])
-                .enumerate()
-                .for_each(|(k, (sand, moving))| {
-                    let free = floor(k).free.clamp(0.0, 1.0);
-                    if free <= 0.0 {
-                        return;
-                    }
-                    let r = reached[k] as f64;
-                    let stir = here[k].drifts[m].stir;
-                    *moving += (free * share(k) * (stir[0] + stir[1] * r)) as f32;
-                    for (s, sand) in sand.iter_mut().enumerate() {
-                        let carried = midway(&own, k, s) + midway(&more, k, s) * r;
-                        if carried != 0.0 {
-                            *sand += (free * carried * passes(k, s)) as f32;
-                        }
-                    }
-                });
-            if self.pits.is_empty() {
-                continue;
-            }
-            let full = |part: usize| pad(&|h| h.full[m][part]);
-            let (own_full, more_full) = (full(0), full(1));
-            self.brimful[m]
-                .par_iter_mut()
-                .zip(&mut self.wakes[m])
-                .zip(&self.pits)
-                .for_each(|((brimful, wakes), &k)| {
-                    let k = k as usize;
-                    let floor = floor(k);
-                    let [free, risen] = [floor.free, floor.risen].map(|f| f.clamp(0.0, 1.0));
-                    if risen <= 0.0 {
-                        return;
-                    }
-                    // Nothing moves on over a lake. What reaches its far shore once sand has
-                    // filled it comes moving.
-                    let r = if free > 0.0 { reached[k] as f64 } else { 1.0 };
-                    let wakes = &mut *wakes;
-                    let deep = (here[k].wakes[m] as f64, floor.water);
-                    for (s, brimful) in brimful.iter_mut().enumerate() {
-                        let carried = midway(&own, k, s) + midway(&more, k, s) * r;
-                        let level = midway(&own_full, k, s) + midway(&more_full, k, s) * r;
-                        // More of the wind as the sand rises out of its shelter, and more of
-                        // the time as it rises out of the water.
-                        let shelter = free * (level - carried).max(0.0);
-                        let water = (risen - free).max(0.0) * level.max(carried);
-                        if shelter + water > 0.0 {
-                            let passes = passes(k, s);
-                            *brimful += ((shelter + water) * passes) as f32;
-                            *wakes +=
-                                ((shelter * deep.0 + water * deep.0.max(deep.1)) * passes) as f32;
-                        }
-                    }
-                });
-        }
-        self.here = here;
     }
 
     /// Sand up to here, m, only fills the hollows and the water of a cell.
@@ -895,36 +719,48 @@ impl Winds {
     fn brims(&self, m: usize, all: impl Fn(usize) -> f64 + Sync) -> (Vec<[f32; 4]>, Vec<Brim>) {
         let density = self.grains[SAND[m]].density_kg_m3;
         let mut rate = self.sand[m].clone();
-        let brims = (0..self.pits.len())
-            .map(|p| {
-                let (k, more) = (self.pits[p] as usize, self.brimful[m][p]);
+        let found: Vec<([f32; 4], Brim)> = self
+            .pits
+            .par_iter()
+            .zip(&self.brimful[m])
+            .zip(&self.wakes[m])
+            .zip(&self.room)
+            .map(|(((&k, &more), &wakes), &room)| {
+                let k = k as usize;
+                let mut rate = rate[k];
                 let sum = |of: [f32; 4]| of.iter().map(|&r| r as f64).sum::<f64>();
-                let (own, beyond) = (sum(rate[k]), sum(more));
+                let (own, beyond) = (sum(rate), sum(more));
                 if beyond <= 0.0 {
-                    return self.open(m, k);
+                    return (rate, self.open(m, k));
                 }
-                let from = self.wakes[m][p] as f64 / beyond;
-                let [_, deep, laid] = self.room[p].map(|r| r as f64);
+                let from = wakes as f64 / beyond;
+                let [_, deep, laid] = room.map(|r| r as f64);
                 let to = deep.max(SHALLOW).max(from / (1.0 - GRADUAL));
                 let [from, to] = [from, to].map(|h| (h + laid) * density);
                 let full = ((all(k) - from) / (to - from)).clamp(LEAST_FULL, 1.0);
-                for (rate, more) in rate[k].iter_mut().zip(more) {
+                for (rate, more) in rate.iter_mut().zip(more) {
                     *rate += full as f32 * more;
                 }
-                let whole = sum(rate[k]);
+                let whole = sum(rate);
                 // Winds that hardly ever start a grain carry less than an f32 can hold.
                 if whole <= 0.0 {
-                    return self.open(m, k);
+                    return (rate, self.open(m, k));
                 }
-                Brim {
+                let brim = Brim {
                     from,
                     to,
                     under: (own / whole).max(1e-9),
                     over: beyond / whole,
                     heap: self.heap(k) * density,
-                }
+                };
+                (rate, brim)
             })
             .collect();
+        let brims = self.pits.iter().zip(found).map(|(&k, (new, brim))| {
+            rate[k as usize] = new;
+            brim
+        });
+        let brims = brims.collect();
         (rate, brims)
     }
 
@@ -1004,7 +840,6 @@ impl Winds {
                     levels[k] * rate[k].iter().map(|&r| r as f64).sum::<f64>()
                 });
         }
-
         let dusty = [&start[DUST], &load.airborne, &load.aloft];
         if dusty
             .into_iter()
@@ -1768,6 +1603,218 @@ pub(crate) mod tests {
             }
         }
         assert!(seen > 1000);
+    }
+
+    /// A wind that blows twice for half the time is one wind, and the air is stirred as deep as it
+    /// is on the mean of all its winds, each counted as often as it blows.
+    #[test]
+    fn winds_add_up_by_the_time_they_blow() {
+        let grid = CubeSphere::new(24);
+        let relief = bowl(grid);
+        let wind = |d| around([0.3, -0.5, 0.8])(d).map(|v| 13.0 * v);
+        let often = |k: usize| if k.is_multiple_of(3) { 0.25 } else { 1.0 };
+        let sky = |depth: f64| sandy().under(earth(), depth).unwrap();
+        let (shallow, deep) = (|_: usize| sky(400.0), |_: usize| sky(1200.0));
+        let centres = |_: usize, d| wind(d);
+        let steady = |_: usize| 1.0;
+        let breeze = Breeze {
+            share: 0.6,
+            often: Some(&often),
+            time: YEAR,
+            spell: 0.0,
+            velocity: &wind,
+            centres: &centres,
+            sky: &shallow,
+        };
+        let year = |breezes: &[Breeze]| {
+            let drag = drag_of(LAND_ROUGHNESS);
+            Winds::new(&relief, R, sandy(), breezes, drag, &|_| 1.0)
+        };
+        let half = || Breeze {
+            share: 0.3,
+            ..breeze
+        };
+        let twice = year(&[half(), half()]);
+        // Another wind, over all the ground half as long as the first, stirs three times as deep.
+        let more = Breeze {
+            often: Some(&steady),
+            sky: &deep,
+            ..half()
+        };
+        let both = year(&[half(), more]);
+        let once = year(&[breeze]);
+        let alike = |a: f32, b: f32| assert!((a - b).abs() <= 2e-6 * a.abs(), "{a} {b}");
+        for k in 0..grid.cell_count() {
+            alike(once.fall[k], twice.fall[k]);
+            alike(once.swap[k], twice.swap[k]);
+            alike(once.moving[0][k], twice.moving[0][k]);
+            for s in 0..4 {
+                alike(once.air[k][s], twice.air[k][s]);
+                alike(once.sand[0][k][s], twice.sand[0][k][s]);
+            }
+        }
+        for k in 0..grid.cell_count() {
+            let mean = (often(k) * 400.0 + 1200.0) / (often(k) + 1.0);
+            assert!((both.heap(k) / once.heap(k) / (mean / 400.0) - 1.0).abs() < 1e-5);
+        }
+    }
+
+    /// A wind that blows for a moment is less likely to have a gust that starts sand than one that
+    /// blows all year.
+    #[test]
+    fn sand_starts_the_more_surely_the_longer_it_blows() {
+        let grid = CubeSphere::new(32);
+        let level = Relief::new(&Field::filled(grid, 0.0), R);
+        let drag = drag_of(LAND_ROUGHNESS);
+        let sky = under(earth())(0);
+        let light = 0.62 * sky.limits[0].start / drag.sqrt();
+        let wind = |d| around([0.0, 0.0, 1.0])(d).map(|v| v * light);
+        let moved = |often: f64| {
+            let breeze = Breeze {
+                share: 1.0,
+                often: Some(&|_| often),
+                time: YEAR,
+                spell: 0.0,
+                velocity: &wind,
+                centres: &|_, d| wind(d),
+                sky: &|_| sky,
+            };
+            let winds = Winds::new(&level, R, sandy(), &[breeze], drag, &|_| 1.0);
+            winds.moving[0].iter().map(|&q| q as f64).sum::<f64>() / often
+        };
+        let (year, moment) = (moved(1.0), moved(1e-6));
+        assert!(moment < 0.8 * year, "{moment} {year}");
+    }
+
+    /// Each side passes what the wind carries midway between its two cells, over every edge of
+    /// the cube and at the margins of ground where sand moves, for all the sands at once.
+    #[test]
+    fn a_side_passes_the_mean_of_what_its_two_cells_carry() {
+        let grid = CubeSphere::new(32);
+        let height = |d: [f64; 3]| 3000.0 * (7.0 * d[0]).sin() * (5.0 * d[1] + 3.0 * d[2]).cos();
+        let relief = Relief::new(&Field::from_fn(grid, |_, d| height(d) as f32), R);
+        let turn = around([0.3, -0.5, 0.8]);
+        // Strong in one belt and hardly there in the next.
+        let wind = |d: [f64; 3]| turn(d).map(|v| v * 14.0 * (4.0 * d[1]).sin().powi(8));
+        let often = |k: usize| 0.2 + 0.1 * (k % 7) as f64;
+        let sky = under(earth())(0);
+        let spell = 3e4;
+        let breeze = Breeze {
+            share: 0.4,
+            often: Some(&often),
+            time: YEAR,
+            spell,
+            velocity: &wind,
+            centres: &|_, d| wind(d),
+            sky: &|_| sky,
+        };
+        let drag = drag_of(LAND_ROUGHNESS);
+        let free = |k: usize| if k.is_multiple_of(11) { 0.0 } else { 0.5 };
+        let winds = Winds::new(&relief, R, sandy(), &[breeze], drag, &free);
+        let mesh = winds.mesh();
+        let (mut still, mut moving, mut margin) = (0, 0, 0);
+        let (mut filled, mut scatters) = (0, 0);
+        for (m, class) in SAND.into_iter().enumerate() {
+            let (grain, limits) = (winds.grains[class], sky.limits[m]);
+            // What each cell's own wind does, and what passes there once its hollow is full.
+            let found: Vec<(Drift, [f64; 2])> = (0..grid.cell_count())
+                .map(|k| {
+                    // Ground that holds its grains sends none.
+                    if free(k) == 0.0 {
+                        return (Drift::default(), [0.0; 2]);
+                    }
+                    let v = wind(grid.center(grid.cell(k)));
+                    let speed = dot(v, v).sqrt();
+                    let at = relief.exposure(k, v);
+                    let drift = |stress: f64, climb: f64| {
+                        let blow = Blow::new(speed * (drag * stress).sqrt(), drag, 0.0, climb);
+                        grain.drift(&sky.air, limits, blow.lasting(YEAR * often(k), drag))
+                    };
+                    let (own, level) = (drift(at.stress, at.climb), drift(1.0, 0.0));
+                    let [_, deep] = relief.room(k);
+                    let deep = if deep > SHALLOW { deep } else { 0.0 };
+                    let hollow = deep / (deep + 1.0);
+                    let full = [0, 1].map(|n| {
+                        let (own, level) = (own.flux[n], level.flux[n]);
+                        own + hollow * (level - own).max(0.0)
+                    });
+                    (own, full)
+                })
+                .collect();
+            let pad = |of: fn(&(Drift, [f64; 2])) -> f64| {
+                let values: Vec<f32> = found.iter().map(|d| of(d) as f32).collect();
+                PaddedField::new(&grid, &values)
+            };
+            let own = [pad(|d| d.0.flux[0]), pad(|d| d.0.flux[1])];
+            let full = [pad(|d| d.1[0]), pad(|d| d.1[1])];
+            for (k, (drift, _)) in found.iter().enumerate() {
+                let c = grid.cell(k);
+                for (s, (di, dj)) in SIDES.into_iter().enumerate() {
+                    let side = mesh.side(k, s);
+                    let (there, _) = mesh.across(k, s);
+                    let v = if mesh.links().on_seam(k, s) {
+                        wind(side.middle)
+                    } else {
+                        let [a, b] = [k, there].map(|k| wind(grid.center(grid.cell(k))));
+                        std::array::from_fn(|x| 0.5 * (a[x] + b[x]))
+                    };
+                    let speed = dot(v, v).sqrt().max(1e-30);
+                    let facing = dot(v, side.normal) * side.length / speed;
+                    // The longer grains run on, the more of them cross either way.
+                    let run = 0.5 * (drift.pace + found[there].0.pace) * spell;
+                    let apart = 0.5 * (mesh.area(k) + mesh.area(there)) / side.length;
+                    let slant = facing.abs() / side.length;
+                    let longer = (run * slant - apart).max(0.0);
+                    let scattered = 0.5 * slant * longer * side.length / apart;
+                    let time = 0.5 * 0.4 * (often(k) + often(there));
+                    let passes = free(k) * time * (facing.max(0.0) + scattered);
+                    // The odds that moving sand arrives lie between none and one, and what
+                    // passes between what it is at these two.
+                    let midway = |of: &[PaddedField; 2], odds: f64| {
+                        let [a, b] = [0, 1].map(|part| {
+                            let read = |i: i32, j: i32| {
+                                let (i, j) = ((c.i as i32 + i) as i64, (c.j as i32 + j) as i64);
+                                of[part].get(c.face, i, j) as f64
+                            };
+                            0.5 * (read(0, 0) + read(di, dj))
+                        });
+                        a + b * odds
+                    };
+                    let within = |found: f64, of: &dyn Fn(f64) -> f64, what: &str| {
+                        let [a, b] = [0.0, 1.0].map(|odds| passes * of(odds));
+                        // Against the wind only what scatters passes, a small difference.
+                        let all =
+                            free(k) * time * (facing.abs() + scattered) * of(0.0).max(of(1.0));
+                        let slack = 1e-5 * all + 1e-12;
+                        assert!(
+                            found >= a.min(b) - slack && found <= a.max(b) + slack,
+                            "{what} {k} {s} {m}: {found} beside {a} and {b}"
+                        );
+                    };
+                    within(
+                        winds.sand[m][k][s] as f64,
+                        &|odds| midway(&own, odds),
+                        "own",
+                    );
+                    scatters += usize::from(scattered > 0.0 && winds.sand[m][k][s] > 0.0);
+                    if let Some(pit) = (winds.hollow[k] as usize).checked_sub(1) {
+                        let more = |odds: f64| (midway(&full, odds) - midway(&own, odds)).max(0.0);
+                        within(winds.brimful[m][pit][s] as f64, &more, "full");
+                        filled += usize::from(winds.brimful[m][pit][s] > 0.0);
+                    }
+                    match (drift.flux != [0.0; 2], midway(&own, 1.0) > 0.0) {
+                        (true, _) => moving += 1,
+                        (false, true) if passes > 0.0 => margin += 1,
+                        _ => still += 1,
+                    }
+                }
+            }
+        }
+        assert!(filled > 1000 && scatters > 1000, "{filled} {scatters}");
+        assert!(
+            still > 5000 && moving > 5000 && margin > 50,
+            "{still} {moving} {margin}"
+        );
     }
 
     /// F469. Sand that already lay in a hollow when the wind was found takes none of the room
@@ -2570,10 +2617,22 @@ pub(crate) mod tests {
             d[1].atan2(d[0])
         };
         let run = |calm: bool| {
-            mesh.carry(&through, &|k| {
-                let start = f32::from(u8::from(east(k).abs() < 0.2));
-                Some((start, !(calm && (east(k) - 1.5).abs() < 0.3)))
-            })
+            let reach = mesh.carry(&through, [true, false, false], &|k| {
+                // One cell in two starts sand, which does for all of its stretch.
+                let starts = east(k).abs() < 0.2 && k.is_multiple_of(2);
+                let start = if starts { 100.0 } else { 0.0 };
+                let keeps = !(calm && (east(k) - 1.5).abs() < 0.3);
+                Some(([start, 0.0, 0.0], [keeps, false, false]))
+            });
+            // Where a whole stretch has the same odds they need no reading, and come out alike.
+            let (even, all) = reach.odds[0].as_ref().unwrap();
+            assert!(even.iter().any(|e| e.is_nan()) && even.iter().any(|&e| e > 0.9));
+            let odds: Vec<f32> = (0..n).map(|k| reach.at(k, 0)).collect();
+            for (k, &odds) in odds.iter().enumerate() {
+                let read = sample_bilinear(&reach.grid, all, grid.center(grid.cell(k)));
+                assert_eq!(odds, read, "{k}");
+            }
+            odds
         };
         let (open, cut) = (run(false), run(true));
         for k in 0..n {

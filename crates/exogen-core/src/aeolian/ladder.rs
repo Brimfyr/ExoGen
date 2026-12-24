@@ -112,6 +112,7 @@ impl Links {
         (q, (side + 2) % 4)
     }
 
+    #[cfg(test)]
     pub fn on_seam(&self, k: usize, side: usize) -> bool {
         let f = self.face;
         let r = k % (f * f);
@@ -162,12 +163,13 @@ impl Links {
     /// [`Law::keeps`]. `now(cell, level, arrivals)` then takes the place of its level.
     ///
     /// Blocks of lines run side by side, two to a face, each reading the others as they
-    /// stood before, so threads cannot change the answer.
+    /// stood before, so threads cannot change the answer. `passes` names the ways to go: along
+    /// columns or rows, and back or up.
     pub fn sweep<R: Copy + Into<f64> + Sync, C: Copy + Send + Sync>(
         &self,
         rooms: &mut [Room<C>],
         (rate, swap): (&[[R; 4]], &[R]),
-        levels: &mut [f64],
+        (levels, passes): (&mut [f64], &[(bool, bool)]),
         cell: impl Fn(usize) -> C + Sync,
         near: impl Fn(&C, f64) -> (f64, f64) + Sync,
         now: impl Fn(&C, f64, f64) -> f64 + Sync,
@@ -176,7 +178,7 @@ impl Links {
         let more = BEYOND.min(f);
         let r = |k: usize, side: usize| -> f64 { rate[k][side].into() };
         let layered = !swap.is_empty();
-        for (columns, back) in [(false, false), (true, false), (false, true), (true, true)] {
+        for &(columns, back) in passes {
             // The sides of a cell towards the end of its line, its start, and the lines after
             // and before it.
             let sides = if columns { [1, 3, 0, 2] } else { [0, 2, 1, 3] };
@@ -375,6 +377,11 @@ impl Links {
     }
 }
 
+/// The passes of a sweep: up along the rows and the columns, and back down.
+const UP: [(bool, bool); 2] = [(false, false), (true, false)];
+const DOWN: [(bool, bool); 2] = [(false, true), (true, true)];
+const ALL: [(bool, bool); 4] = [UP[0], UP[1], DOWN[0], DOWN[1]];
+
 /// Lines fetched at a time.
 const STRIP: usize = 16;
 
@@ -527,6 +534,9 @@ pub(super) trait Law: Sync {
 /// Cells one thread takes at least.
 const LEAST: usize = 4096;
 
+/// Parts of the grid the search goes over to see whether it is done.
+const PARTS: usize = 12;
+
 /// Cells a line runs on into the next face.
 const BEYOND: usize = 8;
 
@@ -617,18 +627,18 @@ impl Ladder {
                 })
             })
             .collect();
+        let part = |of: &(dyn Fn(usize) -> f64 + Sync)| -> Vec<f64> {
+            let all = (0..groups.len()).into_par_iter().with_min_len(LEAST);
+            all.map(of).collect()
+        };
         Rung {
-            out: rate
-                .iter()
-                .zip(&groups)
-                .map(|(r, g)| r.iter().sum::<f64>() + g.0 + g.3)
-                .collect(),
-            keeps: groups.iter().map(|g| g.0).collect(),
-            gives: groups.iter().map(|g| g.1).collect(),
+            out: part(&|k| rate[k].iter().sum::<f64>() + groups[k].0 + groups[k].3),
+            keeps: part(&|k| groups[k].0),
+            gives: part(&|k| groups[k].1),
             swap: if swap.is_empty() {
                 Vec::new()
             } else {
-                groups.iter().map(|g| g.3).collect()
+                part(&|k| groups[k].3)
             },
             rate,
         }
@@ -719,13 +729,14 @@ impl Ladder {
             return Self::solve(links, on);
         }
         let sent = (&on.rate[..], &on.swap[..]);
-        links.sweep(&mut rooms[rung], sent, &mut by, cell, near, law);
-        // Twice round the coarser grids, which cost little.
+        links.sweep(&mut rooms[rung], sent, (&mut by, &UP), cell, near, law);
+        // Twice round the coarser grids, which cost little. Half a sweep between them does as
+        // well as a whole one.
         for _ in 0..2 {
             let next = self.gather(rung, sent, &by, |k, _| (on.keeps[k], on.gives[k]));
             let above = self.raise(rooms, rung + 1, &next);
             self.spread(rung, &mut by, &above, |_, level, by| level * by);
-            links.sweep(&mut rooms[rung], sent, &mut by, cell, near, law);
+            links.sweep(&mut rooms[rung], sent, (&mut by, &DOWN), cell, near, law);
         }
         by
     }
@@ -759,7 +770,9 @@ impl Ladder {
             let twin = links.twin(k);
             aside + swap[twin] as f64 * levels[twin]
         };
-        // From no transport at all, so that a search cut short has only moved too little.
+        // From no transport at all, so that a search cut short has only moved too little. Starting
+        // where the last step's search ended, it is sooner within the limit but further out where
+        // sand lies in thin films, and a tenth of the Earth-like's dust fell elsewhere (M126).
         let mut levels: Vec<f64> = (0..n)
             .into_par_iter()
             .map(|k| L::level(&law.cell(k), 0.0))
@@ -774,7 +787,7 @@ impl Ladder {
             links.sweep(
                 &mut rooms,
                 (rate, swap),
-                &mut levels,
+                (&mut levels, &ALL),
                 |k| law.cell(k),
                 L::keeps,
                 |cell, _, arrives| L::level(cell, arrives),
@@ -786,7 +799,7 @@ impl Ladder {
             // level it would take next, beyond what it does now. A straight line through its
             // law will not do for that. Where a little more sand brings the wind back, such a
             // line can be out by more than all the sand there is.
-            let left = det_sum(n, |k| {
+            let wrong = |k: usize| {
                 let cell = law.cell(k);
                 let (now, next) = (levels[k], L::level(&cell, arrives(&levels, k)));
                 let kept = |level: f64| {
@@ -794,7 +807,16 @@ impl Ladder {
                     keeps * level - gives
                 };
                 (kept(next) - kept(now) + sum(k) * (next - now)).abs()
-            });
+            };
+            // Part by part, for early on the first is enough to say that it goes on.
+            let mut left = 0.0;
+            for part in 0..PARTS {
+                let [from, to] = [part, part + 1].map(|part| part * n / PARTS);
+                left += det_sum(to - from, |k| wrong(from + k));
+                if left > close * whole && rounds < limit {
+                    break;
+                }
+            }
             short = if whole > 0.0 { left / whole } else { 0.0 };
             if short <= close || rounds == limit {
                 break;
