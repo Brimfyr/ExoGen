@@ -2018,10 +2018,10 @@ pub(crate) mod tests {
         sound(&load);
         unchanged(start, load.total(winds.mesh()));
         let (mut over, mut full, mut deepest) = (0.0f64, 0.0f64, 0.0f64);
-        for k in 0..grid.cell_count() {
+        for (k, bed) in load.bed[1].iter().enumerate() {
             let (x, y) = crest(grid.center(grid.cell(k)));
             if y.abs() < 0.3 && x.abs() < 10.0 {
-                let (deep, room) = (load.bed[1][k] / 2650.0, relief.room(k)[1]);
+                let (deep, room) = (bed / 2650.0, relief.room(k)[1]);
                 deepest = deepest.max(deep);
                 over = over.max(deep - room);
                 if room > 300.0 {
@@ -2364,9 +2364,9 @@ pub(crate) mod tests {
             sound(&load);
             unchanged(start, load.total(winds.mesh()));
             let (mut kg, mut area) = (0.0, 0.0);
-            for k in 0..n {
+            for (k, bed) in load.bed[DUST].iter().enumerate() {
                 if grid.center(grid.cell(k))[2].abs() < 0.05 {
-                    kg += load.bed[DUST][k] * winds.mesh().area(k);
+                    kg += bed * winds.mesh().area(k);
                     area += winds.mesh().area(k);
                 }
             }
