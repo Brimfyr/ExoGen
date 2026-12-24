@@ -2949,15 +2949,31 @@ pub fn atmosphere_oxidant_availability(c: &Ctx) -> Value {
 }
 
 pub fn atmosphere_haze_production(c: &Ctx) -> Value {
-    let xuv = c.f64("star.xuv_relative");
-    let p_bar = c.f64("atmosphere.surface_pressure") / 1e5;
-    let tholin = crate::radiation::tholin_production(
-        c.map_get("atmosphere.composition", "CH4"),
-        xuv,
+    use crate::aeolian::haze::{KINDS, Light, molecules_over};
+    let share = |gas| c.map_get("atmosphere.composition", gas);
+    let over = molecules_over(
         c.f64("atmosphere.surface_pressure"),
+        c.f64("body.gravity"),
+        physics::mean_molecular_mass(c.map("atmosphere.composition")),
     );
-    let sulfuric = c.map_get("atmosphere.composition", "SO2") * xuv * 50.0 * p_bar.min(2.0);
-    (tholin + sulfuric).into()
+    let formed = KINDS.iter().map(|kind| {
+        let light = match kind.light {
+            Light::Extreme => c.f64("star.xuv_relative"),
+            Light::Under(um) => {
+                c.f64("orbit.insolation") * physics::blackbody_share_below(um, c.f64("star.teff"))
+            }
+        };
+        let oxygen = share("CO2") + share("O2");
+        let formed = kind.forms(share(kind.gas), oxygen, over, light);
+        (kind.gas.to_string(), formed)
+    });
+    Value::Map(formed.collect())
+}
+
+pub fn atmosphere_haze_span(c: &Ctx) -> Value {
+    let age = c.f64("body.age");
+    let all = crate::aeolian::haze::KINDS.iter();
+    Value::Map(all.map(|kind| (kind.gas.to_string(), age)).collect())
 }
 
 pub fn atmosphere_crater_cutoff_diameter(c: &Ctx) -> Value {

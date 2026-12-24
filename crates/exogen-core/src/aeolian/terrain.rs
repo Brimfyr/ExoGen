@@ -14,6 +14,9 @@
 //! derivative at each cell, and those serve a wind from any direction.
 //!
 //! The second part looks upwind from each cell for the steepest line up to higher ground.
+//!
+//! The same search finds how much room there is for sand (F469). It gathers in sheltered air,
+//! and as it fills the shelter it comes back into the wind.
 
 use crate::fields::Field;
 use crate::geom::{angle_between, dot, local_basis, offset};
@@ -24,7 +27,7 @@ use std::f64::consts::{PI, TAU};
 
 /// Kroy et al. (2002), for a hill 10^5 to 10^6 times as long as the ground is rough. With
 /// the engine's 1 cm land that is 1 to 10 km. Both change only as a logarithm beyond it.
-const RISE: f64 = 4.0;
+pub const RISE: f64 = 4.0;
 const LEAD: f64 = 0.25;
 
 /// Flow leaves a slope steeper than 14° and meets level ground again about six heights
@@ -32,6 +35,10 @@ const LEAD: f64 = 0.25;
 /// slope of 1/4 where the pocket begins and 1/6 where it ends.
 const SEPARATION: f64 = 0.25;
 const REATTACHMENT: f64 = 1.0 / 6.0;
+
+/// F469. Ground that rises more gently than this changes the wind's stress by less than a tenth
+/// (RISE times it), so sand heaped to such a slope below higher ground is as good as level.
+const LEVEL: f64 = 1.0 / 40.0;
 
 /// Directions searched from each cell. A rise that still shelters at distance x is at least
 /// x/6 high. At the angle of repose its foot is over x/2 wide, more than the 0.39 x between
@@ -57,6 +64,10 @@ struct Local {
 pub struct Exposure {
     pub stress: f64,
     pub climb: f64,
+    /// How deep in the still pocket behind higher ground: 0 outside it, 1 in the midst. And the
+    /// stress if there were no such pocket.
+    pub still: f64,
+    pub open: f64,
 }
 
 /// One finished surface, read by every wind that crosses it.
@@ -64,6 +75,9 @@ pub struct Relief {
     grid: CubeSphere,
     local: Vec<Local>,
     lee: Vec<[f32; RAYS]>,
+    /// How much sand each cell can take, m, before no still pocket behind higher ground
+    /// reaches it, and before it is as good as level.
+    room: Vec<[f32; 2]>,
 }
 
 /// Gradient and second derivatives by least squares through the eight neighbours at their
@@ -402,6 +416,7 @@ impl Relief {
             let rings = summits.about(k);
             let mut horizons = [0.0f32; RAYS];
             let mut raised = 0.0f64;
+            let (mut pocket, mut level) = (0.0f64, 0.0f64);
             for (r, horizon) in horizons.iter_mut().enumerate() {
                 let azimuth = TAU * r as f64 / RAYS as f64;
                 let rise = |x: f64| {
@@ -411,25 +426,38 @@ impl Relief {
                 let step = |x: f64| (0.5 * cell).max(x / 8.0);
                 let slope = |x: f64, rise: f64| rise / (x * radius);
                 let above = |x: f64, rise: f64| rise - SEPARATION * x * radius;
+                let brim = |x: f64, rise: f64| rise - LEVEL * x * radius;
+                let met = |x: f64, rise: f64| rise - REATTACHMENT * x * radius;
+                let mut calm = (0.0f64, cell);
                 let mut steepest = (0.0f64, cell);
                 let mut highest = (0.0f64, cell);
                 let mut x = cell;
                 let (mut ring, mut edge) = (0, summits.inner);
                 // Beyond this no summit is high enough to matter.
-                while top - h > steepest.0.max(REATTACHMENT) * x * radius && x < PI / 2.0 {
+                while (top - h > steepest.0.max(REATTACHMENT) * x * radius
+                    || brim(x, top - h) > level)
+                    && x < PI / 2.0
+                {
                     while x >= edge && ring + 1 < RINGS {
                         ring += 1;
                         edge *= 2.0;
                     }
                     let most = rings[ring] as f64 - h;
-                    if slope(x, most) <= steepest.0 && above(x, most) <= highest.0 {
+                    if slope(x, most) <= steepest.0
+                        && above(x, most) <= highest.0
+                        && brim(x, most) <= level
+                        && met(x, most) <= calm.0
+                    {
                         x += step(x);
                         continue;
                     }
                     let up = rise(x);
-                    for (best, value) in
-                        [(&mut steepest, slope(x, up)), (&mut highest, above(x, up))]
-                    {
+                    level = level.max(brim(x, up));
+                    for (best, value) in [
+                        (&mut steepest, slope(x, up)),
+                        (&mut highest, above(x, up)),
+                        (&mut calm, met(x, up)),
+                    ] {
                         if value > best.0 {
                             *best = (value, x);
                         }
@@ -457,15 +485,20 @@ impl Relief {
                 if highest.0 > 0.0 {
                     raised = raised.max(close_in(highest, &above));
                 }
+                if calm.0 > 0.0 {
+                    pocket = pocket.max(close_in(calm, &met));
+                }
                 *horizon = steepest.0 as f32;
             }
-            (horizons, raised as f32)
+            (horizons, raised as f32, [pocket as f32, level as f32])
         };
         let seen: Vec<_> = (0..grid.cell_count()).into_par_iter().map(search).collect();
         let mut lift = Field::<f32>::new(grid);
         let mut lee = Vec::new();
         let mut rows = vec![0u32; seen.len()];
-        for (k, (horizons, raised)) in seen.iter().enumerate() {
+        let mut room = vec![[0.0f32; 2]; seen.len()];
+        for (k, (horizons, raised, deep)) in seen.iter().enumerate() {
+            room[k] = *deep;
             lift.as_mut_slice()[k] = *raised;
             if horizons.iter().any(|&h| h as f64 > REATTACHMENT) {
                 lee.push(*horizons);
@@ -506,7 +539,18 @@ impl Relief {
                 }
             })
             .collect();
-        Self { grid, local, lee }
+        Self {
+            grid,
+            local,
+            lee,
+            room,
+        }
+    }
+
+    /// How much a cell can fill, m, before no still pocket reaches it, and before it is as good
+    /// as level with its surroundings.
+    pub fn room(&self, k: usize) -> [f64; 2] {
+        self.room[k].map(|r| r as f64)
     }
 
     pub fn grid(&self) -> CubeSphere {
@@ -523,6 +567,8 @@ impl Relief {
             return Exposure {
                 stress: 1.0,
                 climb: 0.0,
+                still: 0.0,
+                open: 1.0,
             };
         }
         let (x, y) = (x / speed, y / speed);
@@ -543,6 +589,8 @@ impl Relief {
         Exposure {
             stress: open * (1.0 - still),
             climb: along(local.slope),
+            still,
+            open,
         }
     }
 }
@@ -582,6 +630,61 @@ pub(crate) mod tests {
                 assert_eq!((seen.stress, seen.climb), (1.0, 0.0));
             }
         }
+    }
+
+    /// F469. A bowl has room up to its rim, less what lies at a gentle slope below it. So has a
+    /// trench, though both its ends are open. A summit has none. Only a steep ridge has still
+    /// pockets beside it, up to where the wind over its crest comes down again.
+    #[test]
+    fn ground_has_room_up_to_what_stands_over_it() {
+        let grid = CubeSphere::new(96);
+        let on = |f: u32, height: &(dyn Fn([f64; 3]) -> f64 + Sync)| {
+            Relief::new(
+                &Field::from_fn(CubeSphere::new(f), |_, d| height(d) as f32),
+                R,
+            )
+        };
+        let of = |height: &(dyn Fn([f64; 3]) -> f64 + Sync)| on(96, height);
+        let both = |relief: &Relief, d: [f64; 3]| {
+            relief.room(relief.grid.index(relief.grid.locate(normalize(d)).0))
+        };
+        let at = |relief: &Relief, d: [f64; 3]| both(relief, d)[1];
+        let hole = |d: [f64; 3]| crater(angle_between(d, [1.0, 0.0, 0.0]) * R, 25e3, 4000.0);
+        let bowl = of(&hole);
+        // A sharp rim comes out low, for the search steps by an eighth of the distance.
+        let expected = 4000.0 - 25e3 / 40.0;
+        let short = [96, 192, 384].map(|f| 1.0 - at(&on(f, &hole), [1.0, 0.0, 0.0]) / expected);
+        println!("short of the rim by {short:?}");
+        assert!(
+            short[0] < 0.12 && short[2] < 0.07 && short[2] >= 0.0,
+            "{short:?}"
+        );
+        assert!(short[2] < short[1] && short[1] < short[0], "{short:?}");
+        // Outside, the rim's own flank falls away.
+        assert!(at(&bowl, [1.0, 0.3, 0.0]) < 20.0);
+        let slope = of(&|d| 0.1 * R * d[2]);
+        assert!((0..grid.cell_count()).all(|k| slope.room(k)[0] == 0.0));
+        let summit = of(&|d| -hole(d));
+        assert!(at(&summit, [1.0, 0.0, 0.0]) < 1.0);
+        let trench = of(&|d| -2000.0 * (-(d[2] * R / 8e3).powi(2)).exp());
+        let floor = at(&trench, [0.3, 1.0, 0.0]);
+        assert!((1300.0..2000.0).contains(&floor), "{floor}");
+        // Beside a steep ridge there is room up to where the wind over it comes down again. Its
+        // foot is open on the other side.
+        let ridge = on(384, &|d| 3000.0 * (-(d[2] * R / 3e3).powi(2)).exp());
+        let beside = |km: f64| both(&ridge, [0.3, 1.0, 1.044 * km * 1e3 / R])[0];
+        for km in [7.0, 9.0, 12.0] {
+            let expected = 3000.0 - km * 1e3 / 6.0;
+            let found = beside(km);
+            println!("{km} km beside the ridge {found} m of room, {expected} at most");
+            assert!(
+                (0.8 * expected..1.05 * expected).contains(&found),
+                "{found}"
+            );
+        }
+        assert!(beside(20.0) < 20.0 && beside(0.0) < 20.0);
+        let far = at(&ridge, [0.3, 1.0, 1.044 * 20e3 / R]);
+        assert!((2250.0..2550.0).contains(&far), "{far}");
     }
 
     /// Smoothing by the same variance every way lowers a harmonic of degree l by

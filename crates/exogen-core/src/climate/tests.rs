@@ -1064,6 +1064,77 @@ fn print_titan_s_year() {
     println!("methane: {:?}", again.water.as_ref().map(|m| m.summary()));
 }
 
+/// Diagnostic: the year's wind by latitude and season: the latitudes' mean eastward and
+/// northward wind, m/s, their places' mean speed, and the air's temperature, with the
+/// thermal equator and the cell's reach. Any preset by EXOGEN_DIAG_BODY, comma separated.
+#[test]
+#[ignore = "diagnostic: the year's wind by latitude and season"]
+fn print_the_winds_by_season() {
+    let bodies = std::env::var("EXOGEN_DIAG_BODY").unwrap_or_else(|_| "Mars,Titan".into());
+    for body in bodies.split(',') {
+        let y = Year::of(body);
+        let again = y.again();
+        let cycle = &again.cycle;
+        let Some(wind) = cycle.wind.as_ref() else {
+            println!("{body}: no wind");
+            continue;
+        };
+        let (n_lat, n_lon) = wind.layout;
+        let n = n_lat * n_lon;
+        let seasons = 12usize;
+        println!(
+            "{body}: layout {n_lat} x {n_lon}, {} steps, reach {:.1} deg, {:?}",
+            wind.steps,
+            crate::wind::Air::from_graph(&y.graph).reach.to_degrees(),
+            wind.summary()
+        );
+        let of = |f: &dyn Fn(usize) -> f64, s: usize| {
+            let (mut sum, mut count) = (0.0, 0.0);
+            for k in (0..wind.steps).filter(|k| k * seasons / wind.steps == s) {
+                sum += f(k);
+                count += 1.0;
+            }
+            sum / f64::max(count, 1.0)
+        };
+        let line = |name: &str, f: &dyn Fn(usize) -> f64, d: usize| {
+            let v: Vec<String> = (0..seasons)
+                .map(|s| format!("{:7.*}", d, of(f, s)))
+                .collect();
+            println!("{name} {}", v.join(""));
+        };
+        line("equator deg", &|k| wind.equator[k].to_degrees(), 1);
+        line("north end  ", &|k| wind.ridges[k].0.to_degrees(), 1);
+        line("south end  ", &|k| wind.ridges[k].1.to_degrees(), 1);
+        line("speed U    ", &|k| wind.speed[k], 3);
+        let tilts = cycle.air.len() as f64;
+        for (name, d) in [("east", 3), ("north", 3), ("speed", 3), ("air K", 1)] {
+            println!("{name}");
+            for i in (0..n_lat).rev() {
+                let lat = -90.0 + 180.0 * i as f64 / (n_lat - 1) as f64;
+                let row = |f: &dyn Fn(usize) -> f64| {
+                    (0..n_lon).map(|j| f(i * n_lon + j)).sum::<f64>() / n_lon as f64
+                };
+                line(
+                    &format!("{lat:+6.1}     "),
+                    &|k| {
+                        row(&|p| {
+                            let (u, v) =
+                                (wind.east[k * n + p] as f64, wind.north[k * n + p] as f64);
+                            match name {
+                                "east" => u,
+                                "north" => v,
+                                "speed" => u.hypot(v),
+                                _ => cycle.air.iter().map(|a| a[k * n + p]).sum::<f64>() / tilts,
+                            }
+                        })
+                    },
+                    d,
+                );
+            }
+        }
+    }
+}
+
 /// Diagnostic: Titan's methane through its year at its own wind, by latitude and season:
 /// its rain, its columns' saturation and its ground's temperature in each eighth of its
 /// year; and the year's means of its column, its saturated column, its evaporation, its

@@ -10,9 +10,11 @@
 //! (F461).
 
 pub mod day;
+pub mod haze;
 mod ladder;
 pub mod pass;
 pub mod saltation;
+pub mod storms;
 pub mod supply;
 pub mod terrain;
 pub mod transport;

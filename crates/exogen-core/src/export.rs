@@ -2503,6 +2503,9 @@ pub fn export(
             ("wind_pass_fine_sand_carried_kg", w.carried[0]),
             ("wind_pass_coarse_sand_carried_kg", w.carried[1]),
             ("wind_pass_dust_raised_kg", w.raised),
+            ("wind_pass_haze_sand_kg", w.sorted[3]),
+            ("wind_pass_haze_sand_carried_kg", w.carried[2]),
+            ("wind_pass_thickest_haze_sand_m", w.deepest[2]),
             ("wind_pass_thickest_dust_m", w.deepest[0]),
             ("wind_pass_thickest_sand_m", w.deepest[1]),
             ("wind_pass_slumped_m3", w.slumped_m3),
@@ -2876,7 +2879,7 @@ fn export_grains(
 ) -> Result<BTreeMap<String, f64>, ExportError> {
     use rayon::prelude::*;
 
-    const CHANNELS: [(&str, &str); 11] = [
+    const CHANNELS: [(&str, &str); 12] = [
         ("deposited_dust", "source, segregated surface dust"),
         ("deposited_sand", "source, sand sorted by the wind"),
         ("sediment", "source, fines and sand within loose regolith"),
@@ -2891,6 +2894,7 @@ fn export_grains(
         ("frozen", "held by caps, seasonal ice or frozen pores"),
         ("submerged", "under the sea or a lake"),
         ("buried", "below the active layer"),
+        ("haze_sand", "sand made of haze, apart from the others"),
     ];
     const CHUNK: usize = 4096;
     let grid = out.grid;
@@ -2903,7 +2907,10 @@ fn export_grains(
             for (offset, cell) in cells.iter_mut().enumerate() {
                 let k = block * CHUNK + offset;
                 let area = grid.cell_area(grid.cell(k)) * radius * radius;
-                let budget = out.grain_column(k).budget();
+                let mut budget = [0.0; CHANNELS.len()];
+                let [own @ .., haze] = &mut budget;
+                own.copy_from_slice(&out.grain_column(k).budget());
+                *haze = out.layers.haze.as_slice()[k] as f64 * crate::aeolian::haze::DENSITY;
                 for (total, value) in sum.iter_mut().zip(budget) {
                     *total += area * value;
                 }
@@ -2943,7 +2950,7 @@ fn export_grains(
         &CHANNELS.map(|(name, _)| name),
         &planes,
     )?;
-    let units = "kg/m² of total area, annual mean cover (F452), after the wind's pass (F461). Deposited dust + deposited sand + sediment + weathered = dust + fine sand + coarse sand + wet + frozen + submerged + buried. Wind activity is separate.";
+    let units = "kg/m² of total area, annual mean cover (F452), after the wind's pass (F461). Deposited dust + deposited sand + sediment + weathered = dust + fine sand + coarse sand + wet + frozen + submerged + buried. Sand made of haze (F468) lies over them all and is counted apart. Wind activity is separate.";
     maps.insert(
         "grain_supply".into(),
         MapInfo {

@@ -257,6 +257,8 @@ pub struct FinishOutput {
     pub aeolian: crate::aeolian::Diagnostic,
     /// Inputs to the grain inventory at each finished cell (F452).
     pub grains: crate::aeolian::supply::Supply,
+    /// The year's storms at the climate's places (F464), where rain falls through dry air.
+    pub storms: Option<crate::aeolian::storms::Storms>,
     /// What the wind did to the finished ground (F461), where there is a year of it.
     pub wind_pass: Option<crate::aeolian::pass::Pass>,
     /// The waves the year's wind raises on the liquid (F428), none without wind or liquid.
@@ -499,7 +501,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 278;
+pub const FINISH_VERSION: u64 = 279;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -3361,6 +3363,7 @@ pub fn finish(
         wind_summary: hydro.wind_summary,
         aeolian: hydro.aeolian,
         grains: hydro.grains,
+        storms: hydro.storms,
         waves: hydro.waves,
         coast: hydro.coast,
         water: hydro.water,

@@ -8,6 +8,18 @@
 //! strengthens. **Dust** is knocked loose by moving sand, rides in the air above and falls
 //! out over a distance set by its fall speed and the wind.
 //!
+//! Where winds meet, their air must rise, and it takes its dust along (F466). Higher up it
+//! flows back the other way and the dust falls out of it there. So dust does not heap up
+//! where winds meet for that reason alone. Sand is too heavy to rise and does.
+//!
+//! Higher ground shelters the sand that gathers below it. As that sand fills the shelter the
+//! wind finds it again, and in the end carries it on as from level ground (F469). So it is with
+//! a lake. Sand sinks in it until it has filled it, and what comes after lies dry on top.
+//!
+//! Deep sand in the open stands in dunes, whose crests reach into faster air (F470). So the
+//! deeper it lies the more of it goes on, and sand spreads into seas where winds bring it
+//! together.
+//!
 //! Every transfer crosses one side of a cell, is taken from the cell upwind and given to
 //! the one downwind. Opposing winds through a year both count, so a side can carry sand
 //! both ways.
@@ -25,17 +37,19 @@
 use super::Grain;
 use super::ladder::{Ladder, Law, Links, SIDES};
 use super::saltation::{Blow, Drift, Limits, Medium};
-use super::terrain::Relief;
+use super::terrain::{RISE, Relief};
+use crate::constants::TROPOPAUSE_SCALE_HEIGHTS;
 use crate::fields::det_sum;
 use crate::geom::{cross, dot, normalize};
 use crate::grid::CubeSphere;
 use crate::grid::projection::{PaddedField, sample_bilinear};
 use rayon::prelude::*;
 
-/// Dust, then sand from fine to coarse, as in `supply::Size`.
-pub const CLASSES: usize = 3;
+/// Dust, then sand from fine to coarse, as in `supply::Size`, then sand made of haze (F468).
+pub const CLASSES: usize = 4;
 const DUST: usize = 0;
-const SAND: [usize; 2] = [1, 2];
+pub const HAZE: usize = 3;
+const SAND: [usize; 3] = [1, 2, HAZE];
 
 /// Dust raised per metre that a unit of moving sand travels, 1/m. Measurements on soils
 /// span 1e-5 to 1e-2 (Gillette 1979 and Marticorena & Bergametti 1995, in Kok et al. 2012,
@@ -44,6 +58,17 @@ const SANDBLASTING: f64 = 3e-4;
 
 /// Rounds of four sweeps that follow moving sand downwind. A wind crosses a face in one.
 const REACH_ROUNDS: usize = 24;
+
+/// F469. A hollow with room left sends sand out by its own wind and by this much of the open
+/// ground's, so that one its wind never reaches has ways out for when it is full.
+const LEAST_FULL: f64 = 0.01;
+
+/// F469. A hollow shallower than this, m, counts as level.
+const SHALLOW: f64 = 0.1;
+
+/// F469. The wind comes back to sand over at least this share of the depth of its shelter. No
+/// shelter ends within a grain's height.
+const GRADUAL: f64 = 0.1;
 
 /// F459. Moving sand is followed over stretches this wide, m, or narrower on a small body,
 /// but at least so many to a side of a face.
@@ -64,6 +89,8 @@ pub struct Mesh {
     /// Cell area in m² by place on the face.
     area: Vec<f64>,
     ladder: Ladder,
+    /// The same with the air above, for dust.
+    air: Ladder,
     /// Outward normal of each side times its length in m, by place on the face and in the
     /// face's own axes, and those axes.
     sides: Vec<[[f32; 3]; 4]>,
@@ -82,7 +109,8 @@ impl Mesh {
             grid,
             radius,
             area,
-            ladder: Ladder::new(f),
+            ladder: Ladder::new(f, 1),
+            air: Ladder::new(f, 2),
             sides: Vec::new(),
             axes: std::array::from_fn(|face| {
                 let up = CubeSphere::direction(face as u8, 0.0, 0.0);
@@ -266,6 +294,8 @@ impl Mesh {
 /// One wind, held for a share of the year.
 pub struct Breeze<'a> {
     pub share: f64,
+    /// The share of that time it blows at a cell, where it is not everywhere the same.
+    pub often: Option<&'a (dyn Fn(usize) -> f64 + Sync)>,
     /// How long it blows in a year, s, and how long at a time.
     pub time: f64,
     pub spell: f64,
@@ -281,11 +311,14 @@ pub struct Breeze<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct Sky {
     pub air: Medium,
-    /// Thresholds of the two sands on level ground.
+    /// Thresholds of the sands on level ground.
     pub limits: [Limits; SAND.len()],
     /// Fall of the dust, m/s, and the depth of air it is stirred through, m.
     pub settling: f64,
     pub depth: f64,
+    /// The air's scale height, m. Winds near the ground return within TROPOPAUSE_SCALE_HEIGHTS
+    /// of them. Infinite where the air has no top to return under.
+    pub scale_height: f64,
     /// Speed of the convection the day's heat drives, m/s. It holds half the time.
     pub lift: f64,
 }
@@ -293,17 +326,17 @@ pub struct Sky {
 /// What there is to move.
 #[derive(Clone, Copy, Debug)]
 pub struct Material {
-    /// kg/m³ of the grains.
-    pub density: f64,
+    /// kg/m³ of the grains of each class.
+    pub density: [f64; CLASSES],
     /// Diameter that stands for each class, m. For dust it is the one that sets the fall.
     pub diameter: [f64; CLASSES],
 }
 
 impl Material {
     pub fn grains(&self) -> [Grain; CLASSES] {
-        self.diameter.map(|diameter_m| Grain {
-            diameter_m,
-            density_kg_m3: self.density,
+        std::array::from_fn(|class| Grain {
+            diameter_m: self.diameter[class],
+            density_kg_m3: self.density[class],
         })
     }
 
@@ -313,11 +346,38 @@ impl Material {
         let limits = SAND.map(|class| grains[class].limits(&air));
         Some(Sky {
             air,
-            limits: [limits[0]?, limits[1]?],
+            limits: [limits[0]?, limits[1]?, limits[2]?],
             settling: grains[DUST].settling(&air),
             depth,
+            scale_height: f64::INFINITY,
             lift: 0.0,
         })
+    }
+}
+
+/// What lies on a cell's grains.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Floor {
+    /// Share of the time its surface is dry and bare of ice and water.
+    pub free: f64,
+    /// The same of sand heaped on it over the water, and how much that takes, m.
+    pub risen: f64,
+    pub water: f64,
+    /// Sand on it when the wind is found, m, and how much of that only filled its hollows.
+    pub laid: f64,
+    pub filled: f64,
+}
+
+impl Floor {
+    /// Ground with no water to fill.
+    pub fn land(free: f64) -> Self {
+        Self {
+            free,
+            risen: free,
+            water: 0.0,
+            laid: 0.0,
+            filled: 0.0,
+        }
     }
 }
 
@@ -330,6 +390,10 @@ struct Here {
     wind: [f32; 3],
     fall: f32,
     drifts: [Drift; SAND.len()],
+    /// The same on sand that has filled a shelter, only as a flux, and how deep that sand has
+    /// to lie before this wind begins to find it, m.
+    full: [[f64; 2]; SAND.len()],
+    wakes: [f32; SAND.len()],
 }
 
 /// Rates through a year of winds over one relief. The bed's supply enters at each step.
@@ -337,10 +401,28 @@ pub struct Winds {
     mesh: Mesh,
     /// kg/s of sand through each side of a cell whose bed is all that sand.
     sand: [Vec<[f32; 4]>; SAND.len()],
+    /// F469. For each cell with water or higher ground about it one more than its place in the
+    /// lists that follow, and zero elsewhere. Then those cells, how much room each has and how
+    /// much sand it had already, m, how much more of each sand would pass through its sides if it
+    /// were full, kg/s, and that times how deep the sand has to lie before the wind begins to
+    /// find it, kg m/s.
+    hollow: Vec<u32>,
+    pits: Vec<u32>,
+    room: Vec<[f32; 3]>,
+    brimful: [Vec<[f32; 4]>; SAND.len()],
+    wakes: [Vec<f32>; SAND.len()],
+    /// F470. Sand in each cell up to here, m, fills its hollows and water, and beyond stands in
+    /// the open. Then the depth of air the day stirs times the share of the year, m, and those
+    /// shares.
+    full: Vec<f32>,
+    stirred: Vec<[f32; 2]>,
     /// Magnitude of the same flux inside the cell, kg/m/s, and the share free to move.
     moving: [Vec<f32>; SAND.len()],
-    /// m²/s of wind out through each side, which carries a column's dust with it.
+    /// m²/s of wind out through each side, which carries a column's dust with it. The air above
+    /// follows, as much slower as it weighs more, and the other way.
     air: Vec<[f32; 4]>,
+    /// m²/s that leaves each cell's air for the air above it, and that comes down from there.
+    swap: Vec<f32>,
     /// 1/s at which airborne dust reaches the ground.
     fall: Vec<f32>,
     /// kg/m² of each class that covers the ground one grain deep.
@@ -355,8 +437,9 @@ pub struct Winds {
 pub struct Load {
     /// Loose on the bed and within the wind's reach, by class.
     pub bed: [Vec<f64>; CLASSES],
-    /// Dust in the air.
+    /// Dust in the air near the ground, and in the air above.
     pub airborne: Vec<f64>,
+    pub aloft: Vec<f64>,
 }
 
 impl Load {
@@ -364,14 +447,17 @@ impl Load {
         Self {
             bed: std::array::from_fn(|_| vec![0.0; cells]),
             airborne: vec![0.0; cells],
+            aloft: vec![0.0; cells],
         }
     }
 
     /// kg over the whole body: each class on the bed, then dust in the air.
     pub fn total(&self, mesh: &Mesh) -> [f64; CLASSES + 1] {
         let sum = |v: &[f64]| det_sum(v.len(), |k| v[k] * mesh.area(k));
-        let [dust, fine, coarse] = &self.bed;
-        [sum(dust), sum(fine), sum(coarse), sum(&self.airborne)]
+        std::array::from_fn(|class| match self.bed.get(class) {
+            Some(bed) => sum(bed),
+            None => sum(&self.airborne) + sum(&self.aloft),
+        })
     }
 }
 
@@ -404,6 +490,7 @@ fn remaining(income: f64, reach: f64, cover: f64) -> f64 {
 impl Winds {
     /// `free` is the share of the time each cell's surface is dry and bare of ice and
     /// water. Grains landing where it is zero stay there.
+    #[cfg(test)]
     pub fn new(
         relief: &Relief,
         radius: f64,
@@ -412,22 +499,70 @@ impl Winds {
         drag: f64,
         free: &(dyn Fn(usize) -> f64 + Sync),
     ) -> Self {
-        let mut out = Self::still(relief.grid(), radius, material);
+        Self::found(relief, radius, material, breezes, drag, &|k| {
+            Floor::land(free(k))
+        })
+    }
+
+    #[cfg(test)]
+    fn found(
+        relief: &Relief,
+        radius: f64,
+        material: Material,
+        breezes: &[Breeze],
+        drag: f64,
+        floor: &(dyn Fn(usize) -> Floor + Sync),
+    ) -> Self {
+        let mut out = Self::still(relief, radius, material, floor);
         for breeze in breezes {
-            out.blow(relief, breeze, drag, free);
+            out.blow(relief, breeze, drag, floor);
         }
         out.done()
     }
 
     /// A year with no wind yet.
-    pub fn still(grid: CubeSphere, radius: f64, material: Material) -> Self {
+    pub fn still(
+        relief: &Relief,
+        radius: f64,
+        material: Material,
+        floor: &(dyn Fn(usize) -> Floor + Sync),
+    ) -> Self {
+        let grid = relief.grid();
         let mesh = Mesh::new(grid, radius);
+        let mut hollow = vec![0u32; grid.cell_count()];
+        let (mut pits, mut room) = (Vec::new(), Vec::new());
+        let mut full = Vec::with_capacity(hollow.len());
+        for (k, hollow) in hollow.iter_mut().enumerate() {
+            let (floor, [pocket, deep]) = (floor(k), relief.room(k));
+            let wet = floor.water > 0.0 && floor.risen > floor.free;
+            if deep <= SHALLOW && !wet {
+                full.push(floor.filled as f32);
+                continue;
+            }
+            let water = if wet {
+                floor.water / (1.0 - GRADUAL)
+            } else {
+                0.0
+            };
+            full.push((floor.laid + deep.max(water)).max(floor.filled) as f32);
+            pits.push(k as u32);
+            room.push([pocket, deep, floor.laid].map(|r| r as f32));
+            *hollow = room.len() as u32;
+        }
         let grains = material.grains();
         let n = grid.cell_count();
         Self {
             sand: std::array::from_fn(|_| vec![[0.0; 4]; n]),
+            brimful: std::array::from_fn(|_| vec![[0.0; 4]; room.len()]),
+            wakes: std::array::from_fn(|_| vec![0.0; room.len()]),
+            hollow,
+            pits,
+            room,
+            full,
+            stirred: vec![[0.0; 2]; n],
             moving: std::array::from_fn(|_| vec![0.0; n]),
-            air: vec![[0.0; 4]; n],
+            air: vec![[0.0; 4]; 2 * n],
+            swap: vec![0.0; 2 * n],
             fall: vec![0.0; n],
             layer: grains.map(|g| 2.0 / 3.0 * g.density_kg_m3 * g.diameter_m),
             grains,
@@ -450,10 +585,11 @@ impl Winds {
         relief: &Relief,
         breeze: &Breeze,
         drag: f64,
-        free: &(dyn Fn(usize) -> f64 + Sync),
+        floor: &(dyn Fn(usize) -> Floor + Sync),
     ) {
         let mut here = std::mem::take(&mut self.here);
         let (mesh, grains) = (&self.mesh, &self.grains);
+        let (hollow, room) = (&self.hollow, &self.room);
         let grid = mesh.grid;
         let speed = |v: [f64; 3]| dot(v, v).sqrt();
         let tangents = grid.center_tangents();
@@ -465,24 +601,58 @@ impl Winds {
                 let fall = (sky.settling / sky.depth) as f32;
                 let speed = speed(wind);
                 let mut drifts = [Drift::default(); SAND.len()];
-                if speed > 0.0 && free(k) > 0.0 {
+                let mut full = [[0.0; 2]; SAND.len()];
+                let mut wakes = [0.0; SAND.len()];
+                if speed > 0.0 && floor(k).risen > 0.0 {
                     let at = relief.exposure(k, wind);
                     let friction = speed * (drag * at.stress).sqrt();
+                    // Sand level with its surroundings meets the wind as they do. A hollow of a
+                    // metre is halfway to one that does.
+                    let [pocket, deep, _] = match hollow[k] {
+                        0 => [0.0; 3],
+                        h => room[h as usize - 1].map(|r| r as f64),
+                    };
+                    let hollow = deep / (deep + 1.0);
+                    let plain = speed * drag.sqrt();
                     // By day and by night.
-                    let blows = [sky.lift, 0.0].map(|lift| {
-                        Blow::new(friction, drag, lift, at.climb).lasting(breeze.time, drag)
-                    });
-                    for ((drift, class), limits) in drifts.iter_mut().zip(SAND).zip(sky.limits) {
+                    let time = breeze.time * breeze.often.map_or(1.0, |often| often(k));
+                    let blows = |friction: f64, climb: f64| {
+                        [sky.lift, 0.0]
+                            .map(|lift| Blow::new(friction, drag, lift, climb).lasting(time, drag))
+                    };
+                    let (here, level) = (blows(friction, at.climb), blows(plain, 0.0));
+                    let each = drifts.iter_mut().zip(&mut full).zip(&mut wakes);
+                    for (((drift, full), wakes), (class, limits)) in
+                        each.zip(SAND.into_iter().zip(sky.limits))
+                    {
+                        if !limits.stop.is_finite() {
+                            continue;
+                        }
                         let grain = grains[class];
-                        let [day, night] =
-                            grain.drifts(&sky.air, limits, friction, at.climb, blows);
+                        let [day, night] = grain.drifts(&sky.air, limits, friction, at.climb, here);
                         *drift = day.or(night);
+                        *full = drift.flux;
+                        if hollow > 0.0 {
+                            let [day, night] = grain.drifts(&sky.air, limits, plain, 0.0, level);
+                            let out = day.or(night).flux;
+                            for (full, out) in full.iter_mut().zip(out) {
+                                *full += hollow * (out - *full).max(0.0);
+                            }
+                            // Out of the pocket first. Beyond it the stress makes up what it
+                            // lacks in step with the sand, and sand moves again once there is
+                            // enough of it.
+                            let enough = (limits.stop / plain).powi(2);
+                            let lacks = (enough - at.open) / (1.0 - at.open).max(1e-3);
+                            *wakes = (at.still * pocket).max(deep * lacks.clamp(0.0, 1.0)) as f32;
+                        }
                     }
                 }
                 Here {
                     wind: wind.map(|v| v as f32),
                     fall,
                     drifts,
+                    full,
+                    wakes,
                 }
             })
             .collect_into_vec(&mut here);
@@ -500,79 +670,197 @@ impl Winds {
             .into_par_iter()
             .map(|k| std::array::from_fn(|side| mesh.out(k, side, beside(k, side)) as f32))
             .collect();
-        let share = breeze.share;
-        self.air
+        let cells = here.len();
+        let share = |k: usize| breeze.share * breeze.often.map_or(1.0, |often| often(k));
+        // How much lighter the stirred air is than the air it returns through, over the body.
+        let weigh = |k: usize| {
+            let sky = (breeze.sky)(k);
+            if !sky.scale_height.is_finite() {
+                return [0.0, mesh.area(k)];
+            }
+            let over = (-sky.depth / sky.scale_height).exp();
+            let above = over - (-TROPOPAUSE_SCALE_HEIGHTS).exp();
+            [(1.0 - over) / above.max(1e-3) * mesh.area(k), mesh.area(k)]
+        };
+        let lighter = det_sum(cells, |k| weigh(k)[0]) / det_sum(cells, |k| weigh(k)[1]);
+        self.stirred
             .par_iter_mut()
-            .zip(&mut self.fall)
-            .zip(here.par_iter().zip(&through))
-            .for_each(|((air, fall), (here, through))| {
-                *fall += share as f32 * here.fall;
-                for (air, &out) in air.iter_mut().zip(through) {
-                    *air += share as f32 * out.max(0.0);
-                }
+            .enumerate()
+            .for_each(|(k, [depth, all])| {
+                *depth += (share(k) * (breeze.sky)(k).depth) as f32;
+                *all += share(k) as f32;
             });
+        let (low, high) = self.air.split_at_mut(cells);
+        let (up, down) = self.swap.split_at_mut(cells);
+        low.par_iter_mut()
+            .zip(high)
+            .zip(up.par_iter_mut().zip(down))
+            .zip(self.fall.par_iter_mut())
+            .zip(here.par_iter().zip(&through))
+            .enumerate()
+            .for_each(
+                |(k, ((((low, high), (up, down)), fall), (here, through)))| {
+                    let share = share(k) as f32;
+                    *fall += share * here.fall;
+                    let lighter = lighter as f32;
+                    for ((low, high), &out) in low.iter_mut().zip(high).zip(through) {
+                        *low += share * out.max(0.0);
+                        *high += share * lighter * (-out).max(0.0);
+                    }
+                    // Air that gathers goes up, and where it parts it comes from above. Dust also
+                    // falls out of the air above by its own weight.
+                    if lighter > 0.0 {
+                        let sky = (breeze.sky)(k);
+                        let parts: f32 = through.iter().sum();
+                        let falls = mesh.area(k) * sky.settling / sky.scale_height;
+                        *up += share * (-parts).max(0.0);
+                        *down += share * (lighter * parts.max(0.0) + falls as f32);
+                    }
+                },
+            );
         for m in 0..SAND.len() {
             if here.par_iter().all(|h| h.drifts[m] == Drift::default()) {
                 continue;
             }
             let reached = mesh.carry(&through, &|k| {
                 let d = &here[k].drifts[m];
-                (free(k) > 0.0).then_some((d.start as f32, d.keeps))
+                (floor(k).free > 0.0).then_some((d.start as f32, d.keeps))
             });
-            let pad = |part: usize| {
-                let flux = |h: &Here| h.drifts[m].flux[part] as f32;
-                let values: Vec<f32> = here.par_iter().map(flux).collect();
+            let pad = |flux: &(dyn Fn(&Here) -> f64 + Sync)| {
+                let values: Vec<f32> = here.par_iter().map(|h| flux(h) as f32).collect();
                 PaddedField::new(&grid, &values)
             };
-            let (own, more) = (pad(0), pad(1));
+            let (own, more) = (pad(&|h| h.drifts[m].flux[0]), pad(&|h| h.drifts[m].flux[1]));
+            // Width of a side as the wind sees it, m, and what sand scatters on its way.
+            let passes = |k: usize, s: usize| -> f64 {
+                let out = through[k][s] as f64;
+                let facing = out / speed(beside(k, s)).max(f64::MIN_POSITIVE);
+                // A grain goes on for as long as the weather holds, over many cells or
+                // a part of one, before another wind can turn it back (F461). Passing
+                // from cell to cell already scatters grains as runs one cell long
+                // would. Longer runs scatter them to both sides of where they were.
+                // Both cells read one run and one distance between them, or sand would
+                // creep from strong winds to light ones, and to where the cube's cells
+                // are small.
+                let (length, there) = (mesh.length(k, s), mesh.across(k, s).0);
+                let pace = |k: usize| here[k].drifts[m].pace;
+                let run = 0.5 * (pace(k) + pace(there)) * breeze.spell;
+                let apart = 0.5 * (mesh.area(k) + mesh.area(there)) / length;
+                let slant = facing.abs() / length;
+                let longer = (run * slant - apart).max(0.0);
+                let scattered = 0.5 * slant * longer * length / apart;
+                // And one share of the time.
+                0.5 * (share(k) + share(there)) * (facing.max(0.0) + scattered)
+            };
+            let midway = |v: &PaddedField, k: usize, s: usize| {
+                let (c, (di, dj)) = (grid.cell(k), SIDES[s]);
+                let read = |i, j| v.get(c.face, c.i as i64 + i, c.j as i64 + j) as f64;
+                0.5 * (read(0, 0) + read(di as i64, dj as i64))
+            };
             self.sand[m]
                 .par_iter_mut()
                 .zip(&mut self.moving[m])
                 .enumerate()
                 .for_each(|(k, (sand, moving))| {
-                    let bare = free(k).clamp(0.0, 1.0) * share;
-                    if bare <= 0.0 {
+                    let free = floor(k).free.clamp(0.0, 1.0);
+                    if free <= 0.0 {
                         return;
                     }
                     let r = reached[k] as f64;
                     let stir = here[k].drifts[m].stir;
-                    *moving += (bare * (stir[0] + stir[1] * r)) as f32;
-                    let c = grid.cell(k);
-                    for (s, (di, dj)) in SIDES.into_iter().enumerate() {
-                        let midway = |v: &PaddedField| {
-                            let read = |i, j| v.get(c.face, c.i as i64 + i, c.j as i64 + j) as f64;
-                            0.5 * (read(0, 0) + read(di as i64, dj as i64))
-                        };
-                        let carried = midway(&own) + midway(&more) * r;
-                        if carried == 0.0 {
-                            continue;
+                    *moving += (free * share(k) * (stir[0] + stir[1] * r)) as f32;
+                    for (s, sand) in sand.iter_mut().enumerate() {
+                        let carried = midway(&own, k, s) + midway(&more, k, s) * r;
+                        if carried != 0.0 {
+                            *sand += (free * carried * passes(k, s)) as f32;
                         }
-                        // Width of the side as the wind sees it, m.
-                        let out = through[k][s] as f64;
-                        let facing = out / speed(beside(k, s)).max(f64::MIN_POSITIVE);
-                        // A grain goes on for as long as the weather holds, over many cells or
-                        // a part of one, before another wind can turn it back (F461). Passing
-                        // from cell to cell already scatters grains as runs one cell long
-                        // would. Longer runs scatter them to both sides of where they were.
-                        // Both cells read one run and one distance between them, or sand would
-                        // creep from strong winds to light ones, and to where the cube's cells
-                        // are small.
-                        let (length, there) = (mesh.length(k, s), mesh.across(k, s).0);
-                        let pace = |k: usize| here[k].drifts[m].pace;
-                        let run = 0.5 * (pace(k) + pace(there)) * breeze.spell;
-                        let apart = 0.5 * (mesh.area(k) + mesh.area(there)) / length;
-                        let slant = facing.abs() / length;
-                        let longer = (run * slant - apart).max(0.0);
-                        let scattered = 0.5 * slant * longer * length / apart;
-                        sand[s] += (bare * carried * (facing.max(0.0) + scattered)) as f32;
+                    }
+                });
+            if self.pits.is_empty() {
+                continue;
+            }
+            let full = |part: usize| pad(&|h| h.full[m][part]);
+            let (own_full, more_full) = (full(0), full(1));
+            self.brimful[m]
+                .par_iter_mut()
+                .zip(&mut self.wakes[m])
+                .zip(&self.pits)
+                .for_each(|((brimful, wakes), &k)| {
+                    let k = k as usize;
+                    let floor = floor(k);
+                    let [free, risen] = [floor.free, floor.risen].map(|f| f.clamp(0.0, 1.0));
+                    if risen <= 0.0 {
+                        return;
+                    }
+                    // Nothing moves on over a lake. What reaches its far shore once sand has
+                    // filled it comes moving.
+                    let r = if free > 0.0 { reached[k] as f64 } else { 1.0 };
+                    let wakes = &mut *wakes;
+                    let deep = (here[k].wakes[m] as f64, floor.water);
+                    for (s, brimful) in brimful.iter_mut().enumerate() {
+                        let carried = midway(&own, k, s) + midway(&more, k, s) * r;
+                        let level = midway(&own_full, k, s) + midway(&more_full, k, s) * r;
+                        // More of the wind as the sand rises out of its shelter, and more of
+                        // the time as it rises out of the water.
+                        let shelter = free * (level - carried).max(0.0);
+                        let water = (risen - free).max(0.0) * level.max(carried);
+                        if shelter + water > 0.0 {
+                            let passes = passes(k, s);
+                            *brimful += ((shelter + water) * passes) as f32;
+                            *wakes +=
+                                ((shelter * deep.0 + water * deep.0.max(deep.1)) * passes) as f32;
+                        }
                     }
                 });
         }
         self.here = here;
     }
 
+    /// Sand up to here, m, only fills the hollows and the water of a cell.
+    pub fn full(&self, k: usize) -> f32 {
+        self.full[k]
+    }
+
+    /// F470. How deep sand has to lie in the open, m, for its dunes to double the stress on
+    /// their crests. They stand as far apart as the air is deep that the day stirs. Their crests
+    /// rise as far over the mean of the sand as its mean lies over the ground between them.
+    pub fn heap(&self, k: usize) -> f64 {
+        let [depth, all] = self.stirred[k].map(|v| v as f64);
+        if depth > 0.0 {
+            depth / all / (RISE * std::f64::consts::TAU)
+        } else {
+            f64::MAX.sqrt()
+        }
+    }
+
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
+    }
+
+    /// Which way a bed of one sand drifts, all winds together, kg/m/s along each axis of space.
+    pub fn drift(&self, k: usize, class: usize) -> [f64; 3] {
+        let mut sum = [0.0; 3];
+        let Some(m) = SAND.iter().position(|&c| c == class) else {
+            return sum;
+        };
+        let n = self.mesh.sides.len();
+        // What goes through the cell each way, against the sides' normals times their lengths.
+        // Cells are skewed near the cube's corners, so the two do not stand square.
+        let (out, sides) = (&self.sand[m][k], &self.mesh.sides[k % n]);
+        let through = [0, 1].map(|s| (out[s] - out[s + 2]) as f64);
+        let normal = [0, 1].map(|s| -> [f64; 3] {
+            std::array::from_fn(|a| 0.5 * (sides[s][a] - sides[s + 2][a]) as f64)
+        });
+        let [aa, ab, bb] = [(0, 0), (0, 1), (1, 1)].map(|(a, b)| dot(normal[a], normal[b]));
+        let whole = aa * bb - ab * ab;
+        let a = (through[0] * bb - through[1] * ab) / whole;
+        let b = (through[1] * aa - through[0] * ab) / whole;
+        for (n, axis) in self.mesh.axes[k / n].iter().enumerate() {
+            for (sum, x) in sum.iter_mut().zip(axis) {
+                *sum += (a * normal[0][n] + b * normal[1][n]) * x;
+            }
+        }
+        sum
     }
 
     /// How far the winds of `time` s go toward stripping a bed of each sand by a grain's
@@ -582,8 +870,62 @@ impl Winds {
             let out: f64 = self.sand[m][k].iter().map(|&q| q as f64).sum();
             (out * time / (self.layer[SAND[m]] * self.mesh.area(k))).min(1.0)
         };
-        let [fine, coarse] = [strips(0), strips(1)];
-        [fine.max(coarse), fine, coarse]
+        let [fine, coarse, haze] = [strips(0), strips(1), strips(2)];
+        [fine.max(coarse).max(haze), fine, coarse, haze]
+    }
+
+    /// How a cell without a hollow holds one sand.
+    fn open(&self, m: usize, k: usize) -> Brim {
+        let density = self.grains[SAND[m]].density_kg_m3;
+        let full = self.full[k] as f64 * density;
+        Brim {
+            from: full,
+            to: full,
+            under: 1.0,
+            over: 0.0,
+            heap: self.heap(k) * density,
+        }
+    }
+
+    /// F469. The rates of one sand with hollows as full as they are at the start, and how each
+    /// hollow holds it. `all` is what lies on a cell of every kind of grain, kg/m². A full
+    /// hollow's sand leaves as from open ground, a little in the bottom of one as its own wind
+    /// takes it. The amounts follow from the sand in it. Only the ways it leaves by are those of
+    /// the start.
+    fn brims(&self, m: usize, all: impl Fn(usize) -> f64 + Sync) -> (Vec<[f32; 4]>, Vec<Brim>) {
+        let density = self.grains[SAND[m]].density_kg_m3;
+        let mut rate = self.sand[m].clone();
+        let brims = (0..self.pits.len())
+            .map(|p| {
+                let (k, more) = (self.pits[p] as usize, self.brimful[m][p]);
+                let sum = |of: [f32; 4]| of.iter().map(|&r| r as f64).sum::<f64>();
+                let (own, beyond) = (sum(rate[k]), sum(more));
+                if beyond <= 0.0 {
+                    return self.open(m, k);
+                }
+                let from = self.wakes[m][p] as f64 / beyond;
+                let [_, deep, laid] = self.room[p].map(|r| r as f64);
+                let to = deep.max(SHALLOW).max(from / (1.0 - GRADUAL));
+                let [from, to] = [from, to].map(|h| (h + laid) * density);
+                let full = ((all(k) - from) / (to - from)).clamp(LEAST_FULL, 1.0);
+                for (rate, more) in rate[k].iter_mut().zip(more) {
+                    *rate += full as f32 * more;
+                }
+                let whole = sum(rate[k]);
+                // Winds that hardly ever start a grain carry less than an f32 can hold.
+                if whole <= 0.0 {
+                    return self.open(m, k);
+                }
+                Brim {
+                    from,
+                    to,
+                    under: (own / whole).max(1e-9),
+                    over: beyond / whole,
+                    heap: self.heap(k) * density,
+                }
+            })
+            .collect();
+        (rate, brims)
     }
 
     /// kg/s arriving at a cell when every cell sends `rate` times its `level`.
@@ -598,8 +940,7 @@ impl Winds {
 
     /// What each cell has at the end, kg/m², from its budget. Rounds cut short can leave some
     /// a little below nothing. They get nothing, and all the others give up an even share.
-    fn share_out(&self, budget: impl Fn(usize) -> f64 + Sync) -> Vec<f64> {
-        let n = self.mesh.grid.cell_count();
+    fn share_out(&self, n: usize, budget: impl Fn(usize) -> f64 + Sync) -> Vec<f64> {
         let mut all: Vec<f64> = (0..n).into_par_iter().map(&budget).collect();
         let mass =
             |of: &(dyn Fn(f64) -> f64 + Sync)| det_sum(n, |k| of(all[k]) * self.mesh.area(k));
@@ -627,19 +968,35 @@ impl Winds {
         let start = load.bed.clone();
         let mut lifted = vec![0.0f64; n];
         for (m, &class) in SAND.iter().enumerate() {
-            let rate = &self.sand[m];
-            let law = Sands::new(self, rate, &start[class], |k| others(&start, class, k), dt);
-            let (levels, sweeps, short) = self.mesh.ladder.settle(rate, &law, until);
-            let all = self.share_out(|k| {
+            if start[class].par_iter().all(|&kg| kg == 0.0) {
+                continue;
+            }
+            let (rate, brims) = self.brims(m, |k| (0..CLASSES).map(|c| start[c][k]).sum());
+            let rate = &rate[..];
+            let brim = |k: usize| match self.hollow[k] {
+                0 => self.open(m, k),
+                h => brims[h as usize - 1],
+            };
+            // All else on the bed, and with it a grain's depth of ground.
+            let cover = |k| {
+                [
+                    others(&start, class, k) - self.layer[class],
+                    others(&start, class, k),
+                ]
+            };
+            let law = Sands::new(self, rate, &start[class], cover, brim, dt);
+            let (levels, sweeps, short) = self.mesh.ladder.settle((rate, &[]), &law, until);
+            let all = self.share_out(n, |k| {
                 let out: f64 = rate[k].iter().map(|&r| r as f64).sum();
                 let net = self.arriving(rate, |q| levels[q], k) - out * levels[k];
                 start[class][k] + dt * net / self.mesh.area(k)
             });
             load.bed[class] = all;
-            lifted
-                .par_iter_mut()
-                .enumerate()
-                .for_each(|(k, l)| *l += SANDBLASTING * self.moving[m][k] as f64 * levels[k]);
+            let bed = &load.bed[class];
+            lifted.par_iter_mut().enumerate().for_each(|(k, l)| {
+                let level = bed[k] / (bed[k] + others(&start, class, k));
+                *l += SANDBLASTING * self.moving[m][k] as f64 * level;
+            });
             tally.sweeps += sweeps;
             tally.short = tally.short.max(short);
             tally.crossed[class] = dt
@@ -648,21 +1005,37 @@ impl Winds {
                 });
         }
 
+        let dusty = [&start[DUST], &load.airborne, &load.aloft];
+        if dusty
+            .into_iter()
+            .all(|of| of.par_iter().all(|&kg| kg == 0.0))
+        {
+            return tally;
+        }
+
         // Dust: the air above and the bed below, solved together.
         let law = Dusts {
             winds: self,
             dust: &start[DUST],
-            air: &load.airborne,
+            air: [&load.airborne, &load.aloft],
             lifted: &lifted,
             cover: &|k| others(&start, DUST, k),
             dt,
         };
-        let (levels, sweeps, short) = self.mesh.ladder.settle(&self.air, &law, until);
+        let (levels, sweeps, short) = self.mesh.air.settle((&self.air, &self.swap), &law, until);
         // All that is here at the end. What the bed does not hold is in the air.
-        let all = self.share_out(|k| {
-            let net = self.arriving(&self.air, |q| levels[q], k) / self.mesh.area(k)
-                - law.leaves(k) * levels[k];
-            law.dust[k] + law.air[k] + dt * net
+        let links = self.mesh.air.finest();
+        let all = self.share_out(2 * n, |k| {
+            let aside: f64 = (0..4)
+                .map(|side| {
+                    let (q, back) = links.across(k, side);
+                    self.air[q][back] as f64 * levels[q]
+                })
+                .sum();
+            let twin = links.twin(k);
+            let arrives = aside + self.swap[twin] as f64 * levels[twin];
+            let net = arrives / self.mesh.area(k) - law.leaves(k) * levels[k];
+            law.starts(k) + dt * net
         });
         let next: Vec<[f64; 4]> = (0..n)
             .into_par_iter()
@@ -682,15 +1055,109 @@ impl Winds {
             load.bed[DUST][k] = bed;
             load.airborne[k] = up;
         }
+        load.aloft.copy_from_slice(&all[n..]);
         tally
     }
 }
 
-/// One sand on the bed. Its level is the share of the surface it makes up. Each cell has its
-/// start, all else on its bed, how much a bed of it alone would lose, kg/m², and its area over
+/// F469. How a hollow holds the grains in it: the share it passes on of one sand, of what its
+/// rates allow, while little lies in it, and what it passes on besides once it is full. The wind
+/// begins to find the sand at `from` kg/m² and finds all of it at `to`. Beyond that it stands in
+/// dunes, and `heap` kg/m² of it doubles what it passes on (F470).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Brim {
+    from: f64,
+    to: f64,
+    under: f64,
+    over: f64,
+    heap: f64,
+}
+
+impl Brim {
+    /// The share passed on between the two depths, as a straight line in the sand: at none, and
+    /// per kg/m².
+    fn between(&self) -> (f64, f64) {
+        let each = self.over / (self.to - self.from);
+        (self.under - each * self.from, each)
+    }
+
+    /// The same beyond them.
+    fn beyond(&self) -> (f64, f64) {
+        let all = self.under + self.over;
+        (all * (1.0 - self.to / self.heap), all / self.heap)
+    }
+}
+
+/// One sand on the bed. Its level is the share of the surface it makes up, times the share of
+/// its rates that the wind can take there. Each cell has its start, all else on its bed, what
+/// covers the ground beside it, how much a bed of it alone would lose, kg/m², and its area over
 /// the time.
+#[derive(Clone, Copy, Debug)]
+struct Sandy {
+    start: f64,
+    other: f64,
+    cover: f64,
+    reach: f64,
+    each: f64,
+    brim: Brim,
+}
+
+impl Sandy {
+    /// Its level with `m` kg/m² on the bed.
+    fn level(&self, m: f64) -> f64 {
+        let Brim {
+            from,
+            to,
+            under,
+            over,
+            heap,
+        } = self.brim;
+        let all = m + self.other;
+        let found = if all <= from {
+            under
+        } else if all < to {
+            under + over * ((all - from) / (to - from))
+        } else {
+            (under + over) * (1.0 + (all - to) / heap)
+        };
+        found * m / (m + self.cover)
+    }
+
+    /// What stays on the bed of `income` kg/m². It and what goes make up the income.
+    fn rest(&self, income: f64) -> f64 {
+        let Brim {
+            from, to, under, ..
+        } = self.brim;
+        let [from, to] = [from, to].map(|all| (all - self.other).max(0.0));
+        let of = |m: f64| m + self.reach * self.level(m);
+        if income <= of(from) && from > 0.0 {
+            return remaining(income, self.reach * under, self.cover);
+        }
+        let ((a, b), [least, most]) = if income < of(to) {
+            (self.brim.between(), [from, to])
+        } else {
+            (self.brim.beyond(), [to, f64::INFINITY])
+        };
+        let a = a + b * self.other;
+        // (1 + reach b) m² + (cover + reach a - income) m = income cover
+        let p = 1.0 + self.reach * b;
+        let q = self.cover + self.reach * a - income;
+        root(p, q, income * self.cover).clamp(least, most)
+    }
+}
+
+/// The positive x with p x² + q x = r, for p and r of at least nothing.
+fn root(p: f64, q: f64, r: f64) -> f64 {
+    let s = (q * q + 4.0 * p * r).sqrt();
+    if q > 0.0 {
+        2.0 * r / (q + s)
+    } else {
+        (s - q) / (2.0 * p)
+    }
+}
+
 struct Sands {
-    cells: Vec<[f64; 4]>,
+    cells: Vec<Sandy>,
 }
 
 impl Sands {
@@ -698,7 +1165,8 @@ impl Sands {
         winds: &Winds,
         rate: &[[f32; 4]],
         start: &[f64],
-        cover: impl Fn(usize) -> f64 + Sync,
+        cover: impl Fn(usize) -> [f64; 2] + Sync,
+        brim: impl Fn(usize) -> Brim + Sync,
         dt: f64,
     ) -> Self {
         let cells = (0..start.len())
@@ -706,7 +1174,15 @@ impl Sands {
             .map(|k| {
                 let each = winds.mesh.area(k) / dt;
                 let out: f64 = rate[k].iter().map(|&r| r as f64).sum();
-                [start[k], cover(k), out / each, each]
+                let [other, cover] = cover(k);
+                Sandy {
+                    start: start[k],
+                    other: other.max(0.0),
+                    cover,
+                    reach: out / each,
+                    each,
+                    brim: brim(k),
+                }
             })
             .collect();
         Self { cells }
@@ -714,30 +1190,65 @@ impl Sands {
 }
 
 impl Law for Sands {
-    type Cell = [f64; 4];
+    type Cell = Sandy;
 
-    fn cell(&self, k: usize) -> [f64; 4] {
+    fn cell(&self, k: usize) -> Sandy {
         self.cells[k]
     }
 
-    fn level(&[start, cover, reach, each]: &[f64; 4], arrives: f64) -> f64 {
-        let rest = remaining(start + arrives / each, reach, cover);
-        rest / (rest + cover)
+    fn level(c: &Sandy, arrives: f64) -> f64 {
+        c.level(c.rest(c.start + arrives / c.each))
     }
 
-    fn keeps(&[start, cover, _, each]: &[f64; 4], level: f64) -> (f64, f64) {
-        // It keeps cover x level / (1 - level). Near a level that is a straight line of this
-        // slope, and what the line has too much is given back.
-        let bare = (1.0 - level).max(1e-9);
-        let beside = level / bare;
-        (
-            each * cover / (bare * bare),
-            each * (start + cover * beside * beside),
-        )
+    fn keeps(c: &Sandy, level: f64) -> (f64, f64) {
+        // How deep a bed has this level, and the straight line that touches the law there.
+        let Brim {
+            from, to, under, ..
+        } = c.brim;
+        let [from, to] = [from, to].map(|all| (all - c.other).max(0.0));
+        let (m, slope) = if level <= c.level(from) && from > 0.0 {
+            // It keeps cover x level / (all - level).
+            let bare = ((under - level) / under).max(1e-9);
+            (
+                c.cover * (1.0 - bare) / bare,
+                c.cover / (bare * bare * under),
+            )
+        } else {
+            let ((a, b), [least, most]) = if level < c.level(to) {
+                (c.brim.between(), [from, to])
+            } else {
+                (c.brim.beyond(), [to, f64::INFINITY])
+            };
+            let a = a + b * c.other;
+            let m = root(b, a - level, level * c.cover).clamp(least, most);
+            let grains = m + c.cover;
+            let rises = b * m / grains + (a + b * m) * c.cover / (grains * grains);
+            (m, rises.recip())
+        };
+        // What the line has too much is given back. A cell cannot give less than nothing, so
+        // where the wind finds more of a deeper bed the line may have to lie flatter.
+        let gives = c.start + slope * level - m;
+        if gives >= 0.0 {
+            (c.each * slope, c.each * gives)
+        } else {
+            (c.each * (m - c.start) / level, 0.0)
+        }
     }
 
-    fn holds(&[start, _, _, each]: &[f64; 4]) -> f64 {
-        start * each
+    fn holds(c: &Sandy) -> f64 {
+        c.start * c.each
+    }
+
+    /// Near a bed of sand alone a little more level means many times the sand. A line runs far
+    /// past that, and the next sweep would take all of it back. What the line has the cell keep
+    /// is about right, so it rises to the level of that.
+    fn raised(c: &Sandy, level: f64, by: f64) -> f64 {
+        if by <= 1.0 {
+            return level * by;
+        }
+        let (keeps, gives) = Self::keeps(c, level);
+        let kept = c.start + (keeps * level * by - gives) / c.each;
+        c.level(kept).clamp(level, level * by)
     }
 }
 
@@ -745,7 +1256,8 @@ impl Law for Sands {
 struct Dusts<'a> {
     winds: &'a Winds,
     dust: &'a [f64],
-    air: &'a [f64],
+    /// Near the ground, and in the air above.
+    air: [&'a [f64]; 2],
     /// kg/m²/s that would be raised from a bed of dust alone.
     lifted: &'a [f64],
     cover: &'a (dyn Fn(usize) -> f64 + Sync),
@@ -753,9 +1265,20 @@ struct Dusts<'a> {
 }
 
 impl Dusts<'_> {
-    /// 1/s at which the wind empties a column.
+    /// 1/s at which a column empties to its sides and into the other air.
     fn leaves(&self, k: usize) -> f64 {
-        self.winds.air[k].iter().map(|&r| r as f64).sum::<f64>() / self.winds.mesh.area(k)
+        let aside = self.winds.air[k].iter().map(|&r| r as f64).sum::<f64>();
+        (aside + self.winds.swap[k] as f64) / self.winds.mesh.area(k)
+    }
+
+    /// kg/m² on the bed and in the air over it at the start.
+    fn starts(&self, k: usize) -> f64 {
+        let n = self.dust.len();
+        if k < n {
+            self.dust[k] + self.air[0][k]
+        } else {
+            self.air[1][k - n]
+        }
     }
 }
 
@@ -787,9 +1310,23 @@ impl Law for Dusts<'_> {
     type Cell = Dusty;
 
     fn cell(&self, k: usize) -> Dusty {
+        let n = self.dust.len();
+        if k >= n {
+            // No bed under the air above. What falls from it goes to the air below.
+            return Dusty {
+                dust: 0.0,
+                air: self.air[1][k - n],
+                lifted: 0.0,
+                cover: 1.0,
+                fall: 0.0,
+                leaves: self.leaves(k),
+                area: self.winds.mesh.area(k),
+                dt: self.dt,
+            };
+        }
         Dusty {
             dust: self.dust[k],
-            air: self.air[k],
+            air: self.air[0][k],
             lifted: self.dt * self.lifted[k],
             cover: (self.cover)(k),
             fall: self.winds.fall[k] as f64,
@@ -843,8 +1380,8 @@ pub(crate) mod tests {
 
     fn sandy() -> Material {
         Material {
-            density: 2650.0,
-            diameter: [15.6e-6, 125e-6, 500e-6],
+            density: [2650.0; CLASSES],
+            diameter: [15.6e-6, 125e-6, 500e-6, 200e-6],
         }
     }
 
@@ -869,6 +1406,7 @@ pub(crate) mod tests {
         let velocity = move |d| turn(d).map(|v| v * speed);
         let breeze = Breeze {
             share: 1.0,
+            often: None,
             time: YEAR,
             spell: 0.0,
             velocity: &velocity,
@@ -885,7 +1423,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn sheet(cells: usize, kg: [f64; CLASSES]) -> Load {
+    fn sheet(cells: usize, kg: [f64; 3]) -> Load {
         let mut load = Load::empty(cells);
         for (bed, m) in load.bed.iter_mut().zip(kg) {
             bed.fill(m);
@@ -900,11 +1438,13 @@ pub(crate) mod tests {
     }
 
     /// Dust on the bed and in the air belong together. Sand has nowhere else to be.
-    fn unchanged(before: [f64; 4], after: [f64; 4]) {
+    fn unchanged(before: [f64; CLASSES + 1], after: [f64; CLASSES + 1]) {
+        let dust = |all: [f64; CLASSES + 1]| all[DUST] + all[CLASSES];
         for (a, b) in [
-            (before[0] + before[3], after[0] + after[3]),
+            (dust(before), dust(after)),
             (before[1], after[1]),
             (before[2], after[2]),
+            (before[HAZE], after[HAZE]),
         ] {
             assert!((a - b).abs() <= 1e-12 * a.max(b), "{before:?} {after:?}");
         }
@@ -961,6 +1501,7 @@ pub(crate) mod tests {
             let year = [
                 Breeze {
                     share: 0.5,
+                    often: None,
                     time: YEAR,
                     spell: 0.0,
                     velocity: &fast,
@@ -969,6 +1510,7 @@ pub(crate) mod tests {
                 },
                 Breeze {
                     share: 0.3,
+                    often: None,
                     time: YEAR,
                     spell: 0.0,
                     velocity: &slow,
@@ -1009,6 +1551,7 @@ pub(crate) mod tests {
             vec![],
             vec![Breeze {
                 share: 1.0,
+                often: None,
                 time: YEAR,
                 spell: 0.0,
                 velocity: &still,
@@ -1019,14 +1562,14 @@ pub(crate) mod tests {
             let winds = Winds::new(&relief, R, sandy(), &year, 0.003, &|_| 1.0);
             let mut load = sheet(grid.cell_count(), [2.0, 3.0, 5.0]);
             let tally = winds.step(&mut load, 1e9 * YEAR, WHOLE);
-            assert_eq!((tally.crossed, tally.raised), ([0.0; 3], 0.0));
+            assert_eq!((tally.crossed, tally.raised), ([0.0; CLASSES], 0.0));
             assert!(
                 load.bed
                     .iter()
                     .zip([2.0, 3.0, 5.0])
                     .all(|(b, m)| b.iter().all(|&v| v == m))
             );
-            assert!((0..grid.cell_count()).all(|k| winds.moves(k, 1e9 * YEAR) == [0.0; 3]));
+            assert!((0..grid.cell_count()).all(|k| winds.moves(k, 1e9 * YEAR) == [0.0; CLASSES]));
         }
     }
 
@@ -1044,10 +1587,11 @@ pub(crate) mod tests {
                 let mut load = sheet(grid.cell_count(), [0.0, 1e5, 0.0]);
                 let dt = YEAR;
                 winds.step(&mut load, dt, WHOLE);
-                // Against the most any cell passes on over the width of the body.
+                // Against the most any cell passes on over the width of the body, in dunes.
+                let dunes = 1.0 + 1e5 / (2650.0 * winds.heap(0));
                 let q = winds.moving[0].iter().fold(0.0f32, |a, &b| a.max(b)) as f64;
                 for bed in &load.bed[1] {
-                    most = most.max((bed - 1e5).abs() / (q * dt / R));
+                    most = most.max((bed - 1e5).abs() / (q * dunes * dt / R));
                 }
             }
             worst.push(most);
@@ -1156,6 +1700,683 @@ pub(crate) mod tests {
         sums.map(|(kg, area)| kg / area)
     }
 
+    /// F464. A storm that blows at one place a third of the time and nowhere else moves a third
+    /// of the sand there that a steady wind would, and none elsewhere.
+    #[test]
+    fn a_wind_blows_as_often_as_it_does_at_each_place() {
+        let grid = CubeSphere::new(32);
+        let level = Relief::new(&Field::filled(grid, 0.0), R);
+        let turn = around([0.0, 0.0, 1.0]);
+        let wind = |d| turn(d).map(|v| 15.0 * v);
+        let east = |k: usize| grid.center(grid.cell(k))[1] > 0.0;
+        let often = |k: usize| if east(k) { 1.0 / 3.0 } else { 0.0 };
+        let of = |often: Option<&(dyn Fn(usize) -> f64 + Sync)>| {
+            let sky = under(earth());
+            let breeze = Breeze {
+                share: 1.0,
+                often,
+                time: YEAR,
+                spell: 0.0,
+                velocity: &wind,
+                centres: &|_, d| wind(d),
+                sky: &sky,
+            };
+            Winds::new(
+                &level,
+                R,
+                sandy(),
+                &[breeze],
+                drag_of(LAND_ROUGHNESS),
+                &|_| 1.0,
+            )
+        };
+        let (steady, stormy) = (of(None), of(Some(&often)));
+        // Sand drifts the way the wind blows, over the cube's skewed corners as elsewhere. Where
+        // the wind is hardly strong enough, some sides of a cell pass sand and others none.
+        let mut strong = 0;
+        for k in 0..grid.cell_count() {
+            let blows = wind(grid.center(grid.cell(k)));
+            let (drift, zero) = (steady.drift(k, 1), steady.drift(k, DUST));
+            let speed = dot(blows, blows).sqrt();
+            if speed > 10.0 {
+                let along = dot(drift, blows) / (dot(drift, drift).sqrt() * speed);
+                assert!(along > 0.995, "{k}: {along}");
+                strong += 1;
+            }
+            assert_eq!(zero, [0.0; 3]);
+        }
+        assert!(strong > 3000, "{strong}");
+        let mut seen = 0;
+        for k in 0..grid.cell_count() {
+            let y = grid.center(grid.cell(k))[1];
+            // Away from where the two halves meet.
+            if y.abs() < 0.1 {
+                continue;
+            }
+            let sum = |w: &Winds| w.sand[0][k].iter().map(|&q| q as f64).sum::<f64>();
+            let (all, part) = (sum(&steady), sum(&stormy));
+            if y > 0.0 && all > 0.0 {
+                assert!(
+                    (part / all - 1.0 / 3.0).abs() < 0.01,
+                    "{k}: {part} of {all}"
+                );
+                // Dunes are as large however seldom it blows.
+                assert!((stormy.heap(k) / steady.heap(k) - 1.0).abs() < 1e-5);
+                seen += 1;
+            } else {
+                assert!(y > 0.0 || part == 0.0, "{k}: {part}");
+            }
+        }
+        assert!(seen > 1000);
+    }
+
+    /// F469. Sand that already lay in a hollow when the wind was found takes none of the room
+    /// measured over it.
+    #[test]
+    fn a_hollow_s_room_is_over_what_already_lies_in_it() {
+        let grid = CubeSphere::new(48);
+        let relief = bowl(grid);
+        let turn = around([0.0, 0.0, 1.0]);
+        let wind = |d| turn(d).map(|v| 12.0 * v);
+        let breeze = Breeze {
+            share: 1.0,
+            often: None,
+            time: YEAR,
+            spell: 0.0,
+            velocity: &wind,
+            centres: &|_, d| wind(d),
+            sky: &under(earth()),
+        };
+        // 7 m of sand, 4 m of which had filled a hollow before.
+        let floor = |_| Floor {
+            laid: 7.0,
+            filled: 4.0,
+            ..Floor::land(1.0)
+        };
+        let drag = drag_of(LAND_ROUGHNESS);
+        let winds = Winds::found(&relief, R, sandy(), &[breeze], drag, &floor);
+        let brims = winds.brims(0, |_| 0.0).1;
+        let mut sheltered = 0;
+        for (p, &k) in winds.pits.iter().enumerate() {
+            let expected = relief.room(k as usize)[1] + 7.0;
+            assert!((winds.full(k as usize) as f64 / expected - 1.0).abs() < 1e-5);
+            if brims[p].over > 0.5 {
+                sheltered += 1;
+                assert!(brims[p].from >= 0.99999 * 7.0 * 2650.0);
+                assert!(brims[p].to >= 0.99999 * expected * 2650.0, "{:?}", brims[p]);
+            }
+        }
+        assert!(sheltered > 10);
+        let open = (0..grid.cell_count()).filter(|&k| winds.hollow[k] == 0);
+        assert!(open.map(|k| winds.full(k)).all(|full| full == 4.0));
+    }
+
+    /// F469. What a hollow keeps and what it passes on make up all that came, whether the wind
+    /// finds none of it, some or all, and the solver's straight line meets the law where it is
+    /// drawn.
+    #[test]
+    fn a_hollow_s_sand_adds_up_however_full_it_is() {
+        for (from, to) in [
+            (0.0, 100.0),
+            (30.0, 300.0),
+            (270.0, 300.0),
+            (0.0, 1e7),
+            (50.0, 50.0),
+        ] {
+            for (under, over) in [(1.0, 0.0), (0.3, 0.7), (1e-6, 0.9), (0.5, 2.0), (0.9, 0.1)] {
+                // Without a hollow there is nothing between, and nothing without one.
+                if (from == to) != (over == 0.0) {
+                    continue;
+                }
+                for (reach, other) in [
+                    (0.1, 0.0),
+                    (50.0, 0.0),
+                    (1e6, 0.0),
+                    (50.0, 40.0),
+                    (1e6, 400.0),
+                ] {
+                    let c = Sandy {
+                        start: 2.0,
+                        other,
+                        cover: other + 0.13,
+                        reach,
+                        each: 3.0,
+                        brim: Brim {
+                            from,
+                            to,
+                            under,
+                            over,
+                            heap: 1e5,
+                        },
+                    };
+                    let mut last = (0.0, 0.0);
+                    for income in [
+                        0.01, 1.0, 29.0, 31.0, 100.0, 299.0, 301.0, 1e4, 1e6, 1.1e6, 1e8,
+                    ] {
+                        let m = c.rest(income);
+                        let level = c.level(m);
+                        assert!(
+                            ((m + reach * level) / income - 1.0).abs() < 1e-7,
+                            "{c:?}: of {income} {m} stays and {} goes",
+                            reach * level
+                        );
+                        assert!(m >= last.0 && level >= last.1, "{c:?}: {income}");
+                        last = (m, level);
+                        let (keeps, gives) = Sands::keeps(&c, level);
+                        assert!(keeps > 0.0 && gives >= 0.0, "{c:?}: {keeps} {gives}");
+                        // Of a bed beyond some 1e7 grains a level says no more.
+                        if m < 1e6 {
+                            let line = keeps * level - (gives - c.start * c.each);
+                            assert!(
+                                (line / (m * c.each) - 1.0).abs() < 1e-4,
+                                "{c:?}: {m} {line}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// F469. Wind sweeps sand over a crater. A little stays under its rim. Far more than it can
+    /// hold fills it to its brim, and the rest goes on round the world.
+    #[test]
+    fn a_crater_fills_to_its_brim_and_no_further() {
+        let grid = CubeSphere::new(48);
+        let relief = bowl(grid);
+        let winds = steady(&relief, [0.0, 0.0, 1.0], 12.0);
+        let density = 2650.0;
+        let inside =
+            |k: usize| angle_between(grid.center(grid.cell(k)), [1.0, 0.0, 0.0]) * R < 15e3;
+        let held = |each: f64| {
+            let mut load = sheet(grid.cell_count(), [0.0, each * density, 0.0]);
+            let start = load.total(winds.mesh());
+            let mut swept = Tally::default();
+            for years in [1e3, 1e4, 1e5, 1e6] {
+                swept = winds.step(&mut load, years * YEAR, WHOLE);
+            }
+            sound(&load);
+            unchanged(start, load.total(winds.mesh()));
+            println!(
+                "{each} m: {} sweeps, {:.1e} short",
+                swept.sweeps, swept.short
+            );
+            let (mut depth, mut room, mut most, mut cells) = (0.0, 0.0, 0.0f64, 0);
+            for k in (0..grid.cell_count()).filter(|&k| inside(k)) {
+                depth += load.bed[1][k] / density;
+                room += relief.room(k)[1];
+                most = most.max(load.bed[1][k] / density - relief.room(k)[1]);
+                cells += 1;
+            }
+            (depth / cells as f64, room / cells as f64, most)
+        };
+        let (few, room, _) = held(1.0);
+        let (many, _, over) = held(400.0);
+        println!("room {room} m: {few} m of a little, {many} m of a lot, {over} m over the brim");
+        assert!(few > 5.0 && few < 0.9 * room, "{few} {room}");
+        // Over the brim it lies as deep as on the plains, never in a tower.
+        assert!(
+            many > 0.9 * room && over < 3.0 * 400.0,
+            "{many} {room} {over}"
+        );
+    }
+
+    /// How far over a steep ridge a place lies to the east, in its widths of 6 km, and along it.
+    fn crest(d: [f64; 3]) -> (f64, f64) {
+        (d[1].atan2(d[0]) * R / 6e3, d[2])
+    }
+
+    fn ridge(grid: CubeSphere) -> Relief {
+        Relief::new(
+            &Field::from_fn(grid, |_, d| {
+                let (x, y) = crest(d);
+                (3000.0 * (-x * x - (y / 0.4).powi(2)).exp()) as f32
+            }),
+            R,
+        )
+    }
+
+    /// F469. The wind begins to find sand in its shelter at the end of the still pocket, or where
+    /// it is strong enough again to move it, whichever lies higher. A light wind comes back later.
+    #[test]
+    fn the_wind_comes_back_as_a_shelter_fills() {
+        let grid = CubeSphere::new(96);
+        let relief = ridge(grid);
+        let none = vec![0.0; grid.cell_count()];
+        let [strong, light] = [16.0, 2.8].map(|speed| {
+            let winds = steady(&relief, [0.0, 0.0, 1.0], speed);
+            let brims = winds.brims(0, |k| none[k]).1;
+            (winds, brims)
+        });
+        let (mut still, mut later, mut weak) = (0, 0, 0);
+        for (p, &k) in strong.0.pits.iter().enumerate() {
+            let (x, y) = crest(grid.center(grid.cell(k as usize)));
+            let (s, l) = (strong.1[p], light.1[p]);
+            if y.abs() > 0.3 || s.over == 0.0 || l.over == 0.0 {
+                continue;
+            }
+            let [pocket, level] = relief.room(k as usize).map(|r| r * 2650.0);
+            let at = relief.exposure(
+                k as usize,
+                around([0.0, 0.0, 1.0])(grid.center(grid.cell(k as usize))),
+            );
+            assert!(s.from < s.to && s.to > 0.99999 * level && s.to < 1.12 * level);
+            assert!(l.from >= 0.999 * s.from, "{k}: {l:?} {s:?}");
+            later += usize::from(l.from > s.from + 0.05 * level);
+            if at.still == 1.0 {
+                assert!(s.from >= 0.999 * pocket, "{k}: {s:?} {pocket}");
+                still += 1;
+            } else if at.still == 0.0 && x < 0.0 && at.stress > 0.9 {
+                // Wind enough from the start.
+                assert_eq!(s.from, 0.0, "{k}: {s:?}");
+                weak += 1;
+            }
+        }
+        println!("{still} cells in still air, {later} find a light wind later, {weak} open");
+        assert!(
+            still > 40 && later > 20 && weak > 50,
+            "{still} {later} {weak}"
+        );
+    }
+
+    /// F469. A search cut short leaves no more sand out of place than it says, though shelters
+    /// fill and open on the way.
+    #[test]
+    fn no_more_sand_is_out_of_place_than_the_search_says() {
+        let grid = CubeSphere::new(48);
+        let winds = steady(&bowl(grid), [0.0, 0.0, 1.0], 12.0);
+        let step = |until| {
+            let mut load = sheet(grid.cell_count(), [0.0, 40.0 * 2650.0, 0.0]);
+            let short = winds.step(&mut load, 1e5 * YEAR, until).short;
+            (load, short)
+        };
+        let exact = step(WHOLE).0;
+        let whole = exact.total(winds.mesh())[1];
+        for rounds in [1, 2, 4] {
+            let (load, short) = step((rounds, SETTLED));
+            // Sand out of place is missing in one cell and too much in another.
+            let apart = det_sum(grid.cell_count(), |k| {
+                0.5 * (load.bed[1][k] - exact.bed[1][k]).abs() * winds.mesh().area(k)
+            }) / whole;
+            println!("{rounds} rounds: {apart:.2e} out of place, {short:.2e} at most");
+            assert!(apart < 1.01 * short, "{rounds}: {apart} {short}");
+        }
+    }
+
+    /// F469. One wind over a steep ridge. The still pocket behind it fills until the wind meets
+    /// the sand, and the rest goes on. It never stands in a tower behind the crest.
+    #[test]
+    fn a_pocket_behind_a_ridge_fills_and_no_further() {
+        let grid = CubeSphere::new(96);
+        let relief = ridge(grid);
+        let winds = steady(&relief, [0.0, 0.0, 1.0], 12.0);
+        let mut load = sheet(grid.cell_count(), [0.0, 60.0 * 2650.0, 0.0]);
+        let start = load.total(winds.mesh());
+        for years in [1e4, 1e5, 1e6] {
+            winds.step(&mut load, years * YEAR, WHOLE);
+        }
+        sound(&load);
+        unchanged(start, load.total(winds.mesh()));
+        let (mut over, mut full, mut deepest) = (0.0f64, 0.0f64, 0.0f64);
+        for k in 0..grid.cell_count() {
+            let (x, y) = crest(grid.center(grid.cell(k)));
+            if y.abs() < 0.3 && x.abs() < 10.0 {
+                let (deep, room) = (load.bed[1][k] / 2650.0, relief.room(k)[1]);
+                deepest = deepest.max(deep);
+                over = over.max(deep - room);
+                if room > 300.0 {
+                    full = full.max(deep / room);
+                }
+            }
+        }
+        println!("{deepest} m behind the ridge, {over} m over its brim, {full} of its room");
+        assert!(over < 200.0, "{over}");
+        assert!(full > 0.9, "{full}");
+    }
+
+    /// F469. Sand blown into a lake sinks until it has filled it. Then the wind carries what comes
+    /// after on, and none piles up in a tower. A lake too large for the sand keeps all of it.
+    #[test]
+    fn a_lake_fills_and_then_lets_sand_pass() {
+        let grid = CubeSphere::new(32);
+        let level = Relief::new(&Field::filled(grid, 0.0), R);
+        let turn = around([0.0, 0.0, 1.0]);
+        let sky = under(earth());
+        let lake = |k: usize| angle_between(grid.center(grid.cell(k)), [1.0, 0.0, 0.0]) < 0.15;
+        let held = |depth: f64, least: f64| {
+            // Strong opposite the lake, where it starts sand, and as light as `least` over it.
+            let wind = |d: [f64; 3]| {
+                let speed = least + (12.0 - least) * (0.5 - 0.5 * d[0]).powi(2);
+                turn(d).map(|v| speed * v)
+            };
+            let floor = |k: usize| match lake(k) {
+                true => Floor {
+                    free: 0.0,
+                    risen: 1.0,
+                    water: depth,
+                    laid: 0.0,
+                    filled: 0.0,
+                },
+                false => Floor::land(1.0),
+            };
+            let breeze = Breeze {
+                share: 1.0,
+                often: None,
+                time: YEAR,
+                spell: 0.0,
+                velocity: &wind,
+                centres: &|_, d| wind(d),
+                sky: &sky,
+            };
+            let drag = drag_of(LAND_ROUGHNESS);
+            let winds = Winds::found(&level, R, sandy(), &[breeze], drag, &floor);
+            for k in 0..grid.cell_count() {
+                let full = if lake(k) { depth / 0.9 } else { 0.0 };
+                assert!((winds.full(k) as f64 - full).abs() < 1e-3 * depth);
+            }
+            let mut load = sheet(grid.cell_count(), [0.0, 2650.0, 0.0]);
+            let start = load.total(winds.mesh());
+            for years in [1e4, 1e6] {
+                winds.step(&mut load, years * YEAR, WHOLE);
+            }
+            sound(&load);
+            unchanged(start, load.total(winds.mesh()));
+            let cells = (0..grid.cell_count()).filter(|&k| lake(k));
+            let depths: Vec<f64> = cells.map(|k| load.bed[1][k] / 2650.0).collect();
+            let mean = depths.iter().sum::<f64>() / depths.len() as f64;
+            let most = depths.iter().copied().fold(0.0, f64::max);
+            let beside = grid.index(grid.locate([0.0, 1.0, 0.0]).0);
+            let beside = load.bed[1][beside] / 2650.0;
+            println!(
+                "a lake of {depth} m holds {mean} m, at most {most} m, and {beside} m lie beside it"
+            );
+            (mean, most, beside)
+        };
+        // Full, it carries as much as the ground about it, over the tenth in which it dries.
+        let shallow = held(3.0, 12.0);
+        let over = shallow.0 - shallow.2;
+        assert!(
+            (3.0..3.5).contains(&over) && shallow.1 < 1.1 * shallow.0,
+            "{shallow:?}"
+        );
+        // A wind too light to start sand keeps what comes moving, over the filled lake too.
+        let light = held(3.0, 3.0);
+        assert!(light.1 < 15.0, "{light:?}");
+        let deep = held(1000.0, 12.0);
+        assert!(deep.0 > 10.0 * shallow.0 && deep.1 < 1120.0, "{deep:?}");
+    }
+
+    /// F470. Winds that meet bring sand together. It stands in dunes there, passes more of itself
+    /// on the deeper it lies, and so spreads. Twice the sand makes a wider sea, not only a
+    /// deeper one. Without its dunes all of it would stand in one row of cells.
+    #[test]
+    fn sand_spreads_into_a_sea_where_winds_meet() {
+        let grid = CubeSphere::new(64);
+        let level = Relief::new(&Field::filled(grid, 0.0), R);
+        let sky = under(earth());
+        // North and south in turn, and stronger toward the equator than away from it.
+        let toward = |sign: f64| {
+            move |d: [f64; 3]| {
+                let across = [0.0, 0.0, sign * 12.0 - 4.0 * d[2]];
+                let up = dot(across, d);
+                std::array::from_fn(|a| across[a] - up * d[a])
+            }
+        };
+        let (north, south) = (toward(1.0), toward(-1.0));
+        let mut winds = Winds::still(&level, R, sandy(), &|_| Floor::land(1.0));
+        for wind in [&north as &(dyn Fn([f64; 3]) -> [f64; 3] + Sync), &south] {
+            let breeze = Breeze {
+                share: 0.5,
+                often: None,
+                time: 0.5 * YEAR,
+                spell: 0.0,
+                velocity: wind,
+                centres: &|_, d| wind(d),
+                sky: &sky,
+            };
+            winds.blow(&level, &breeze, drag_of(LAND_ROUGHNESS), &|_| {
+                Floor::land(1.0)
+            });
+        }
+        let winds = winds.done();
+        let sea = |each: f64| {
+            let mut load = sheet(grid.cell_count(), [0.0, each * 2650.0, 0.0]);
+            for years in [1e4, 1e6, 1e8] {
+                winds.step(&mut load, years * YEAR, WHOLE);
+            }
+            sound(&load);
+            let depth = |k: usize| load.bed[1][k] / 2650.0;
+            let most = (0..grid.cell_count()).map(depth).fold(0.0, f64::max);
+            let of = |k: usize| winds.mesh().area(k);
+            let whole = det_sum(grid.cell_count(), |k| depth(k) * of(k));
+            let wide = det_sum(grid.cell_count(), |k| {
+                if depth(k) > 0.2 * most { of(k) } else { 0.0 }
+            });
+            let held = det_sum(grid.cell_count(), |k| {
+                if depth(k) > 0.2 * most {
+                    depth(k) * of(k)
+                } else {
+                    0.0
+                }
+            });
+            let km = wide / (TAU * R) / 1e3;
+            println!(
+                "{each} m of sand: at most {most:.0} m deep, {:.0}% of it in a sea {km:.0} km wide",
+                100.0 * held / whole
+            );
+            (most, km)
+        };
+        println!(
+            "dunes double their crests' stress at {:.0} m",
+            winds.heap(0)
+        );
+        let (less, more) = (sea(3.0), sea(30.0));
+        assert!(
+            more.0 < 9.0 * less.0 && more.1 > less.1,
+            "{less:?} {more:?}"
+        );
+    }
+
+    /// F469. Winds nearly as strong to as fro pass their sand on a million times, and beds go from
+    /// half sand to nearly all of it from place to place. A search that raised them along
+    /// straight lines overshot, took it back and began again. On one world it never ended.
+    #[test]
+    fn beds_nearly_all_sand_settle_as_soon_as_others() {
+        let f = 192u32;
+        let grid = CubeSphere::new(f);
+        let mut seed = 9u64;
+        let mut any = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mesh = Mesh::new(grid, R);
+        for net in [0.01, 0.03] {
+            let rate: Vec<[f32; 4]> = (0..grid.cell_count())
+                .map(|k| {
+                    let d = grid.center(grid.cell(k));
+                    let blows = [
+                        (5.0 * d[1]).sin(),
+                        (4.0 * d[2] + 1.0).sin(),
+                        (6.0 * d[0]).cos(),
+                    ];
+                    let strong = 1e6 * (0.55 + 0.45 * (7.0 * d[1] + 3.0 * d[0]).sin());
+                    std::array::from_fn(|side| {
+                        let facing = mesh.out(k, side, blows) / mesh.length(k, side);
+                        (strong * (1.0 + net * facing) * (1.0 + 0.02 * any())) as f32
+                    })
+                })
+                .collect();
+            let cells = rate
+                .iter()
+                .map(|rate| Sandy {
+                    start: 20.0 * any(),
+                    other: 0.0,
+                    cover: 1.5,
+                    reach: rate.iter().map(|&r| r as f64).sum(),
+                    each: 1.0,
+                    brim: Brim {
+                        from: 0.0,
+                        to: 0.0,
+                        under: 1.0,
+                        over: 0.0,
+                        heap: 5e5,
+                    },
+                })
+                .collect();
+            let (_, rounds, short) =
+                Ladder::new(f, 1).settle((&rate, &[]), &Sands { cells }, (60, 1e-4));
+            println!("{rounds} rounds, {short:.1e} short");
+            assert!(short <= 1e-4 && rounds < 15, "{net}: {rounds} {short}");
+        }
+    }
+
+    /// Where winds are so light that hardly a grain ever moves, a hollow's rates may be too small
+    /// to add up. It then holds sand as open ground does.
+    #[test]
+    fn a_hollow_in_the_lightest_winds_still_adds_up() {
+        let grid = CubeSphere::new(16);
+        let mut winds = steady(&bowl(grid), [0.0, 0.0, 1.0], 12.0);
+        let least = f32::from_bits(1);
+        for rate in winds.sand.iter_mut().chain(&mut winds.brimful) {
+            for rate in rate.iter_mut().flatten() {
+                *rate = if *rate > 0.0 { least } else { 0.0 };
+            }
+        }
+        for (own, &k) in winds.pits.iter().enumerate() {
+            winds.sand[0][k as usize] = [0.0; 4];
+            winds.brimful[0][own] = [least, 0.0, 0.0, 0.0];
+        }
+        let mut load = sheet(grid.cell_count(), [5.0, 100.0, 100.0]);
+        let start = load.total(winds.mesh());
+        let tally = winds.step(&mut load, 1e6 * YEAR, WHOLE);
+        sound(&load);
+        unchanged(start, load.total(winds.mesh()));
+        assert!(tally.raised.is_finite() && tally.crossed.iter().all(|c| c.is_finite()));
+    }
+
+    /// Winds of up to 6 m/s that meet at the equator from both sides, stirring `depth` m of air
+    /// under a sky of this scale height.
+    fn meeting(grid: CubeSphere, depth: f64, settling: f64, scale_height: f64) -> Winds {
+        let level = Relief::new(&Field::filled(grid, 0.0), R);
+        let wind = |d: [f64; 3]| {
+            let across = [0.0, 0.0, -12.0 * d[2]];
+            let up = dot(across, d);
+            std::array::from_fn(|a| across[a] - up * d[a])
+        };
+        let sky = Sky {
+            settling,
+            scale_height,
+            ..sandy().under(earth(), depth).unwrap()
+        };
+        let breeze = Breeze {
+            share: 1.0,
+            often: None,
+            time: YEAR,
+            spell: 0.0,
+            velocity: &wind,
+            centres: &|_, d| wind(d),
+            sky: &|_| sky,
+        };
+        let free = |_| 0.0;
+        Winds::new(
+            &level,
+            R,
+            sandy(),
+            &[breeze],
+            drag_of(LAND_ROUGHNESS),
+            &free,
+        )
+    }
+
+    /// F466: air cannot sort what is mixed evenly through it, however its winds meet and part.
+    #[test]
+    fn dust_mixed_through_the_air_stays_mixed_where_winds_meet() {
+        let grid = CubeSphere::new(32);
+        let n = grid.cell_count();
+        let (depth, scale) = (1500.0f64, 8000.0f64);
+        let winds = meeting(grid, depth, 0.0, scale);
+        // As much in each kilogram of the air above as of the air below.
+        let below = 1.0 - (-depth / scale).exp();
+        let above = (-depth / scale).exp() - (-TROPOPAUSE_SCALE_HEIGHTS).exp();
+        let mut load = Load::empty(n);
+        load.airborne.fill(1.0);
+        load.aloft.fill(above / below);
+        let start = load.total(winds.mesh());
+        winds.step(&mut load, 3e6, WHOLE);
+        for k in 0..n {
+            assert!(
+                (load.airborne[k] - 1.0).abs() < 1e-4,
+                "{}",
+                load.airborne[k]
+            );
+            assert!((load.aloft[k] * below / above - 1.0).abs() < 1e-4);
+        }
+        unchanged(start, load.total(winds.mesh()));
+    }
+
+    /// F466: dust in the upper air falls out of it by its own weight, where no wind parts to
+    /// bring it down.
+    #[test]
+    fn dust_falls_out_of_the_upper_air() {
+        let grid = CubeSphere::new(16);
+        let level = Relief::new(&Field::filled(grid, 0.0), R);
+        let turn = around([0.0, 0.0, 1.0]);
+        let wind = move |d| turn(d).map(|v| 3.0 * v);
+        let sky = Sky {
+            scale_height: 8000.0,
+            ..sandy().under(earth(), 1500.0).unwrap()
+        };
+        let breeze = Breeze {
+            share: 1.0,
+            often: None,
+            time: YEAR,
+            spell: 0.0,
+            velocity: &wind,
+            centres: &|_, d| wind(d),
+            sky: &|_| sky,
+        };
+        let drag = drag_of(LAND_ROUGHNESS);
+        let winds = Winds::new(&level, R, sandy(), &[breeze], drag, &|_| 0.0);
+        let mut load = Load::empty(grid.cell_count());
+        load.aloft.fill(1.0);
+        // As long as it takes to fall one scale height leaves half of it there, in one step.
+        winds.step(&mut load, 8000.0 / sky.settling, WHOLE);
+        for &left in &load.aloft {
+            assert!((left - 0.5).abs() < 0.01, "{left}");
+        }
+    }
+
+    /// F466: dust let go evenly heaps up where winds meet if their air has nowhere to go. If it
+    /// rises and returns above, the dust comes down over the whole of its round.
+    #[test]
+    fn dust_rises_where_winds_meet_and_falls_beyond() {
+        let grid = CubeSphere::new(48);
+        let n = grid.cell_count();
+        let heaped = |scale_height: f64| {
+            let winds = meeting(grid, 1500.0, 0.02, scale_height);
+            let mut load = Load::empty(n);
+            load.airborne.fill(1.0);
+            let start = load.total(winds.mesh());
+            // Months, until all has come down.
+            for _ in 0..4 {
+                winds.step(&mut load, 1e7, WHOLE);
+            }
+            sound(&load);
+            unchanged(start, load.total(winds.mesh()));
+            let (mut kg, mut area) = (0.0, 0.0);
+            for k in 0..n {
+                if grid.center(grid.cell(k))[2].abs() < 0.05 {
+                    kg += load.bed[DUST][k] * winds.mesh().area(k);
+                    area += winds.mesh().area(k);
+                }
+            }
+            kg / area
+        };
+        let (closed, open) = (heaped(f64::INFINITY), heaped(8000.0));
+        println!("where winds meet: {closed} times the mean closed in, {open} with air above");
+        assert!(closed > 4.0 && open < 0.5 * closed, "{closed} {open}");
+    }
+
     /// Sand blown over a crater drops into the still air under its upwind rim and is
     /// stripped from the downwind one, at any resolution and in however many steps.
     #[test]
@@ -1236,6 +2457,7 @@ pub(crate) mod tests {
         let year = [
             Breeze {
                 share: 0.5,
+                often: None,
                 time: YEAR,
                 spell: 0.0,
                 velocity: &east,
@@ -1244,6 +2466,7 @@ pub(crate) mod tests {
             },
             Breeze {
                 share: 0.5,
+                often: None,
                 time: YEAR,
                 spell: 0.0,
                 velocity: &west,
@@ -1296,6 +2519,7 @@ pub(crate) mod tests {
                 };
                 let breeze = Breeze {
                     share: 1.0,
+                    often: None,
                     time: YEAR / 50.0,
                     spell: 0.0,
                     velocity: &velocity,
@@ -1388,6 +2612,7 @@ pub(crate) mod tests {
             };
             let breeze = Breeze {
                 share: 1.0,
+                often: None,
                 time: YEAR,
                 spell: 0.0,
                 velocity: &wind,
@@ -1441,6 +2666,7 @@ pub(crate) mod tests {
             let year = [
                 Breeze {
                     share: 0.5,
+                    often: None,
                     time: YEAR,
                     spell,
                     velocity: &east,
@@ -1449,6 +2675,7 @@ pub(crate) mod tests {
                 },
                 Breeze {
                     share: 0.5,
+                    often: None,
                     time: YEAR,
                     spell,
                     velocity: &west,
@@ -1513,6 +2740,7 @@ pub(crate) mod tests {
         let (east, west) = (level(11.0), level(-11.0));
         let wind = |velocity, centres| Breeze {
             share: 0.5,
+            often: None,
             time: YEAR,
             spell: 10.0 * 86_400.0,
             velocity,
@@ -1563,6 +2791,7 @@ pub(crate) mod tests {
         for run in [2e3, 8e3, 40e3] {
             let wind = |velocity, centres| Breeze {
                 share: 0.5,
+                often: None,
                 time: YEAR,
                 spell: run / pace(0.0),
                 velocity,

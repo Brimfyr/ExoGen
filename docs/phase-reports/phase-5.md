@@ -18,11 +18,68 @@ The findings continue Phase 4F's numbering from F234.
 | **[M122 · Where is material available?](#the-hundred-and-twenty-second-milestone-available-dust-and-sand) · Complete** | Trace dust and sand back to loose deposits and weathered bed. Separate exposed stock from wet, frozen, submerged and buried material. | The four inventories balance. Repeated withdrawals stop at the exposed mass. Exchanging fines between regolith and dust preserves solid height. All 206 existing maps match. |
 | **[M123 · Where does it settle?](#the-hundred-and-twenty-third-milestone-wind-over-terrain) · Complete** | Let the ground speed, slow and shelter the wind. Separate the winds that start sand from those that keep it moving. Carry sand and dust downwind over a test world, and let stones close the bed they are left on. | Each class of grain balances on the bed and in the air. The same crater fills alike anywhere on the cube. No planet uses it yet, so existing maps do not change. |
 | **[M124 · Mars, Titan, the Earth-like and the Moon](#the-hundred-and-twenty-fourth-milestone-the-wind-on-finished-worlds) · Complete** | Run the transport on the finished planets and on one world in between. Give sorted sand a layer of its own. Let steep deposits slump after the wind has passed. | Grains balance on each body and the Moon is untouched. Mars's sand covers about the area of its mapped dunes, but too little of it lies in the north. 88% of Titan's lies within 30° of the equator, as its dunes do, but it is ten thousand times too little. |
-| **M125 · Titan's sand** | An organic source of sand, and the winds near the equator, before any verdict on its dunes. | Where the sand comes from, and which way it moves. |
+| **[M125 · Titan's sand](#the-hundred-and-twenty-fifth-milestone-titans-sand-and-the-winds-near-the-equator) · Complete** | An organic source of sand, and the winds near the equator, before any verdict on its dunes. | Titan's haze makes 371,000 km³ of sand, as much as its dunes hold. Storms carry it east, and most of what lies dry gathers in belts at 16° S and 14° N. More than half still fills the lakes of old craters. |
 
 M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-twenty-fifth milestone. Titan's sand and the winds near the equator
+
+**23 December 2026 · F463 to F470.** M124 gave Titan ten thousand times too little sand and piled Mars's dust into one belt. This milestone finds the missing sand in Titan's haze, lets its storms blow it, and mends what the winds near the equator lacked. Titan's sand then showed three more faults in how sand comes to rest, and those are mended for every world. The finish advances to version 279.
+
+**The haze becomes sand (F467, F468).** Starlight breaks methane high in the air and the pieces fall as an orange haze. On the ground its grains weld together, and in some ten million years at Titan's 94 K they are as large as sand. The haze's rate follows from the star's light by a law measured on Titan. Each kind of haze is an entry in a list, so Venus's sulfuric acid has one too, though none of it reaches the hot ground. The same law gives sand on Titan and none on Pluto, where the cold stops the welding. One thing is an input, how long the gas has been there: half a billion years for Titan's methane, by its isotopes, and the body's age wherever nothing is measured.
+
+**Storms (F464, F465).** Rain that evaporates as it falls cools its air, which sinks and runs out along the ground. One set of constants gives gusts of 10 to 20 m/s in Earth's tropics and 5 to 12 m/s on Titan, about once in its year at any one place. They blow all ways, but the wind higher up carries them eastward. So sand on Titan goes east though its everyday wind goes west, as its dunes show and as [Charnay et al. (2015)](https://arxiv.org/abs/1504.03404) proposed. Mars has no rain and no storms.
+
+**The winds near the equator (F463, F466).** Two things were missing.
+
+- **Air keeps its momentum as it crosses the latitudes.** Without that no world had an eastward or westward wind at its equator. Now Earth's, Mars's and Titan's equators blow from the east, as measured or modelled. Earth's does so at a quarter of its measured speed, for the rest comes from winds higher up.
+- **Air that meets must rise, and takes its dust with it.** Before, dust carried into such a belt could only fall there.
+
+**What Titan's sand showed next.** The first maps with the haze had no dunes, and sand up to 4.7 km deep.
+
+- **Shelters never filled (F469).** Sand gathered below higher ground without end. Now the wind comes back to it as it fills the shelter.
+- **Lakes swallowed it (F469).** 98% of the haze lay in lakes that cover 5% of Titan, for nothing ever left one. Now sand fills a lake, and what comes after lies dry on top and blows on. The dunes appeared with this.
+- **It stood in one row of cells where winds meet (F470).** Deep sand forms dunes, whose crests reach into faster air, so the deeper it lies the more of it moves on. That spreads it into broad belts.
+
+### Titan's dune belts
+
+Its haze makes 371,000 km³ of sand where weathered ice gave 28. Its real dunes hold 170,000 to 440,000 ([Rodriguez et al. 2014](https://hal.archives-ouvertes.fr/hal-00911014)).
+
+- **Which way.** Storms carry sand 0.19 to 0.20 m² eastward in a year near the equator, and the everyday winds 0.003 to 0.007 westward. Charnay et al. have 0.15, and 0.0015 to 0.018.
+- **The southern belt** runs all the way round between 14° and 19° S, 10 to 26 m deep in the middle case.
+- **The northern belt** lies at 12° to 16° N, up to 9 m deep, along the 90° of longitude west of the giant ring basin. The basin catches what comes, and bare ground lies downwind of it for 80°.
+- **Beyond 60°** storms hardly blow, and the sand lies some 3 m deep as it fell.
+- **Against the real ones.** Titan's dunes too keep within 30° of the equator, but they cover 17.5% of it. Here 6% lies under more than 7 m of sand there. More than half of all the sand, some 60%, fills what were lakes, in old craters and in the troughs of the rings. The real Titan's lakes lie near its poles, and it has some 90 known craters where this one has 9,000 over 8 km. Both come from outside this milestone: how long a crater lasts is still a stand-in until rivers and burial wear them down, and the methane rain is nearly even from pole to pole, which the user parked.
+
+### The other worlds
+
+| World | What moved |
+|---|---|
+| Mars | Its sand lies where it did, 577 km³ of it. Its dust belt was a line from 3° to 6° N. It now reaches from 5° to 11° N, broken by the ground, and still holds two thirds of the dust. |
+| Mars under ten times its air | Its dust leaves the line at 5° N for hollows as far as 30° N. One hollow still takes 304 m of sand, for it is that deep. |
+| Venus | As before. 96% of its dust lies within 1.5° of the equator, which M124 had too and did not say. |
+| The Earth-like | As before, but for a sharp point in the dust off its west coasts at the equator, which is gone. |
+| TRAPPIST-1e | Its surface winds blow toward the place under its star and had left most of their dust there. The air that rises there now spreads some of it over the night side. |
+| Pluto, Triton | Hardly a grain moves. Their nitrogen ice moved a little on Pluto, where it stays at 80° W, and from the south pole to the north on Triton. Either pole will do: they are nearly alike there, and the ground that decides is generated. |
+
+**A solver that went in circles.** The first full-size maps of Mars, Venus and the in-between world had not settled. On the last, ten times the sand there was still lay in the wrong place by the solver's own measure. Two things were behind it. The measure drew a straight line through a law that bends, and is exact now. And the search raised a bed's sand along such a line too, overshot, took it back and began again. It now raises the sand by its mass. The problems it could not settle in 60 rounds take 10 to 17. That leaves room for a search a hundred times stricter, which moves no dune but matters to films a grain deep. At the old limit a third of Titan's ground had half or twice its film, and 9% of its dust lay in the wrong place. Pluto's and Triton's dust had come out as no number at all, for winds that carry 10⁻⁴⁰ kg divided nothing by nothing. That is mended too.
+
+**Checks.** Sand fills a crater to its rim, a ridge's lee to where the wind comes down, and a lake to its level, and none of them further. Winds that meet spread it into a wider sea the more of it there is. What stays and what goes make up all that came however full a shelter is. The search never has more sand out of place than it reports. On finished worlds no open sand may stand three times deeper than what doubles its wind, and Titan's stands 0.7 times at most. Titan's haze must make as much sand as its dunes hold, drifting east in storms and west between them. Each of 45 deliberate mistakes in the new code fails at least one check. The whole-body tier passes 669 of 669 in 67 minutes, Titan's group on a second run, after a check that took rounding for a loss was mended. The fast tier passes 619 of 619 and the two years under their own clouds pass. Clippy is clean in all three configurations.
+
+**Cost.** At 1,024 cells a face Titan's wind step takes 29 minutes with nothing beside it, where it took 5.6. Four fifths of that finds the year's wind, 345 s each time, and it is found four times as the haze reshapes the ground. Storms add 24 winds to the year's 84, the haze is a third kind of sand, and every sheltered cell looks at its wind twice. This is the first thing to make faster.
+
+**Still open.**
+
+- **Most of Titan's sand still fills old lakes**, for the two reasons above.
+- **Mars's dust** keeps to a belt because the wind blows as in the present year alone. Its seasons turn about its orbit some twenty times in the million years of the pass.
+- **Venus's dust** needs winds by day and down slopes, which the model leaves out.
+- **The cube shows** in the wind's deposits, and has since M124. On a level world with winds alike at every longitude a sand sea comes out 12% deeper toward the edges of the cube's faces, on any grid. In ground the wind has nearly emptied the film left there steps by two to three times across an edge, as Mars's thinnest dust does at 45° E. It must go before dust colours the ground.
+- **Nitrogen gathers in one place even where two are nearly as good.** As its ice thickens its surface rises, which should slow it there and let the other share it. M117 reads the height of the bare ground, so one pole of Triton takes everything.
+- **Towers beside the Earth-like's southern ice**, up to 11 km high, and pits as deep. M117's glaciers leave them. The new climate only moved them.
+
+**Next.** The user chooses. Rivers and burial that wear old craters down would serve every wet world. Drier low latitudes on Titan need its parked methane calibration. Both would show its dunes for what they are before a verdict. The step at the cube's edges comes before dust's colours in any case.
 
 ## After M124. The ice's edges and a faster wind
 
@@ -93,7 +150,7 @@ The same eddies strengthen the gusts by day. M123's candidate for the depth, a t
 
 - **Mars.** Its mapped dunes cover some [975,000 km²](https://www.usgs.gov/publications/mars-global-digital-dune-database-mgd3-global-dune-distribution-and-wind-pattern), 0.67% of the planet. Here 0.87% lies under more than 0.1 m of sand. As on Mars, the thickest sand away from the poles lies in hollows, 170 m below the ground about it on average. Two things differ. The mapped dunes hold several times more sand, [3,600 km³](https://pubs.usgs.gov/publication/70031263) between 65° S and 65° N and [1,130 to 3,250 km³](https://pubs.usgs.gov/publication/70034487) round the north pole. And 87% of their area lies round that pole, where this pass brings 7% of the sand. The pass covers a million years, a small part of the time those dunes had to grow.
 - **Titan.** Its dunes keep [within 30° of the equator](https://hal.archives-ouvertes.fr/hal-00911014), as here. They hold 170,000 to 440,000 km³. Weathered ice gives 28. The missing sand is organic, which is M125's subject.
-- **Mars's dust** gathers where the climate model keeps the air calm all year, in one narrow belt. The real mantles cover Tharsis, Arabia and Elysium. The place to mend that is the winds near the equator, with M125.
+- **Mars's dust** gathers in one narrow belt at 5° N. The real mantles cover Tharsis, Arabia and Elysium. *Corrected with M125: this said the air there is calm all year. It is where the winds are strongest, and where the northward and southward ones meet over the year.*
 
 ### What the maps showed first
 

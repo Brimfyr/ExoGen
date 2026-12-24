@@ -17,7 +17,7 @@ use crate::grid::CubeSphere;
 use crate::params::{ParamGraph, Value};
 
 /// Bumped when the loop's rivers change.
-pub const VERSION: u64 = 6;
+pub const VERSION: u64 = 7;
 
 /// Relative pressure change (factor) that triggers re-solving the loop's epoch climate year.
 const EPOCH_PRESSURE_FACTOR: f64 = 2.0;

@@ -2770,7 +2770,7 @@ pub const RAYLEIGH_CUBE: f64 = 6.0 / std::f64::consts::PI;
 /// least WIND_LEAST_SPEED m/s.
 pub const WIND_START_SPEED: f64 = 5.0;
 pub const WIND_SETTLED: f64 = 1e-3;
-pub const WIND_ITERATIONS: usize = 16;
+pub const WIND_ITERATIONS: usize = 96;
 pub const WIND_LEAST_SPEED: f64 = 0.01;
 /// F268: the rain from a column of saturation r, the vapour it holds over what it would hold
 /// saturated: exp(RAIN_SATURATION_SLOPE (r - RAIN_SATURATION_ONSET)) mm a day over the tropical

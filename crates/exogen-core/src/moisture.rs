@@ -141,7 +141,7 @@ impl Air {
 
     /// The latent heat at `t`, J/kg: of vaporisation above the triple point, of sublimation
     /// below it, as the vapour pressure reads it.
-    fn latent(&self, t: f64) -> f64 {
+    pub(crate) fn latent(&self, t: f64) -> f64 {
         let v = self.vapour;
         if t >= v.t_triple { v.l_vap } else { v.l_sub }
     }
@@ -157,7 +157,7 @@ impl Air {
     /// The moist adiabat's lapse rate at `t` under `p`, K/m: the dry adiabat's, g / c_p, as
     /// much less as the latent heat rising saturated air gives up warms it, (1 + L q / (R_d
     /// T)) / (1 + L² q / (c_p R_v T²)), q the saturated specific humidity.
-    fn moist_lapse(&self, t: f64, p: f64) -> f64 {
+    pub(crate) fn moist_lapse(&self, t: f64, p: f64) -> f64 {
         let t = t.max(1.0);
         let (q, l) = (self.saturated_humidity(t, p), self.latent(t));
         let dry = GAS_CONSTANT / self.molar_mass;

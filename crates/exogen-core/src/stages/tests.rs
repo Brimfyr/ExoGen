@@ -157,14 +157,21 @@ fn check_wind_pass(body: &Body) {
     let pass = out.wind_pass.expect("a year of wind");
     println!("{pass:?}");
     assert!(pass.unbalanced.abs() < 1e-9, "{pass:?}");
-    assert!(pass.short <= 1e-3, "{pass:?}");
-    assert!(pass.taken.iter().all(|&m| m >= 0.0) && pass.taken[0] > 0.0);
+    assert!(pass.short <= 1e-5, "{pass:?}");
+    // Nothing takes sorted grains away. All of the haze's came in the pass, so what it took from
+    // before is nothing, but for rounding.
+    let mut gained = pass.taken.iter().zip(pass.sorted);
+    assert!(gained.all(|(&m, all)| m >= -1e-12 * all), "{pass:?}");
+    assert!(pass.taken[0] > 0.0);
+    let numbers = [&pass.carried[..], &pass.sorted, &[pass.raised, pass.welded]].concat();
+    assert!(numbers.iter().all(|m| m.is_finite()), "{pass:?}");
     let height = out.layers.height();
     assert_eq!(height.as_slice(), out.height.as_slice());
     let loose = |k: usize| {
         out.layers.dust.as_slice()[k]
             + out.layers.sand[0].as_slice()[k]
             + out.layers.sand[1].as_slice()[k]
+            + out.layers.haze.as_slice()[k]
     };
     let radius = body.graph.f64("body.radius");
     let repose = REPOSE_SLOPE_DEG.to_radians().tan();
@@ -184,6 +191,67 @@ fn check_wind_pass(body: &Body) {
             );
         }
     }
+    // F469, F470. Sand fills the ground's shelters and water. What stands over that is in the wind
+    // and spreads. It never piles up in towers.
+    let [dunes, over] = pass.tallest;
+    println!(
+        "the most sand in the open stands {over:.1} m deep, {dunes:.1} times what doubles its wind"
+    );
+    assert!(dunes < 3.0, "{dunes} {over}");
+}
+
+/// F464 to F468 on Titan. Its storms carry sand eastward along the equator and its everyday
+/// winds a little of it back, as Charnay et al. (2015) find, and its haze has made about as
+/// much sand as its dunes hold.
+fn check_haze_sand(body: &Body) {
+    let out = &body.out.finish;
+    let pass = out.wind_pass.expect("a year of wind");
+    let radius = body.graph.f64("body.radius");
+    let [all, storms] = pass.drift;
+    let middle = all.len() / 2;
+    for band in [middle - 1, middle] {
+        let (east, stormy) = (all[band][0], storms[band][0]);
+        println!("sand drifts {east:.3} m²/yr eastward, {stormy:.3} of it in storms");
+        // They have 0.15 in storms, and 0.0015 to 0.018 westward in their model's winds.
+        assert!((0.05..0.5).contains(&stormy), "{stormy}");
+        assert!((-0.05..=0.0).contains(&(east - stormy)), "{east} {stormy}");
+    }
+    let grid = out.grid;
+    let (mut volume, mut within, mut covered, mut whole) = (0.0, 0.0, 0.0, 0.0);
+    for k in 0..grid.cell_count() {
+        let c = grid.cell(k);
+        let (area, depth) = (
+            grid.cell_area(c) * radius * radius,
+            out.layers.haze.as_slice()[k] as f64,
+        );
+        volume += depth * area;
+        whole += area;
+        if grid.center(c)[2].abs() < 0.5 {
+            within += depth * area;
+            // Half again as deep as it fell, so gathered here.
+            covered += if depth > 7.0 { area } else { 0.0 };
+        }
+    }
+    let km3 = volume / 1e9;
+    println!(
+        "{km3:.3e} km³ of haze sand, {:.0}% within 30 degrees of the equator, gathered over {:.1}% of the body",
+        100.0 * within / volume,
+        100.0 * covered / whole
+    );
+    // Its dunes hold 1.7 to 4.4e5 (Rodriguez et al. 2014).
+    assert!((1.7e5..4.4e5).contains(&km3), "{km3}");
+    // They keep within 30 degrees of the equator, and cover 17.5% of the body.
+    assert!(within > 0.6 * volume && covered > 0.04 * whole);
+    println!(
+        "KNOWN (M125): Titan's dunes cover 17.5% of it. Here more than half of their sand fills the lakes of old craters."
+    );
+}
+
+/// F464, F467: where no rain falls and no methane breaks there are no storms and no haze.
+fn check_no_haze(body: &Body) {
+    let out = &body.out.finish;
+    assert!(out.layers.haze.as_slice().iter().all(|&h| h == 0.0));
+    assert!(out.wind_pass.is_none_or(|p| p.welded == 0.0));
 }
 
 /// F451 at the real cycle's places, including the windless control below.
@@ -230,6 +298,10 @@ fn mars_s_body() {
         ("grain_inventory: Mars", &|| check_grain_inventory(&body)),
         ("the_ice_s_margins: Mars", &|| check_ice_margins(&body)),
         ("the_wind_s_pass: Mars", &|| check_wind_pass(&body)),
+        ("mars_has_no_storms", &|| {
+            check_no_haze(&body);
+            assert!(body.out.finish.storms.is_none());
+        }),
         ("mars_raises_a_rise_with_shields_and_a_canyon", &|| {
             mars_raises_a_rise_with_shields_and_a_canyon(&body)
         }),
@@ -412,6 +484,10 @@ fn the_moon_the_earth_like_and_mercury() {
         }),
         ("the_wind_s_pass: Earth and Moon", &|| {
             check_wind_pass(&earth);
+            check_no_haze(&earth);
+            assert!(earth.out.finish.storms.is_some());
+            check_no_haze(&moon);
+            assert!(moon.out.finish.storms.is_none());
             assert!(moon.out.finish.wind_pass.is_none());
         }),
         ("seasonal_grain_winds: Earth and Moon", &|| {
@@ -514,6 +590,7 @@ fn titan_s_body() {
         ("seasonal_grain_winds: Titan", &|| check_grain_winds(&body)),
         ("grain_inventory: Titan", &|| check_grain_inventory(&body)),
         ("the_wind_s_pass: Titan", &|| check_wind_pass(&body)),
+        ("titan_s_haze_sand", &|| check_haze_sand(&body)),
         (
             "the_year_s_lakes_stand_where_the_finish_s_do: Titan",
             &|| the_year_s_lakes_stand_where_the_finish_s_do("Titan", &body),

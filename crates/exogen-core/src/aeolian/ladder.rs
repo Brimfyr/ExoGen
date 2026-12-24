@@ -16,6 +16,10 @@
 //! A grain may cross back and forth 100,000 times before it rests. A search that stops when
 //! its error is small beside that traffic can still have most grains in the wrong place. It
 //! stops here when the kilograms its budgets leave over are few beside the mass itself.
+//!
+//! Two layers of air may lie one over the other, each a sphere of cells of its own (F466).
+//! Then every cell also swaps with its twin in the other layer. The cells of the upper one
+//! follow those of the lower.
 
 use crate::fields::det_sum;
 use crate::grid::CubeSphere;
@@ -24,6 +28,8 @@ use rayon::prelude::*;
 /// Which cell lies across each side, on one grid of the ladder. Sides run +i, +j, -i, -j.
 pub(super) struct Links {
     face: usize,
+    /// Six for each layer.
+    faces: usize,
     /// Across the edge of each face, by face, side and place along it: the cell there and
     /// which of its own sides it is.
     seam: Vec<(u32, u8)>,
@@ -33,6 +39,10 @@ pub(super) const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
 impl Links {
     pub fn new(face_size: u32) -> Self {
+        Self::layered(face_size, 1)
+    }
+
+    fn layered(face_size: u32, layers: usize) -> Self {
         let grid = CubeSphere::new(face_size);
         let f = face_size;
         let mut seam = Vec::with_capacity(24 * f as usize);
@@ -62,8 +72,17 @@ impl Links {
                 }
             }
         }
+        let cells = grid.cell_count() as u32;
+        let low = seam.len();
+        for layer in 1..layers {
+            for n in 0..low {
+                let (q, back) = seam[n];
+                seam.push((q + layer as u32 * cells, back));
+            }
+        }
         Self {
             face: f as usize,
+            faces: 6 * layers,
             seam,
         }
     }
@@ -101,7 +120,13 @@ impl Links {
     }
 
     pub fn cells(&self) -> usize {
-        6 * self.face * self.face
+        self.faces * self.face * self.face
+    }
+
+    /// The cell over or under this one, where there are two layers.
+    pub fn twin(&self, k: usize) -> usize {
+        let layer = self.cells() / 2;
+        if k < layer { k + layer } else { k - layer }
     }
 
     /// Lines in each block that goes over the grid by itself, two blocks to a face.
@@ -118,7 +143,7 @@ impl Links {
     /// takes longer than the sweep.
     pub fn rooms<C: Copy>(&self, any: C) -> Vec<Room<C>> {
         let (f, wide, more) = (self.face, self.wide(), BEYOND.min(self.face));
-        (0..6 * f / wide)
+        (0..self.faces * f / wide)
             .map(|_| Room {
                 mine: vec![0.0; wide * f],
                 few: Few::new(f, any),
@@ -132,7 +157,8 @@ impl Links {
     /// Each line is solved whole, with what the lines beside it send as they stand, for winds
     /// that blow along it pass its grains from end to end and hardly to the next. It runs a
     /// few cells on into the faces at both ends, so that it knows what lies there. `cell`
-    /// gives all that decides what a cell does. `near` is what it keeps near its level, as in
+    /// gives all that decides what a cell does. `swap` is what it sends its twin per unit of its
+    /// level, empty with one layer. `near` is what it keeps near its level, as in
     /// [`Law::keeps`]. `now(cell, level, arrivals)` then takes the place of its level.
     ///
     /// Blocks of lines run side by side, two to a face, each reading the others as they
@@ -140,7 +166,7 @@ impl Links {
     pub fn sweep<R: Copy + Into<f64> + Sync, C: Copy + Send + Sync>(
         &self,
         rooms: &mut [Room<C>],
-        rate: &[[R; 4]],
+        (rate, swap): (&[[R; 4]], &[R]),
         levels: &mut [f64],
         cell: impl Fn(usize) -> C + Sync,
         near: impl Fn(&C, f64) -> (f64, f64) + Sync,
@@ -149,6 +175,7 @@ impl Links {
         let (f, wide) = (self.face, self.wide());
         let more = BEYOND.min(f);
         let r = |k: usize, side: usize| -> f64 { rate[k][side].into() };
+        let layered = !swap.is_empty();
         for (columns, back) in [(false, false), (true, false), (false, true), (true, true)] {
             // The sides of a cell towards the end of its line, its start, and the lines after
             // and before it.
@@ -267,6 +294,15 @@ impl Links {
                         for ((a, b), keeps) in aside.zip(&mut on.keeps[own.clone()]) {
                             *keeps = *keeps + a + b;
                         }
+                        let lent = |k: usize| old[self.twin(k)] * swap[self.twin(k)].into();
+                        if layered {
+                            let (keeps, beside) = (&mut on.keeps, &mut on.beside);
+                            for m in 0..f {
+                                let k = at(line, m);
+                                keeps[more + m] += swap[k].into();
+                                beside[more + m] += lent(k);
+                            }
+                        }
                         // The same for the cells beyond.
                         let [low, high] = path;
                         let (mut k, mut out) = (at(line, 0), start);
@@ -276,6 +312,10 @@ impl Links {
                             *step = (q, sides);
                             on.take(more - 1 - m, near(&cell(q), old[q]), sides.map(|s| r(q, s)));
                             on.beside[more - 1 - m] = over(q, sides[2]) + over(q, sides[3]);
+                            if layered {
+                                on.keeps[more - 1 - m] += swap[q].into();
+                                on.beside[more - 1 - m] += lent(q);
+                            }
                             (k, out) = (q, sides[1]);
                         }
                         on.beside[0] += over(k, out);
@@ -286,6 +326,10 @@ impl Links {
                             *step = (q, sides);
                             on.take(more + f + m, near(&cell(q), old[q]), sides.map(|s| r(q, s)));
                             on.beside[more + f + m] = over(q, sides[2]) + over(q, sides[3]);
+                            if layered {
+                                on.keeps[more + f + m] += swap[q].into();
+                                on.beside[more + f + m] += lent(q);
+                            }
                             (k, out) = (q, sides[0]);
                         }
                         let beyond = on.beside.len() - 1;
@@ -473,6 +517,11 @@ pub(super) trait Law: Sync {
     fn keeps(cell: &Self::Cell, level: f64) -> (f64, f64);
     /// All it could send if it kept nothing, beyond what arrives.
     fn holds(cell: &Self::Cell) -> f64;
+    /// Its level when the cells about it all rise or fall together by `by`, as a straight line
+    /// through each one's law would have them. A law that bends can give a truer answer.
+    fn raised(_: &Self::Cell, level: f64, by: f64) -> f64 {
+        level * by
+    }
 }
 
 /// Cells one thread takes at least.
@@ -499,18 +548,20 @@ struct Rung {
     keeps: Vec<f64>,
     gives: Vec<f64>,
     rate: Vec<[f64; 4]>,
+    /// What it sends its twin per unit. Empty with one layer.
+    swap: Vec<f64>,
     /// All that leaves it per unit, what it keeps among it.
     out: Vec<f64>,
 }
 
 impl Ladder {
     /// Halve the faces for as long as they halve evenly.
-    pub fn new(face_size: u32) -> Self {
+    pub fn new(face_size: u32, layers: usize) -> Self {
         let mut f = face_size;
-        let mut rungs = vec![Links::new(f)];
+        let mut rungs = vec![Links::layered(f, layers)];
         while f.is_multiple_of(2) && f > 3 {
             f /= 2;
-            rungs.push(Links::new(f));
+            rungs.push(Links::layered(f, layers));
         }
         Self { rungs }
     }
@@ -523,29 +574,32 @@ impl Ladder {
     fn gather<R: Copy + Into<f64> + Sync>(
         &self,
         rung: usize,
-        rate: &[[R; 4]],
+        (rate, swap): (&[[R; 4]], &[R]),
         levels: &[f64],
         law: impl Fn(usize, f64) -> (f64, f64) + Sync,
     ) -> Rung {
         let (f, g) = (self.rungs[rung].face, self.rungs[rung + 1].face);
-        let groups: Vec<(f64, f64, [f64; 4])> = (0..6 * g * g)
+        let groups: Vec<(f64, f64, [f64; 4], f64)> = (0..self.rungs[rung + 1].cells())
             .into_par_iter()
             .with_min_len(LEAST)
             .map(|group| {
                 let (face, i, j) = (group / (g * g), group % g, group / g % g);
-                let (mut keeps, mut gives, mut out) = (0.0, 0.0, [0.0; 4]);
+                let (mut keeps, mut gives, mut out, mut lent) = (0.0, 0.0, [0.0; 4], 0.0);
                 for (di, dj) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let k = face * f * f + (2 * j + dj) * f + 2 * i + di;
                     let (kept, given) = law(k, levels[k]);
                     keeps += kept * levels[k];
                     gives += given;
+                    if let Some(&swap) = swap.get(k) {
+                        lent += levels[k] * swap.into();
+                    }
                     // Only its outer sides lead out of the group.
                     let (x, y) = (if di == 1 { 0 } else { 2 }, if dj == 1 { 1 } else { 3 });
                     for side in [x, y] {
                         out[side] += levels[k] * rate[k][side].into();
                     }
                 }
-                (keeps, gives, out)
+                (keeps, gives, out, lent)
             })
             .collect();
         // What two groups swap goes half as far between them as their centres lie apart, for
@@ -567,21 +621,32 @@ impl Ladder {
             out: rate
                 .iter()
                 .zip(&groups)
-                .map(|(r, g)| r.iter().sum::<f64>() + g.0)
+                .map(|(r, g)| r.iter().sum::<f64>() + g.0 + g.3)
                 .collect(),
             keeps: groups.iter().map(|g| g.0).collect(),
             gives: groups.iter().map(|g| g.1).collect(),
+            swap: if swap.is_empty() {
+                Vec::new()
+            } else {
+                groups.iter().map(|g| g.3).collect()
+            },
             rate,
         }
     }
 
-    /// Scale each group's cells by what `by` gives it.
-    fn spread(&self, rung: usize, levels: &mut [f64], by: &[f64]) {
+    /// Raise each group's cells by what `by` gives it.
+    fn spread(
+        &self,
+        rung: usize,
+        levels: &mut [f64],
+        by: &[f64],
+        raised: impl Fn(usize, f64, f64) -> f64 + Sync,
+    ) {
         let (f, g) = (self.rungs[rung].face, self.rungs[rung + 1].face);
         let levels = levels.par_iter_mut().with_min_len(LEAST);
         levels.enumerate().for_each(|(k, level)| {
             let (face, r) = (k / (f * f), k % (f * f));
-            *level *= by[(face * g + r / f / 2) * g + r % f / 2];
+            *level = raised(k, *level, by[(face * g + r / f / 2) * g + r % f / 2]);
         });
     }
 
@@ -590,9 +655,7 @@ impl Ladder {
     /// share, so no row needs to change places.
     fn solve(links: &Links, on: &Rung) -> Vec<f64> {
         let n = links.cells();
-        let through: Vec<f64> = (0..n)
-            .map(|k| on.rate[k].iter().sum::<f64>() + on.keeps[k])
-            .collect();
+        let through = &on.out;
         let mut rows = vec![0.0f64; n * n];
         let mut all = on.gives.clone();
         for k in 0..n {
@@ -601,6 +664,12 @@ impl Ladder {
                 let (q, back) = links.across(k, side);
                 if through[q] > NOTHING {
                     rows[k * n + q] -= on.rate[q][back] / through[q];
+                }
+            }
+            if !on.swap.is_empty() {
+                let q = links.twin(k);
+                if through[q] > NOTHING {
+                    rows[k * n + q] -= on.swap[q] / through[q];
                 }
             }
         }
@@ -621,7 +690,7 @@ impl Ladder {
             all[p] = ((all[p] - known) / rows[p * n + p].max(1e-14)).max(0.0);
         }
         all.iter()
-            .zip(&through)
+            .zip(through)
             .map(|(&all, &through)| {
                 if through > NOTHING {
                     (all / through).min(MOST)
@@ -649,36 +718,46 @@ impl Ladder {
         if rung + 1 == self.rungs.len() {
             return Self::solve(links, on);
         }
-        links.sweep(&mut rooms[rung], &on.rate, &mut by, cell, near, law);
+        let sent = (&on.rate[..], &on.swap[..]);
+        links.sweep(&mut rooms[rung], sent, &mut by, cell, near, law);
         // Twice round the coarser grids, which cost little.
         for _ in 0..2 {
-            let next = self.gather(rung, &on.rate, &by, |k, _| (on.keeps[k], on.gives[k]));
+            let next = self.gather(rung, sent, &by, |k, _| (on.keeps[k], on.gives[k]));
             let above = self.raise(rooms, rung + 1, &next);
-            self.spread(rung, &mut by, &above);
-            links.sweep(&mut rooms[rung], &on.rate, &mut by, cell, near, law);
+            self.spread(rung, &mut by, &above, |_, level, by| level * by);
+            links.sweep(&mut rooms[rung], sent, &mut by, cell, near, law);
         }
         by
     }
 
-    /// The levels at which every cell's budget closes, the rounds it took, and the most of
+    /// The levels at which every cell's budget closes, given what each sends through its sides
+    /// and to its twin per unit of its level, kg/s. Also the rounds it took, and the most of
     /// the mass that can still lie in the wrong place, as a share of it all. A few sweeps more
     /// then lower any cell that would send more than it has.
     pub fn settle<L: Law>(
         &self,
-        rate: &[[f32; 4]],
+        (rate, swap): (&[[f32; 4]], &[f32]),
         law: &L,
         (limit, close): (usize, f64),
     ) -> (Vec<f64>, usize, f64) {
         let links = self.finest();
         let n = links.cells();
-        let sum = |k: usize| rate[k].iter().map(|&r| r as f64).sum::<f64>();
+        let sum = |k: usize| {
+            let aside = rate[k].iter().map(|&r| r as f64).sum::<f64>();
+            swap.get(k).map_or(aside, |&s| aside + s as f64)
+        };
         let arrives = |levels: &[f64], k: usize| -> f64 {
-            (0..4)
+            let aside: f64 = (0..4)
                 .map(|side| {
                     let (q, back) = links.across(k, side);
                     rate[q][back] as f64 * levels[q]
                 })
-                .sum()
+                .sum();
+            if swap.is_empty() {
+                return aside;
+            }
+            let twin = links.twin(k);
+            aside + swap[twin] as f64 * levels[twin]
         };
         // From no transport at all, so that a search cut short has only moved too little.
         let mut levels: Vec<f64> = (0..n)
@@ -694,7 +773,7 @@ impl Ladder {
         while rounds < limit {
             links.sweep(
                 &mut rooms,
-                rate,
+                (rate, swap),
                 &mut levels,
                 |k| law.cell(k),
                 L::keeps,
@@ -703,22 +782,30 @@ impl Ladder {
             rounds += 1;
             // By how much the budgets still fail to close. However often a grain crosses back
             // and forth, no more than this can come to rest in the wrong cell, for what is
-            // left over ends up somewhere, once. It is found from the level each cell would
-            // take next. A cell deep in sand keeps and gives such large amounts that their
-            // difference would drown in rounding.
+            // left over ends up somewhere, once. It is what a cell would keep and send at the
+            // level it would take next, beyond what it does now. A straight line through its
+            // law will not do for that. Where a little more sand brings the wind back, such a
+            // line can be out by more than all the sand there is.
             let left = det_sum(n, |k| {
                 let cell = law.cell(k);
-                let off = (L::level(&cell, arrives(&levels, k)) - levels[k]).abs();
-                off * (sum(k) + L::keeps(&cell, levels[k]).0)
+                let (now, next) = (levels[k], L::level(&cell, arrives(&levels, k)));
+                let kept = |level: f64| {
+                    let (keeps, gives) = L::keeps(&cell, level);
+                    keeps * level - gives
+                };
+                (kept(next) - kept(now) + sum(k) * (next - now)).abs()
             });
             short = if whole > 0.0 { left / whole } else { 0.0 };
             if short <= close || rounds == limit {
                 break;
             }
             if self.rungs.len() > 1 {
-                let up = self.gather(0, rate, &levels, |k, level| L::keeps(&law.cell(k), level));
+                let near = |k, level| L::keeps(&law.cell(k), level);
+                let up = self.gather(0, (rate, swap), &levels, near);
                 let by = self.raise(&mut coarse, 1, &up);
-                self.spread(0, &mut levels, &by);
+                self.spread(0, &mut levels, &by, |k, level, by| {
+                    L::raised(&law.cell(k), level, by)
+                });
             }
         }
         // Down to what each cell has. Whatever that takes from the cells downwind follows.
@@ -798,8 +885,8 @@ mod tests {
     #[test]
     fn a_ladder_finds_what_following_the_grains_finds() {
         let (rate, law) = wandering(24, 0.02);
-        let ladder = Ladder::new(24);
-        let (levels, rounds, short) = ladder.settle(&rate, &law, (100, 1e-9));
+        let ladder = Ladder::new(24, 1);
+        let (levels, rounds, short) = ladder.settle((&rate, &[]), &law, (100, 1e-9));
         assert!(short < 1e-9 && rounds < 40, "{rounds} {short}");
         let mut slow = vec![0.0; levels.len()];
         for _ in 0..8000 {
@@ -822,16 +909,63 @@ mod tests {
         assert!((kept / given - 1.0).abs() < 1e-5, "{kept} {given}");
     }
 
+    /// Dust that goes up where air gathers and comes down from the air above, which carries it
+    /// back the other way: the same against following the grains, and none lost.
+    #[test]
+    fn two_layers_settle_as_one_ladder() {
+        let f = 24u32;
+        let n = 6 * (f * f) as usize;
+        let (mut rate, mut law) = wandering(f, 0.0);
+        // The upper layer blows against the lower and keeps nothing.
+        for k in 0..n {
+            let r = rate[k];
+            rate.push([r[2], r[3], r[0], r[1]].map(|r| 0.5 * r));
+            law.start.push(0.0);
+            law.keep[k] = 0.02;
+            law.keep.push(0.0);
+        }
+        let swap: Vec<f32> = (0..2 * n)
+            .map(|k| if k < n { 0.1 * (k % 7) as f32 } else { 0.3 })
+            .collect();
+        law.out = (0..2 * n)
+            .map(|k| rate[k].iter().map(|&r| r as f64).sum::<f64>() + swap[k] as f64)
+            .collect();
+        let ladder = Ladder::new(f, 2);
+        let (levels, rounds, short) = ladder.settle((&rate, &swap), &law, (100, 1e-9));
+        assert!(short < 1e-9 && rounds < 40, "{rounds} {short}");
+        let links = ladder.finest();
+        let mut slow = vec![0.0; levels.len()];
+        for _ in 0..12_000 {
+            slow = (0..slow.len())
+                .map(|k| {
+                    let arrives = (0..4).map(|side| {
+                        let (q, back) = links.across(k, side);
+                        rate[q][back] as f64 * slow[q]
+                    });
+                    let twin = links.twin(k);
+                    let arrives = arrives.sum::<f64>() + swap[twin] as f64 * slow[twin];
+                    Plain::level(&law.cell(k), arrives)
+                })
+                .collect();
+        }
+        for (a, b) in levels.iter().zip(&slow) {
+            assert!((a / b - 1.0).abs() < 1e-5, "{a} {b}");
+        }
+        let given: f64 = law.start.iter().sum();
+        let kept: f64 = levels.iter().zip(&law.keep).map(|(l, k)| l * k).sum();
+        assert!((kept / given - 1.0).abs() < 1e-5, "{kept} {given}");
+    }
+
     /// Grains that cross a million times before they rest. Wherever the search stops, no more
     /// of them lie in the wrong place than it says.
     #[test]
     fn no_more_is_out_of_place_than_the_ladder_says() {
         let (rate, law) = wandering(48, 1e-6);
-        let ladder = Ladder::new(48);
-        let exact = ladder.settle(&rate, &law, (200, 1e-9)).0;
+        let ladder = Ladder::new(48, 1);
+        let exact = ladder.settle((&rate, &[]), &law, (200, 1e-9)).0;
         let whole: f64 = law.start.iter().sum();
         for close in [0.1, 1e-2, 1e-3] {
-            let (levels, _, short) = ladder.settle(&rate, &law, (200, close));
+            let (levels, _, short) = ladder.settle((&rate, &[]), &law, (200, close));
             let out: f64 = (0..levels.len())
                 .map(|k| law.keep[k] * (levels[k] - exact[k]).abs())
                 .sum::<f64>()
@@ -841,6 +975,17 @@ mod tests {
                 "{close}: {out} {short}"
             );
         }
+        // Ground that keeps most of what comes: there what it keeps is what can be wrong.
+        let (rate, law) = wandering(48, 200.0);
+        let exact = ladder.settle((&rate, &[]), &law, (200, 1e-12)).0;
+        let whole: f64 = law.start.iter().sum();
+        let (levels, _, short) = ladder.settle((&rate, &[]), &law, (1, 0.0));
+        let out: f64 = (0..levels.len())
+            .map(|k| law.keep[k] * (levels[k] - exact[k]).abs())
+            .sum::<f64>()
+            / whole;
+        println!("{out:.2e} out of place after one round, {short:.2e} at most");
+        assert!(out > 0.0 && out < 1.01 * short, "{out} {short}");
     }
 
     /// Four times as many cells take hardly more rounds. Sweeps alone would take 16 times.
@@ -848,7 +993,7 @@ mod tests {
     fn larger_grids_take_hardly_more_rounds() {
         let rounds = [16, 64, 256].map(|f| {
             let (rate, law) = wandering(f, 1e-3);
-            Ladder::new(f).settle(&rate, &law, (100, 1e-8)).1
+            Ladder::new(f, 1).settle((&rate, &[]), &law, (100, 1e-8)).1
         });
         println!("{rounds:?}");
         assert!(
@@ -870,7 +1015,7 @@ mod tests {
                 }
                 law.out[k] = rate.iter().map(|&r| r as f64).sum();
             }
-            Ladder::new(f).settle(&rate, &law, (100, 1e-6)).1
+            Ladder::new(f, 1).settle((&rate, &[]), &law, (100, 1e-6)).1
         });
         println!("{rounds:?}");
         assert!(rounds.iter().all(|&r| r < 30), "{rounds:?}");
@@ -879,11 +1024,12 @@ mod tests {
     #[test]
     fn seams_lead_back_on_every_rung() {
         for f in [3, 4, 10, 64] {
-            for links in &Ladder::new(f).rungs {
+            for links in &Ladder::new(f, 2).rungs {
                 for k in 0..links.cells() {
                     for side in 0..4 {
                         let (q, back) = links.across(k, side);
                         assert_eq!(links.across(q, back), (k, side));
+                        assert_eq!(links.twin(q), links.across(links.twin(k), side).0);
                     }
                 }
             }

@@ -7,16 +7,22 @@
 //! what they left for `WIND_SPAN_YR`, taking the grains it can reach and laying them where
 //! it weakens. It runs last because it is the quickest and leaves the thinnest layers.
 //!
+//! Sand made of haze has had far longer (F468). Haze falls for as long as the air has made it,
+//! and the wind has gathered its sand all that while. So its sand seas come first, and the
+//! last million years work on them and on the ground's own grains together.
+//!
 //! A year is a round of seasons. In each, every place has its mean wind and the weather's
 //! winds about it (F428), its own air at its own height, and its own day (F458). Wherever a
 //! deposit grows enough to change the slopes, the wind is found again over the new ground.
 //! Heaps steeper than loose grains can stand slide at the end (F448's repose).
 
 use super::day::{Days, swing};
+use super::haze::{self, Haze};
 use super::saltation::{Limits, Medium, drag_of};
+use super::storms;
 use super::supply::{Column, Cover, Worked};
 use super::terrain::Relief;
-use super::transport::{Breeze, CLASSES, Load, Material, Sky, Winds};
+use super::transport::{Breeze, CLASSES, Floor, HAZE, Load, Material, Sky, Winds};
 use crate::climate::{Cycle, EnergyBalance};
 use crate::constants::*;
 use crate::fields::{Field, det_sum};
@@ -37,12 +43,24 @@ const SEASONS: usize = 12;
 /// first steps are short.
 const STEPS: [f64; 6] = [1e-3, 0.01, 0.05, 0.2, 0.5, 1.0];
 
+/// The same for the haze before the pass's own span begins, as shares of all the years it has
+/// fallen. By the end sand has long since found its place.
+const HAZY: [f64; 4] = [0.05, 0.2, 0.5, 1.0];
+
+/// Bands of latitude the sand's drift is told by.
+pub const BANDS: usize = 10;
+
+/// Sizes the ground's own grains come in, before the class of the haze.
+const OWN: usize = 3;
+
 /// Find the wind again once deposits have changed a slope this much, m/m.
 const RESHAPED: f64 = 0.03;
 
 /// Each step ends for each class after so many rounds, or once no more than this share of
-/// its mass can still lie in the wrong place. Mass is exact however soon it stops.
-const UNTIL: (usize, f64) = (40, 1e-3);
+/// its mass can still lie in the wrong place. Mass is exact however soon it stops. Films a grain
+/// deep colour the ground and hold little of the mass. On Titan a share of 1e-3 left a third of
+/// its ground with half or twice its film.
+const UNTIL: (usize, f64) = (60, 1e-5);
 
 /// The weather's winds about a season's mean, in units of its gusts' speed U: a sum over
 /// these stands for an isotropic Gaussian of variance U²/2 each way, exact for any
@@ -118,6 +136,14 @@ impl Laid {
         })
     }
 
+    /// At the centre `d` of cell `k` of a grid.
+    fn at(&self, grid: &CubeSphere, k: usize, d: [f64; 3]) -> [f64; 3] {
+        let ratio = self.grid.face_size() as f64 / grid.face_size() as f64;
+        let c = grid.cell(k);
+        let at = |i: u32| (i as f64 + 0.5) * ratio;
+        Self::along(d, self.read(c.face, at(c.i), at(c.j)))
+    }
+
     /// Kept along the ground at a direction.
     fn along(d: [f64; 3], wind: [f64; 3]) -> [f64; 3] {
         let up = dot(wind, d);
@@ -129,15 +155,26 @@ impl Laid {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pass {
     pub years: f64,
-    /// Sand carried across the sides of cells, finer and coarser, counting every crossing.
-    pub carried: [f64; 2],
+    /// Sand carried across the sides of cells in the span, finer, coarser and of haze,
+    /// counting every crossing.
+    pub carried: [f64; 3],
     pub raised: f64,
     /// Taken from the bed for good, and lying sorted at the end, by size.
     pub taken: [f64; CLASSES],
     pub sorted: [f64; CLASSES],
     pub slumped_m3: f64,
-    /// Thickest dust and sand, m.
-    pub deepest: [f64; 2],
+    /// Haze that became sand on dry land.
+    pub welded: f64,
+    /// Which way a deep bed of the lightest sand here drifts, m² of solid in a year eastward
+    /// and northward, in ten bands of 18 degrees from the south: in the year's winds, and in
+    /// its storms alone.
+    pub drift: [[[f64; 2]; BANDS]; 2],
+    /// Thickest dust, sand and sand of haze, m.
+    pub deepest: [f64; 3],
+    /// The most sand standing in the open, in depths that double what it passes on (F470), and
+    /// how deep it is over what fills its hollows and water, m. Ice that holds its sand does not
+    /// count.
+    pub tallest: [f64; 2],
     /// Times the wind was found, and sweeps over the sphere.
     pub reliefs: usize,
     pub sweeps: usize,
@@ -166,8 +203,8 @@ struct Here {
     pressure: f32,
     temperature: f32,
     viscosity: f32,
-    /// Thresholds of the two sands and the fall of dust, from the table.
-    limits: [f32; 4],
+    /// Thresholds of the sands and the fall of dust, from the table.
+    limits: [f32; 6],
     settling: f32,
     depth: f32,
     lift: f32,
@@ -178,7 +215,7 @@ struct Here {
 struct Table {
     low: [f64; 2],
     step: [f64; 2],
-    values: Vec<[f32; 5]>,
+    values: Vec<[f32; 7]>,
 }
 
 const PRESSURES: usize = 48;
@@ -196,16 +233,24 @@ impl Table {
             ((pressures.1.ln() - low[0]) / (PRESSURES - 1) as f64).max(1e-9),
             ((temperatures.1.ln() - low[1]) / (WARMTHS - 1) as f64).max(1e-9),
         ];
-        let values: Option<Vec<[f32; 5]>> = (0..PRESSURES * WARMTHS)
+        let values: Option<Vec<[f32; 7]>> = (0..PRESSURES * WARMTHS)
             .map(|n| {
                 let p = (low[0] + step[0] * (n % PRESSURES) as f64).exp();
                 let t = (low[1] + step[1] * (n / PRESSURES) as f64).exp();
                 let sky = material.under(air(p, t)?, 1.0)?;
-                let [a, b] = sky.limits;
+                let [a, b, c] = sky.limits;
                 // A start that never comes is a very strong wind.
                 Some(
-                    [a.start, a.stop, b.start, b.stop, sky.settling]
-                        .map(|v| v.clamp(1e-30, 1e6).ln() as f32),
+                    [
+                        a.start,
+                        a.stop,
+                        b.start,
+                        b.stop,
+                        c.start,
+                        c.stop,
+                        sky.settling,
+                    ]
+                    .map(|v| v.clamp(1e-30, 1e6).ln() as f32),
                 )
             })
             .collect();
@@ -216,7 +261,7 @@ impl Table {
         })
     }
 
-    fn read(&self, pressure: f64, temperature: f64) -> ([Limits; 2], f64) {
+    fn read(&self, pressure: f64, temperature: f64) -> ([Limits; 3], f64) {
         let place = |v: f64, axis: usize, n: usize| {
             let x = ((v.ln() - self.low[axis]) / self.step[axis]).clamp(0.0, (n - 1) as f64);
             let i = (x as usize).min(n - 2);
@@ -226,7 +271,7 @@ impl Table {
         let (j, t) = place(temperature, 1, WARMTHS);
         let at = |i: usize, j: usize| &self.values[j * PRESSURES + i];
         let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
-        let v: [f64; 5] = std::array::from_fn(|n| {
+        let v: [f64; 7] = std::array::from_fn(|n| {
             let across = |a: f32, b: f32| a as f64 + s * (b - a) as f64;
             let (low, high) = (across(a[n], b[n]), across(c[n], d[n]));
             (low + t * (high - low)).exp()
@@ -235,7 +280,8 @@ impl Table {
             start: if start > 1e5 { f64::INFINITY } else { start },
             stop,
         };
-        ([limits(v[0], v[1]), limits(v[2], v[3])], v[4])
+        let sands = [limits(v[0], v[1]), limits(v[2], v[3]), limits(v[4], v[5])];
+        (sands, v[6])
     }
 }
 
@@ -379,10 +425,12 @@ pub(crate) fn run(
     let air = |pressure: f64, t: f64| {
         Medium::new(gravity, pressure, circulation.molar_mass, t, viscosity(t))
     };
+    let own = out.grains.density_kg_m3;
     let material = Material {
-        density: out.grains.density_kg_m3,
-        diameter: [15.6e-6, 125e-6, 500e-6],
+        density: [own, own, own, haze::DENSITY],
+        diameter: [15.6e-6, 125e-6, 500e-6, haze::DIAMETER],
     };
+    let haze = Haze::from_graph(graph);
 
     // The surface the wind runs over: the ground, and the sea's and the lakes' own.
     let surface = |out: &FinishOutput| {
@@ -436,7 +484,7 @@ pub(crate) fn run(
         .into_par_iter()
         .map(|k| column(&out.layers, k).worked())
         .collect();
-    let lying = |w: &[Worked]| -> [f64; CLASSES] {
+    let lying = |w: &[Worked]| -> [f64; OWN] {
         std::array::from_fn(|i| det_sum(n, |k| w[k].sorted()[i] * cell_area(grid, radius, k)))
     };
     bare.dust = Field::new(grid);
@@ -450,13 +498,58 @@ pub(crate) fn run(
         .collect();
 
     let drag = drag_of(LAND_ROUGHNESS);
-    let free = |k: usize| covers[k].dry();
+    // Depth of the sea or a lake over each cell, m.
+    let water: Vec<f32> = (0..n)
+        .map(|k| {
+            let lakes = out.rivers.as_ref().map(|r| r.lakes.as_slice()[k]);
+            out.layers.liquid.as_slice()[k].max(0.0) + lakes.unwrap_or(0.0)
+        })
+        .collect();
+    // What lies on the grains of each cell once `laid` m of them have gathered, of which
+    // `filled` only fill its hollows.
+    let floor = |k: usize, laid: f32, filled: f32| -> Floor {
+        let (free, risen) = (covers[k].dry(), covers[k].risen());
+        let over = if covers[k].submerged() {
+            water[k] as f64
+        } else {
+            DAMP
+        } - laid as f64;
+        let under = over > 0.0;
+        Floor {
+            free: if under { free } else { risen },
+            risen,
+            water: over.max(0.0),
+            laid: laid as f64,
+            filled: filled as f64,
+        }
+    };
     let year = graph.f64("orbit.year").max(1.0);
-    let blown = |top: &Field<f32>| {
+    let read = |table: &[f64], lat, lon| blended_grid(table, n_lon, lat, lon);
+    // The mean drift of a deep bed in each band of latitude, m² of solid in a year.
+    let lightest = if haze.is_some() { HAZE } else { 1 };
+    let drifts = |winds: &Winds| -> [[f64; 2]; BANDS] {
+        std::array::from_fn(|band| {
+            let of = |k: usize| {
+                let d = grid.center(grid.cell(k));
+                let at = (0.5 + d[2].asin() / PI) * BANDS as f64;
+                if at.min(BANDS as f64 - 0.5) as usize != band {
+                    return [0.0; 3];
+                }
+                let (east, north) = local_basis(d);
+                let q = winds.drift(k, lightest);
+                let area = grid.cell_area(grid.cell(k));
+                [dot(q, east) * area, dot(q, north) * area, area]
+            };
+            let sum: [f64; 3] = std::array::from_fn(|i| det_sum(n, |k| of(k)[i]));
+            [0, 1].map(|i| sum[i] / sum[2] * YEAR / material.density[lightest])
+        })
+    };
+    let blown = |top: &Field<f32>, laid: &[f32], filled: &[f32]| {
         let relief = Relief::new(top, radius);
-        let mut winds = Winds::still(grid, radius, material);
+        let floor = |k: usize| floor(k, laid[k], filled[k]);
+        let mut winds = Winds::still(&relief, radius, material, &floor);
+        let mut stormy = [[0.0; 2]; BANDS];
         for (s, season) in seasons.iter().enumerate() {
-            let read = |table: &[f64], lat, lon| blended_grid(table, n_lon, lat, lon);
             let mean = |lat: f64, lon: f64| {
                 std::array::from_fn::<f64, 3, _>(|a| read(&season.wind[a], lat, lon))
             };
@@ -466,12 +559,13 @@ pub(crate) fn run(
                     let (lon, lat) = lon_lat_from_direction(grid.center(grid.cell(k)));
                     let t = read(&season.temperature, lat, lon);
                     let pressure = season.pressure * weight[k] as f64;
-                    let ([a, b], settling) = table.read(pressure, t);
+                    let ([a, b, c], settling) = table.read(pressure, t);
                     Here {
                         pressure: pressure as f32,
                         temperature: t as f32,
                         viscosity: viscosity(t) as f32,
-                        limits: [a.start, a.stop, b.start, b.stop].map(|v| v as f32),
+                        limits: [a.start, a.stop, b.start, b.stop, c.start, c.stop]
+                            .map(|v| v as f32),
                         settling: settling as f32,
                         depth: read(&season.depth, lat, lon) as f32,
                         lift: read(&season.lift, lat, lon) as f32,
@@ -480,8 +574,10 @@ pub(crate) fn run(
                 .collect();
             let sky = |k: usize| {
                 let h = &here[k];
-                let [a, b, c, d] = h.limits.map(|v| v as f64);
+                let [a, b, c, d, e, f] = h.limits.map(|v| v as f64);
                 let limits = |start, stop| Limits { start, stop };
+                let never = limits(f64::INFINITY, f64::INFINITY);
+                let hazy = if haze.is_some() { limits(e, f) } else { never };
                 Sky {
                     air: Medium::new(
                         gravity,
@@ -491,9 +587,10 @@ pub(crate) fn run(
                         h.viscosity as f64,
                     )
                     .expect("an air with pressure"),
-                    limits: [limits(a, b), limits(c, d)],
+                    limits: [limits(a, b), limits(c, d), hazy],
                     settling: h.settling as f64,
                     depth: h.depth as f64,
+                    scale_height: circulation.scale_height,
                     lift: h.lift as f64,
                 }
             };
@@ -535,19 +632,14 @@ pub(crate) fn run(
                     std::array::from_fn(|a| (ahead + gust) * along[a] + aside * across[a])
                 };
                 let laid = Laid::new(LAID.min(grid.face_size()), blowing);
-                let ratio = laid.grid.face_size() as f64 / grid.face_size() as f64;
-                let read = |k: usize, d: [f64; 3]| {
-                    let c = grid.cell(k);
-                    let at = |i: u32| (i as f64 + 0.5) * ratio;
-                    Laid::along(d, laid.read(c.face, at(c.i), at(c.j)))
-                };
                 winds.blow(
                     &relief,
                     &Breeze {
                         share,
+                        often: None,
                         time: share * year,
                         spell,
-                        centres: &read,
+                        centres: &|k, d| laid.at(&grid, k, d),
                         velocity: &|d| {
                             let (c, x, y) = laid.grid.locate(d);
                             Laid::along(d, laid.read(c.face, x, y))
@@ -555,11 +647,70 @@ pub(crate) fn run(
                         sky: &sky,
                     },
                     drag,
-                    &free,
+                    &floor,
                 );
             }
+            // F464. The storms of a quarter of the year, in the middle one of its seasons.
+            let each = SEASONS / storms::PARTS;
+            let Some(storms) = out.storms.as_ref().filter(|_| s % each == each / 2) else {
+                continue;
+            };
+            let quarter = s / each;
+            let calm = drifts(&winds);
+            let places = cycle.sites.len();
+            let gusts = &storms.gusts[quarter * places..(quarter + 1) * places];
+            let table =
+                |of: fn(&storms::Outflow) -> f64| -> Vec<f64> { gusts.iter().map(of).collect() };
+            let (speeds, shares) = (table(|g| g.speed), table(|g| g.share));
+            let steered: Vec<f64> = storms.steered[quarter]
+                .iter()
+                .flat_map(|&u| std::iter::repeat_n(u, n_lon))
+                .collect();
+            let often: Vec<f32> = (0..n)
+                .into_par_iter()
+                .map(|k| {
+                    let (lon, lat) = lon_lat_from_direction(grid.center(grid.cell(k)));
+                    read(&shares, lat, lon) as f32
+                })
+                .collect();
+            let share = 1.0 / (storms::PARTS * AROUND) as f64;
+            for n in 0..AROUND {
+                let toward =
+                    TAU * (n as f64 + quarter as f64 / storms::PARTS as f64) / AROUND as f64;
+                let blowing = |d: [f64; 3]| -> [f64; 3] {
+                    let (lon, lat) = lon_lat_from_direction(d);
+                    let (east, north) = local_basis(d);
+                    let out = read(&speeds, lat, lon);
+                    let (sin, cos) = toward.sin_cos();
+                    let u = out * cos + read(&steered, lat, lon);
+                    std::array::from_fn(|a| u * east[a] + out * sin * north[a])
+                };
+                let laid = Laid::new(LAID.min(grid.face_size()), blowing);
+                winds.blow(
+                    &relief,
+                    &Breeze {
+                        share,
+                        often: Some(&|k| often[k] as f64),
+                        time: share * year,
+                        spell: storms.lasts,
+                        centres: &|k, d| laid.at(&grid, k, d),
+                        velocity: &|d| {
+                            let (c, x, y) = laid.grid.locate(d);
+                            Laid::along(d, laid.read(c.face, x, y))
+                        },
+                        sky: &sky,
+                    },
+                    drag,
+                    &floor,
+                );
+            }
+            for (sum, (all, calm)) in stormy.iter_mut().zip(drifts(&winds).iter().zip(calm)) {
+                for i in 0..2 {
+                    sum[i] += all[i] - calm[i];
+                }
+            }
         }
-        winds.done()
+        (winds.done(), stormy)
     };
 
     let mut pass = Pass {
@@ -567,62 +718,40 @@ pub(crate) fn run(
         ..Pass::default()
     };
     let first = lying(&worked);
-    let mut winds = blown(&top);
+    // How much higher the ground stands for all the wind has laid on it, m.
+    let laid =
+        |w: &[Worked], hazy: &[f64], k: usize| (w[k].height(own) + hazy[k] / haze::DENSITY) as f32;
+    let mut load = Load::empty(n);
+    let mut shaped: Vec<f32> = (0..n).map(|k| laid(&worked, &load.bed[HAZE], k)).collect();
+    let mut filled = vec![0.0f32; n];
+    let (mut winds, stormy) = blown(&top, &shaped, &filled);
     pass.reliefs = 1;
+    pass.drift = [drifts(&winds), stormy];
     let debug = std::env::var_os("EXOGEN_DEBUG").is_some();
     if debug {
         eprintln!(
             "wind: a year over the ground in {:.1} s",
             started.elapsed().as_secs_f64()
         );
-    }
-    let laid = |w: &[Worked], k: usize| w[k].height(material.density);
-    let mut shaped: Vec<f32> = (0..n).map(|k| laid(&worked, k) as f32).collect();
-    let width = grid.delta() * radius;
-    let mut load = Load::empty(n);
-    let mut from = 0.0;
-    for to in STEPS {
-        let (dt, elapsed) = ((to - from) * WIND_SPAN_YR, to * WIND_SPAN_YR);
-        from = to;
-        let reach: Vec<[f64; CLASSES]> = (0..n)
-            .into_par_iter()
-            .map(|k| {
-                let turned = out.grains.turned(elapsed, ages[k]);
-                column(&bare, k)
-                    .resume(&worked[k])
-                    .reach(winds.moves(k, dt * YEAR), turned)
-            })
-            .collect();
-        for (i, bed) in load.bed.iter_mut().enumerate() {
-            bed.par_iter_mut()
-                .zip(&reach)
-                .for_each(|(bed, reach)| *bed = reach[i]);
-        }
-        let tally = winds.step(&mut load, dt * YEAR, UNTIL);
-        pass.sweeps += tally.sweeps;
-        pass.short = pass.short.max(tally.short);
-        pass.raised += tally.raised;
-        pass.carried[0] += tally.crossed[1];
-        pass.carried[1] += tally.crossed[2];
-        worked.par_iter_mut().enumerate().for_each(|(k, worked)| {
-            let change = std::array::from_fn(|i| load.bed[i][k] - reach[k][i]);
-            let mut column = column(&bare, k).resume(worked);
-            column.exchange(change);
-            *worked = column.worked();
-        });
-        if debug {
+        for (band, (all, storms)) in pass.drift[0].iter().zip(pass.drift[1]).enumerate() {
             eprintln!(
-                "wind: to {elapsed:.0} years, {} sweeps, {:.1e} short, {:.2e} kg of dust aloft, {:.1} s",
-                tally.sweeps,
-                tally.short,
-                det_sum(n, |k| load.airborne[k] * cell_area(grid, radius, k)),
-                started.elapsed().as_secs_f64()
+                "wind: drift {:+} to {:+} deg: {:.3e} east {:.3e} north m2/yr, of it storms' {:.3e} {:.3e}",
+                18 * band as i32 - 90,
+                18 * band as i32 - 72,
+                all[0],
+                all[1],
+                storms[0],
+                storms[1]
             );
         }
-        // Slopes the deposits have changed, by the height between a cell and the next.
+    }
+    let width = grid.delta() * radius;
+    // The ground as deposits have shaped it, where they have changed a slope enough to turn
+    // the wind. The wind sees none of what lies under water.
+    let risen = |laid: f32, k: usize| (laid - water[k]).max(0.0);
+    let reshape = |now: &[f32], shaped: &mut Vec<f32>| -> Option<Field<f32>> {
         let moved: Vec<f32> = (0..n)
-            .into_par_iter()
-            .map(|k| laid(&worked, k) as f32 - shaped[k])
+            .map(|k| risen(now[k], k) - risen(shaped[k], k))
             .collect();
         let most = (0..n)
             .into_par_iter()
@@ -634,26 +763,159 @@ pub(crate) fn run(
                     .fold(0.0f32, f32::max)
             })
             .reduce(|| 0.0, f32::max);
-        if most as f64 > RESHAPED * width && to < 1.0 {
-            let mut now = top.clone();
-            for ((h, &m), &s) in now.as_mut_slice().iter_mut().zip(&moved).zip(&shaped) {
-                *h += m + s;
+        if most as f64 <= RESHAPED * width {
+            return None;
+        }
+        *shaped = now.to_vec();
+        let mut ground = top.clone();
+        for (k, h) in ground.as_mut_slice().iter_mut().enumerate() {
+            *h += risen(now[k], k);
+        }
+        Some(ground)
+    };
+    // F468. Haze that becomes sand on dry land between two times, kg/m².
+    let warmth: Vec<f32> = match haze {
+        None => Vec::new(),
+        Some(_) => (0..n)
+            .into_par_iter()
+            .map(|k| {
+                let (lon, lat) = lon_lat_from_direction(grid.center(grid.cell(k)));
+                let year = seasons.iter().map(|s| read(&s.temperature, lat, lon));
+                (year.sum::<f64>() / SEASONS as f64) as f32
+            })
+            .collect(),
+    };
+    let falls = |bed: &mut [f64], from: f64, to: f64| -> f64 {
+        let Some(haze) = haze else { return 0.0 };
+        // On water it is lost, until sand has filled that.
+        let under =
+            |k: usize, bed: f64| covers[k].submerged() && bed / haze::DENSITY < water[k] as f64;
+        let gains = |k: usize, bed: f64| {
+            if under(k, bed) {
+                0.0
+            } else {
+                haze.becomes_sand(from, to, warmth[k] as f64)
             }
-            winds = blown(&now);
+        };
+        let gained = det_sum(n, |k| gains(k, bed[k]) * cell_area(grid, radius, k));
+        bed.par_iter_mut()
+            .enumerate()
+            .for_each(|(k, bed)| *bed += gains(k, *bed));
+        gained
+    };
+    let began = haze.map_or(0.0, |h| (h.years - WIND_SPAN_YR).max(0.0));
+    let mut from = 0.0;
+    for to in HAZY.into_iter().filter(|_| began > 0.0) {
+        let to = to * began;
+        let gained = falls(&mut load.bed[HAZE], from, to);
+        if gained == 0.0 {
+            from = to;
+            continue;
+        }
+        pass.welded += gained;
+        // Its own grains alone. The ground's have been moved often enough since.
+        let mut hazy = Load::empty(n);
+        hazy.bed[HAZE] = std::mem::take(&mut load.bed[HAZE]);
+        let tally = winds.step(&mut hazy, (to - from) * YEAR, UNTIL);
+        load.bed[HAZE] = std::mem::take(&mut hazy.bed[HAZE]);
+        from = to;
+        pass.sweeps += tally.sweeps;
+        pass.short = pass.short.max(tally.short);
+        if debug {
+            eprintln!(
+                "wind: haze to {to:.1e} years, {} sweeps, {:.1e} short, {:.1} s",
+                tally.sweeps,
+                tally.short,
+                started.elapsed().as_secs_f64()
+            );
+        }
+    }
+    if pass.welded > 0.0 {
+        // The hollows' own brims have stood for the ground's new shape until now (F469).
+        let now: Vec<f32> = (0..n).map(|k| laid(&worked, &load.bed[HAZE], k)).collect();
+        if let Some(ground) = reshape(&now, &mut shaped) {
+            filled = (0..n).map(|k| shaped[k].min(winds.full(k))).collect();
+            winds = blown(&ground, &shaped, &filled).0;
             pass.reliefs += 1;
-            shaped = (0..n).map(|k| laid(&worked, k) as f32).collect();
+        }
+    }
+    let mut from = 0.0;
+    for to in STEPS {
+        let (dt, elapsed) = ((to - from) * WIND_SPAN_YR, to * WIND_SPAN_YR);
+        pass.welded += falls(
+            &mut load.bed[HAZE],
+            began + from * WIND_SPAN_YR,
+            began + elapsed,
+        );
+        from = to;
+        let reach: Vec<[f64; OWN]> = (0..n)
+            .into_par_iter()
+            .map(|k| {
+                let turned = out.grains.turned(elapsed, ages[k]);
+                let [dust, fine, coarse, _] = winds.moves(k, dt * YEAR);
+                column(&bare, k).resume(&worked[k]).reach(
+                    [dust, fine, coarse],
+                    turned,
+                    load.bed[HAZE][k],
+                )
+            })
+            .collect();
+        for (i, bed) in load.bed[..OWN].iter_mut().enumerate() {
+            bed.par_iter_mut()
+                .zip(&reach)
+                .for_each(|(bed, reach)| *bed = reach[i]);
+        }
+        let tally = winds.step(&mut load, dt * YEAR, UNTIL);
+        pass.sweeps += tally.sweeps;
+        pass.short = pass.short.max(tally.short);
+        pass.raised += tally.raised;
+        for (carried, crossed) in pass.carried.iter_mut().zip(&tally.crossed[1..]) {
+            *carried += crossed;
+        }
+        worked.par_iter_mut().enumerate().for_each(|(k, worked)| {
+            let change = std::array::from_fn(|i| load.bed[i][k] - reach[k][i]);
+            let mut column = column(&bare, k).resume(worked);
+            column.exchange(change);
+            *worked = column.worked();
+        });
+        if debug {
+            eprintln!(
+                "wind: to {elapsed:.0} years, {} sweeps, {:.1e} short, {:.2e} kg of dust aloft, {:.1} s",
+                tally.sweeps,
+                tally.short,
+                det_sum(n, |k| {
+                    (load.airborne[k] + load.aloft[k]) * cell_area(grid, radius, k)
+                }),
+                started.elapsed().as_secs_f64()
+            );
+        }
+        if to < 1.0 {
+            let now: Vec<f32> = (0..n).map(|k| laid(&worked, &load.bed[HAZE], k)).collect();
+            if let Some(ground) = reshape(&now, &mut shaped) {
+                filled = (0..n).map(|k| shaped[k].min(winds.full(k))).collect();
+                winds = blown(&ground, &shaped, &filled).0;
+                pass.reliefs += 1;
+            }
         }
     }
 
+    pass.tallest = (0..n)
+        .into_par_iter()
+        .filter(|&k| covers[k].risen() > 0.5)
+        .map(|k| {
+            let over = (laid(&worked, &load.bed[HAZE], k) - winds.full(k)) as f64;
+            [over / winds.heap(k), over]
+        })
+        .reduce(|| [0.0; 2], |a, b| if b[0] > a[0] { b } else { a });
     // What is still in the air comes down where it is.
     let mut ground = vec![0.0; n];
     let mut loose: [Vec<f64>; CLASSES] = std::array::from_fn(|_| vec![0.0; n]);
-    let mut stripped = vec![[0.0f32; CLASSES]; n];
+    let mut stripped = vec![[0.0f32; OWN]; n];
     let settled: Vec<([f64; 5], Worked)> = (0..n)
         .into_par_iter()
         .map(|k| {
             let mut column = column(&bare, k).resume(&worked[k]);
-            column.exchange([load.airborne[k], 0.0, 0.0]);
+            column.exchange([load.airborne[k] + load.aloft[k], 0.0, 0.0]);
             (column.solid(), column.worked())
         })
         .collect();
@@ -663,13 +925,14 @@ pub(crate) fn run(
             loose[k] = *h;
         }
         stripped[k] = gone.stripped();
+        loose[HAZE][k] = load.bed[HAZE][k] / haze::DENSITY;
     }
     pass.slumped_m3 = slopes.slump(&ground, &mut loose);
     let area = |k: usize| cell_area(grid, radius, k);
     let last: [f64; CLASSES] =
-        std::array::from_fn(|i| material.density * det_sum(n, |k| loose[i][k] * area(k)));
+        std::array::from_fn(|i| material.density[i] * det_sum(n, |k| loose[i][k] * area(k)));
     pass.sorted = last;
-    pass.taken = std::array::from_fn(|i| last[i] - first[i]);
+    pass.taken = std::array::from_fn(|i| last[i] - first.get(i).copied().unwrap_or(pass.welded));
     let given = det_sum(n, |k| settled[k].1.given() * area(k));
     pass.unbalanced = (pass.taken.iter().sum::<f64>() - given) / given.max(f64::MIN_POSITIVE);
     let before = out.layers.height();
@@ -678,10 +941,12 @@ pub(crate) fn run(
         layers.dust.as_mut_slice()[k] = loose[0][k] as f32;
         layers.sand[0].as_mut_slice()[k] = loose[1][k] as f32;
         layers.sand[1].as_mut_slice()[k] = loose[2][k] as f32;
+        layers.haze.as_mut_slice()[k] = loose[HAZE][k] as f32;
         layers.regolith.as_mut_slice()[k] = solid[3].max(0.0) as f32;
         layers.bedrock.as_mut_slice()[k] = solid[4] as f32;
         pass.deepest[0] = pass.deepest[0].max(loose[0][k]);
         pass.deepest[1] = pass.deepest[1].max(loose[1][k] + loose[2][k]);
+        pass.deepest[2] = pass.deepest[2].max(loose[HAZE][k]);
     }
     out.grains.stripped = stripped;
     let after = out.layers.height();
@@ -700,6 +965,10 @@ pub(crate) fn run(
     }
     Some(pass)
 }
+
+/// How far damp climbs from wet ground into the sand that lies on it, m. Between grains of 125 µm
+/// water climbs 0.6 m on Earth, and between Titan's of 200 µm methane climbs 1.4 m.
+const DAMP: f64 = 1.0;
 
 /// Grains stay soaked this far above the lake they lie in, m. Damp climbs higher than this
 /// between grains of sand.
@@ -832,8 +1101,8 @@ mod tests {
     #[test]
     fn the_table_reads_as_the_laws_it_was_made_from() {
         let material = Material {
-            density: 2800.0,
-            diameter: [15.6e-6, 125e-6, 500e-6],
+            density: [2800.0, 2800.0, 2800.0, haze::DENSITY],
+            diameter: [15.6e-6, 125e-6, 500e-6, haze::DIAMETER],
         };
         for (gravity, molar_mass, viscosity, p, t) in [
             (3.71, 0.0434, 6e-8, (150.0, 1400.0), (145.0, 290.0)),

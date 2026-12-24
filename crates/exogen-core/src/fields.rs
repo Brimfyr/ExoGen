@@ -247,6 +247,8 @@ pub struct LayerSet {
     pub dust: Field<f32>,
     /// Sand the wind has sorted and laid down (F460), finer then coarser, m of solid.
     pub sand: [Field<f32>; 2],
+    /// Sand made of haze that fell from the air (F468), m of solid. It lies over the others.
+    pub haze: Field<f32>,
     pub ice: Field<f32>,
     pub liquid: Field<f32>,
     pub crust_thickness: Field<f32>,
@@ -312,6 +314,7 @@ impl LayerSet {
             regolith: Field::new(grid),
             dust: Field::new(grid),
             sand: [Field::new(grid), Field::new(grid)],
+            haze: Field::new(grid),
             ice: Field::new(grid),
             liquid: Field::new(grid),
             crust_thickness: Field::new(grid),
@@ -354,10 +357,11 @@ impl LayerSet {
             self.ice.as_slice(),
         );
         let [fine, coarse] = self.sand.each_ref().map(Field::as_slice);
+        let haze = self.haze.as_slice();
         h.as_mut_slice()
             .par_iter_mut()
             .enumerate()
-            .for_each(|(k, v)| *v += r[k] + (d[k] + fine[k] + coarse[k]) + i[k]);
+            .for_each(|(k, v)| *v += r[k] + (d[k] + fine[k] + coarse[k] + haze[k]) + i[k]);
         h
     }
 
@@ -368,6 +372,7 @@ impl LayerSet {
             regolith: self.regolith.resample(target),
             dust: self.dust.resample(target),
             sand: self.sand.each_ref().map(|f| f.resample(target)),
+            haze: self.haze.resample(target),
             ice: self.ice.resample(target),
             liquid: self.liquid.resample(target),
             crust_thickness: self.crust_thickness.resample(target),
@@ -407,6 +412,7 @@ impl LayerSet {
             self.dust.hash(),
             self.sand[0].hash(),
             self.sand[1].hash(),
+            self.haze.hash(),
             self.ice.hash(),
             self.liquid.hash(),
             self.crust_thickness.hash(),

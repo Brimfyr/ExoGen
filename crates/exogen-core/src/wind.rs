@@ -24,6 +24,11 @@
 //! the room past the cell's edge for the first of the eddies' belts, the belts coming in by
 //! degrees as the room holds them.
 //!
+//! Air that crosses the latitudes keeps its angular momentum until the ground's drag has worn
+//! it down (F463). So the easterly it gathers on its way to the equator blows on across it,
+//! where the spin itself turns no wind. How far it reaches is its speed over its friction,
+//! 6 degrees on Titan, 2 on Mars and 1 on Earth.
+//!
 //! The wind at a place is its mean through the year's weather; the weather's gusts blow about
 //! it at the body's mean wind, U, so that the place's speed through the weather is
 //! sqrt(|V|² + U²), the speed its exchange with the ground reads (F269). The ground's drag
@@ -97,6 +102,62 @@ impl Air {
             return f64::INFINITY;
         }
         PI * (2.0 * speed.max(WIND_LEAST_SPEED) / beta).sqrt() / self.radius.max(1.0)
+    }
+
+    /// The share of the way from a body whose spin leaves room for eddies past its cell to one
+    /// whose cell takes all the room (F267): how far the room past the edge at `reach` falls
+    /// short of the first belt, that belt's wind blowing at `speed` m/s.
+    fn held(&self, reach: f64, speed: f64) -> f64 {
+        (1.0 - (FRAC_PI_2 - reach) / self.belt(reach, speed)).clamp(0.0, 1.0)
+    }
+
+    /// F465. How much faster than near the ground the air blows eastward `up` scale heights
+    /// above it, m/s, at each row of latitudes from pole to pole, from the rows' air
+    /// temperatures `now` and through the `year`, K. `speed` is the body's mean wind, m/s.
+    ///
+    /// Warm air stands taller than cold, so the wind that balances the spin grows with height
+    /// where it is warmer toward the equator. On a fast spinner that is each latitude's own
+    /// balance. There eddies past the cell feed on the air's momentum, and near the equator
+    /// they leave half of what it would have if it had risen at rest over the equator
+    /// (Walker and Schneider 2006). Where the cell leaves no room for eddies, the air turns
+    /// as one, faster than the ground, at the equator too (Mitchell and Vallis 2010): as fast
+    /// as balances the year's fall of temperature from equator to pole.
+    pub fn thermal_wind(&self, now: &[f64], year: &[f64], speed: f64, up: f64) -> Vec<f64> {
+        let n = now.len();
+        let dphi = PI / (n.max(2) - 1) as f64;
+        let lat = |i: usize| -FRAC_PI_2 + dphi * i as f64;
+        let gas = GAS_CONSTANT / self.molar_mass;
+        let ground = self.omega * self.radius;
+        // The year's temperature as T - fall sin², its fit over the sphere.
+        let mean = |f: &dyn Fn(usize) -> f64| {
+            let (sum, whole) = (0..n).fold((0.0, 0.0), |(s, w), i| {
+                (s + f(i) * lat(i).cos(), w + lat(i).cos())
+            });
+            sum / whole
+        };
+        let (t, s) = (mean(&|i| year[i]), mean(&|i| lat(i).sin().powi(2)));
+        let fall = -mean(&|i| (year[i] - t) * (lat(i).sin().powi(2) - s))
+            / mean(&|i| (lat(i).sin().powi(2) - s).powi(2));
+        // U² + 2 Ω a U = 2 R fall ln(p₀ / p) for a wind U cos φ over still air.
+        let whole = (ground * ground + 2.0 * gas * fall * up).max(0.0).sqrt() - ground;
+        let held = self.held(self.reach.min(FRAC_PI_2), speed);
+        (0..n)
+            .map(|i| {
+                if i == 0 || i == n - 1 {
+                    return 0.0;
+                }
+                let (sin, cos) = lat(i).sin_cos();
+                let slope = (now[i + 1] - now[i - 1]) / (2.0 * dphi);
+                let most = 0.5 * up * ground * sin * sin / cos;
+                // At the equator itself nothing balances a slope.
+                let own = if most > 0.0 {
+                    (-gas * up * slope / (2.0 * ground * sin)).clamp(-most, most)
+                } else {
+                    0.0
+                };
+                (1.0 - held) * own + held * whole * cos
+            })
+            .collect()
     }
 
     /// The Rhines phase from latitude `from` to `to`, rad: the integral of the belts'
@@ -182,6 +243,10 @@ pub struct Summary {
     pub equator: (f64, f64),
     pub ridges: (f64, f64),
 }
+
+/// The rounds end once no row's northward wind moves by more than this share of the body's mean
+/// wind. A numerical choice.
+const PACE_SETTLED: f64 = 3e-3;
 
 /// One step's wind at one tilt.
 struct Blown {
@@ -337,6 +402,54 @@ pub fn blow(
     Some(wind)
 }
 
+/// The angular momentum the air brings along the meridian into each row of latitudes (F463),
+/// as a force on it, m/s² in the units of `force`: minus v / (a cos φ) d(u cos φ)/dφ, from the
+/// row upwind. `pace` is each row's northward wind, m/s. The rows' eastward winds are found
+/// with it, from the latitudes' `gradient` and `force` and their mean friction and density.
+fn brought(
+    pace: &[f64],
+    (gradient, force): (&[f64], &[f64]),
+    (friction, density): (&dyn Fn(usize) -> f64, &[f64]),
+    (omega, radius): (f64, f64),
+) -> Vec<f64> {
+    let n = pace.len();
+    let dphi = PI / (n - 1) as f64;
+    let lat_of = |i: usize| -FRAC_PI_2 + dphi * i as f64;
+    // The wind of row `i` where `arrives` m/s come in at `rate` 1/s.
+    let blows = |i: usize, rate: f64, arrives: f64| {
+        let (f, eps) = (2.0 * omega * lat_of(i).sin(), friction(i));
+        (eps * (force[i] + rate * arrives) - f * gradient[i] / density[i])
+            / (eps * (eps + rate) + f * f).max(1e-300)
+    };
+    // Where the air parts it starts from what the row's own balance gives.
+    let mut east: Vec<f64> = (0..n)
+        .map(|i| {
+            if i == 0 || i == n - 1 {
+                0.0
+            } else {
+                blows(i, 0.0, 0.0)
+            }
+        })
+        .collect();
+    let mut out = vec![0.0; n];
+    // What a row passes on is settled before the row downwind reads it: along each way the air
+    // goes, once from its start to its end.
+    for northward in [true, false] {
+        for m in 1..n - 1 {
+            let i = if northward { m } else { n - 1 - m };
+            if (pace[i] > 0.0) != northward {
+                continue;
+            }
+            let from = if northward { i - 1 } else { i + 1 };
+            let rate = pace[i].abs() / (radius * dphi);
+            let arrives = east[from] * lat_of(from).cos().max(0.0) / lat_of(i).cos();
+            east[i] = blows(i, rate, arrives);
+            out[i] = -rate * (east[i] - arrives);
+        }
+    }
+    out
+}
+
 /// One step's wind from the air over each place, `t`, K.
 fn step(
     air: &Air,
@@ -421,6 +534,9 @@ fn step(
     // mean eastward wind's root mean square past the cells' edges, the flow the spin's beta
     // arrests; the body's mean speed where no belt blows.
     let mut belting = WIND_START_SPEED;
+    // The rows' northward wind, m/s, and the momentum it brings each of them, by the last round.
+    let mut pace = vec![0.0; n_lat];
+    let mut carried = vec![0.0; n_lat];
     let mut out = Blown {
         east: vec![0.0; n],
         north: vec![0.0; n],
@@ -449,9 +565,7 @@ fn step(
             // The cell's edge, how far the room past it falls short of the first of the eddies'
             // belts, and where its trades end and its own westerlies begin.
             let edge = side * reach;
-            let room = FRAC_PI_2 - side * edge;
-            let width = air.belt(edge, belting);
-            let held = (1.0 - room / width).clamp(0.0, 1.0);
+            let held = air.held(reach, belting);
             let ridge = equator + (edge - equator) * (1.0 - (1.0 - 1.0 / 3f64.sqrt()) * held);
             if side > 0.0 {
                 ridges.0 = ridge;
@@ -501,7 +615,10 @@ fn step(
                     .sum()
             };
             let none = vec![0.0; n_lat];
-            let pull = torque(&trade, &none);
+            let here: Vec<f64> = (0..n_lat)
+                .map(|i| if on(lat_of(i)) { carried[i] } else { 0.0 })
+                .collect();
+            let pull = torque(&trade, &here);
             let (by_belts, by_cell) = (torque(&belt, &none), torque(&none, &push));
             let (mut belts, mut cell) = (0.0, 0.0);
             if pull < 0.0 {
@@ -518,6 +635,15 @@ fn step(
                 gradient[i] += trade[i] + belts * belt[i];
                 force[i] += cell * push[i];
             }
+        }
+        carried = brought(
+            &pace,
+            (&gradient, &force),
+            (&|i| friction(row_drag[i], row_gusty[i]), &row_density),
+            (air.omega, a),
+        );
+        for (force, carried) in force.iter_mut().zip(&carried) {
+            *force += carried;
         }
         // The wind at each place from the gradient, the latitudes' and its departure's.
         let mut east = vec![0.0; n];
@@ -596,7 +722,15 @@ fn step(
         } else {
             mean
         };
-        let settled = (mean - speed).abs() <= WIND_SETTLED * speed.max(WIND_LEAST_SPEED)
+        // The next round's pace is halfway to this one's.
+        let mut moved = 0.0f64;
+        for (i, pace) in pace.iter_mut().enumerate() {
+            let v = (0..n_lon).map(|j| north[i * n_lon + j]).sum::<f64>() / n_lon as f64;
+            moved = moved.max((v - *pace).abs());
+            *pace = 0.5 * (*pace + v);
+        }
+        let settled = moved <= PACE_SETTLED * speed.max(WIND_LEAST_SPEED)
+            && (mean - speed).abs() <= WIND_SETTLED * speed.max(WIND_LEAST_SPEED)
             && (belts - belting).abs() <= WIND_SETTLED * belting.max(WIND_LEAST_SPEED);
         out.east = east;
         out.north = north;
@@ -752,7 +886,15 @@ mod tests {
             let p = i * layout.1;
             let f = 2.0 * earth.omega * seas[p].lat.sin();
             let drifts = depth * wind.drift_north[p] as f64;
-            let ekman = drag * wind.through_the_weather(0, p) * wind.east[p] as f64 / f;
+            // The stress, and what it takes to turn the air coming from the row upwind to this
+            // row's own wind (F463).
+            let v = wind.north[p] as f64;
+            let from = if v > 0.0 { p - layout.1 } else { p + layout.1 };
+            let arrives = wind.east[from] as f64 * seas[from].lat.cos() / seas[p].lat.cos();
+            let turned = v.abs() / (earth.radius * PI / (layout.0 - 1) as f64)
+                * (wind.east[p] as f64 - arrives);
+            let stress = drag * wind.through_the_weather(0, p) * wind.east[p] as f64;
+            let ekman = (stress + depth * turned) / f;
             assert!(
                 (drifts / ekman - 1.0).abs() < 0.02,
                 "{lat}: {drifts} {ekman}"
@@ -779,15 +921,25 @@ mod tests {
             .collect();
         let wind = blow(&earth, &seas, layout, &links(layout, 0.6), &[&patchy]).unwrap();
         let mut turned = 0;
-        for p in 0..n {
-            let (de, dn) = (wind.drift_east[p] as f64, wind.drift_north[p] as f64);
-            let (ae, an) = (wind.east[p] as f64 - de, wind.north[p] as f64 - dn);
-            let (drift, along) = (de.hypot(dn), ae.hypot(an));
+        for i in 1..layout.0 - 1 {
+            // The two stand at right angles but for the momentum the row's air brings with it
+            // (F463), one force all along the row: their product over the eastward drift is
+            // that force over the friction.
+            let (mut most, mut least) = (f64::MIN, f64::MAX);
+            for p in i * layout.1..(i + 1) * layout.1 {
+                let (de, dn) = (wind.drift_east[p] as f64, wind.drift_north[p] as f64);
+                let (ae, an) = (wind.east[p] as f64 - de, wind.north[p] as f64 - dn);
+                if de.abs() > 0.05 {
+                    let friction = drag * wind.through_the_weather(0, p) / depth;
+                    let force = friction * (de * ae + dn * an) / de;
+                    (most, least) = (most.max(force), least.min(force));
+                    turned += (an.abs() > 0.05) as usize;
+                }
+            }
             assert!(
-                (de * ae + dn * an).abs() <= 1e-4 * drift * along + 1e-9,
-                "{p}: {de} {dn} {ae} {an}"
+                most < least || most - least < 1e-8 + 2e-3 * most.abs().max(least.abs()),
+                "{i}: {least} {most}"
             );
-            turned += (de.abs() > 0.05 && an.abs() > 0.05) as usize;
         }
         assert!(turned > 20, "{turned}");
         let row = 68 * layout.1;
@@ -856,25 +1008,33 @@ mod tests {
         println!("the surface spends {spent:.4} W/m², its share of the work {owed:.4}");
         assert!((spent / owed - 1.0).abs() < 2e-3, "{spent} {owed}");
         // Its stress's torque on each side, its trades' against its westerlies'.
-        for side in [1.0f64, -1.0] {
-            let (mut net, mut gross) = (0.0, 0.0);
-            for p in 0..n {
-                let lat = sites[p].lat;
-                if side * lat <= 0.0 {
-                    continue;
+        // So too in a summer, when air crosses the equator and brings its momentum (F463).
+        let warm: Vec<f64> = sites
+            .iter()
+            .map(|s| 300.0 - 50.0 * (s.lat - 0.2).sin().powi(2))
+            .collect();
+        let summer = blow(&earth, &sites, layout, &links(layout, 0.6), &[&warm]).unwrap();
+        for (wind, air) in [(&wind, &air), (&summer, &warm)] {
+            for side in [1.0f64, -1.0] {
+                let (mut net, mut gross) = (0.0, 0.0);
+                for p in 0..n {
+                    let lat = sites[p].lat;
+                    if side * (lat - wind.equator[0]) <= 0.0 {
+                        continue;
+                    }
+                    let w = wind.through_the_weather(0, p);
+                    let torque = sites[p].weight
+                        * rho(air[p])
+                        * sites[p].drag()
+                        * w
+                        * wind.east[p] as f64
+                        * lat.cos();
+                    net += torque;
+                    gross += torque.abs();
                 }
-                let w = wind.through_the_weather(0, p);
-                let torque = sites[p].weight
-                    * rho(air[p])
-                    * sites[p].drag()
-                    * w
-                    * wind.east[p] as f64
-                    * lat.cos();
-                net += torque;
-                gross += torque.abs();
+                println!("side {side}: its stress's torque {net:.3e} of {gross:.3e}");
+                assert!(net.abs() < 0.03 * gross, "{side}: {net} {gross}");
             }
-            println!("side {side}: its stress's torque {net:.3e} of {gross:.3e}");
-            assert!(net.abs() < 0.03 * gross, "{side}: {net} {gross}");
         }
         // Across the isobars by its friction over f: the less where it blows the softer.
         let angle = |lat: f64| {
@@ -946,6 +1106,123 @@ mod tests {
             let (_, north) = zonal(&wind, lat);
             assert!(north * lat < 0.0, "{lat}°: {north}");
         }
+    }
+
+    /// F463: air that crosses the equator brings an easterly with it, for it was at rest where
+    /// the ground moves more slowly. Slower friction lets it carry the farther. Where the two
+    /// sides mirror each other none crosses, and the equator itself stays calm.
+    #[test]
+    fn air_that_crosses_the_equator_blows_from_the_east() {
+        let layout = (91, 90);
+        let ground = sites(layout, 0.0);
+        let titan = Air {
+            omega: 4.56e-6,
+            radius: 2.575e6,
+            pressure: 146_700.0,
+            molar_mass: 0.028,
+            scale_height: 20_000.0,
+            reach: PI,
+        };
+        let blown = |air: &Air, warmth: &dyn Fn(f64) -> f64| {
+            let temps: Vec<f64> = ground.iter().map(|s| warmth(s.lat)).collect();
+            blow(air, &ground, layout, &links(layout, 0.5), &[&temps]).unwrap()
+        };
+        let even = blown(&titan, &|lat| 94.0 - lat.sin().powi(2));
+        assert!(zonal(&even, 0.0).0.abs() < 1e-3);
+        for side in [1.0, -1.0] {
+            let summer = blown(&titan, &|lat| 94.0 + side * 0.3 * lat.sin());
+            let (east, north) = zonal(&summer, 0.0);
+            assert!(north * side > 0.1, "{north}");
+            assert!(
+                (-1.0..-0.2).contains(&(east / north.abs())),
+                "{east} {north}"
+            );
+        }
+        // By hand, without spin: air blown north at 1 m/s and pushed east as far as the equator
+        // loses its eastward wind beyond it as exp(-eps a lat / v).
+        let n = 1801;
+        let (radius, eps, push) = (5e6, 4e-6, 1e-6);
+        let (none, ones) = (vec![0.0; n], vec![1.0; n]);
+        let pushed: Vec<f64> = (0..n)
+            .map(|i| if i <= n / 2 { push } else { 0.0 })
+            .collect();
+        let force = brought(&ones, (&none, &pushed), (&|_| eps, &ones), (0.0, radius));
+        let east = |lat: f64| {
+            let i = n / 2 + (lat.to_degrees() * 10.0).round() as usize;
+            (force[i] + pushed[i]) / eps
+        };
+        assert!(
+            (east(0.0) / (push / eps) - 1.0).abs() < 0.02,
+            "{}",
+            east(0.0)
+        );
+        for lat in [0.05, 0.1, 0.15] {
+            let expected = push / eps * (-eps * radius * lat).exp();
+            assert!(
+                (east(lat) / expected - 1.0).abs() < 0.06,
+                "{lat}: {}",
+                east(lat)
+            );
+        }
+        // Without friction it keeps its angular momentum, so at 60 degrees, half as far from the
+        // axis, it blows twice as fast.
+        let eps = 1e-12;
+        let once: Vec<f64> = (0..n)
+            .map(|i| if i == n / 2 { push } else { 0.0 })
+            .collect();
+        let force = brought(&ones, (&none, &once), (&|_| eps, &ones), (0.0, radius));
+        let east = |i: usize| (force[i] + once[i]) / eps;
+        let ratio = east(n / 2 + 600) / east(n / 2);
+        assert!((ratio - 2.0).abs() < 0.02, "{ratio}");
+    }
+
+    /// F465: the wind aloft. Titan's air turns as one, eastward at the equator too, by what its
+    /// own temperatures balance, and on Earth the equator's stands still while its middle
+    /// latitudes blow from the west.
+    #[test]
+    fn the_air_aloft_turns_with_the_spin_or_ahead_of_it() {
+        let rows = |fall: f64, mean: f64| -> Vec<f64> {
+            (0..91)
+                .map(|i| mean - fall * (-FRAC_PI_2 + PI * i as f64 / 90.0).sin().powi(2))
+                .collect()
+        };
+        let titan = Air {
+            omega: 4.56e-6,
+            radius: 2.575e6,
+            pressure: 146_700.0,
+            molar_mass: 0.0276,
+            scale_height: 21_000.0,
+            reach: PI,
+        };
+        // Huygens met 4 m/s eastward at 20 km, one scale height up, where the air's fall from
+        // equator to pole is a few tenths of a kelvin.
+        let year = rows(0.2, 94.0);
+        let up = titan.thermal_wind(&year, &year, 0.12, 1.0);
+        assert!((3.0..6.0).contains(&up[45]), "{}", up[45]);
+        // U² + 2 Ω a U = 2 R ΔT.
+        let (u, turn) = (up[45], 4.56e-6 * 2.575e6);
+        let held = (u * u + 2.0 * turn * u) / (2.0 * GAS_CONSTANT / 0.0276 * 0.2);
+        assert!((held - 1.0).abs() < 1e-3, "{held}");
+        assert!(
+            (up[75] / up[45] - 0.5).abs() < 0.02,
+            "{} {}",
+            up[75],
+            up[45]
+        );
+        // Warmest at its poles, it lags behind the ground, and never by more than turning back.
+        let cold = titan.thermal_wind(&rows(-0.1, 94.0), &rows(-0.1, 94.0), 0.12, 1.0);
+        assert!(cold[45] < 0.0 && cold[45] >= -turn, "{}", cold[45]);
+
+        let year = rows(40.0, 300.0);
+        let up = earth().thermal_wind(&year, &year, 4.0, 1.0);
+        assert_eq!(up[45], 0.0);
+        // At 45 degrees, R dT / (2 Ω a) and no more.
+        assert!((15.0..30.0).contains(&up[67]), "{}", up[67]);
+        // At 10 degrees, half of what air risen at rest over the equator would have.
+        let (sin, cos) = 10f64.to_radians().sin_cos();
+        let most = 7.292e-5 * 6.371e6 * sin * sin / cos;
+        assert!((up[50] / most - 0.5).abs() < 1e-9, "{}", up[50]);
+        assert!((up[23] - up[67]).abs() < 1e-9);
     }
 
     const TAU_6_DAYS: f64 = std::f64::consts::TAU / (6.1 * 86_400.0);
