@@ -1006,7 +1006,7 @@ fn ice_on_ground(
                 sum += w * past;
                 weight += w;
             }
-            (weight > 0.0).then(|| sum / weight)
+            (weight > 0.0).then_some(sum / weight)
         })
         .collect();
     let margin: Vec<f32> = (0..h_sia.len())

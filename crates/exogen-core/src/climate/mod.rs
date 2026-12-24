@@ -428,7 +428,7 @@ pub(crate) fn spread_from(rows: &[f64], own: &[bool], (n_lat, n_lon): (usize, us
                     .into_iter()
                     .filter(|&q| known[q])
                     .fold((0.0, 0), |(s, c), q| (s + out[q], c + 1));
-                (count > 0).then(|| sum / count as f64)
+                (count > 0).then_some(sum / count as f64)
             })
             .collect();
         if next.iter().all(Option::is_none) {

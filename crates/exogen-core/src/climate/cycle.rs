@@ -779,7 +779,7 @@ impl EnergyBalance {
                 cycle_s: self.year * orbits as f64,
                 orbits,
                 steps,
-                solar_day_s: (solar > 1e-9).then(|| self.year / solar),
+                solar_day_s: (solar > 1e-9).then_some(self.year / solar),
                 obliquity_deg: sky.obliquity.to_degrees(),
                 eccentricity: e,
                 perihelion_ls_deg: sky.perihelion_season.to_degrees(),
@@ -2605,7 +2605,7 @@ impl Cycle {
                 count += 1.0;
             }
         }
-        (count > 0.0).then(|| sum / count)
+        (count > 0.0).then_some(sum / count)
     }
 
     /// Each place's column's vapour through the year over its law's at its air's mean
@@ -2993,7 +2993,7 @@ impl Cycle {
             (lo, hi) = (lo.min(t), hi.max(t));
             n += 1;
         }
-        (n > 0).then(|| (sum / n as f64, lo, hi))
+        (n > 0).then_some((sum / n as f64, lo, hi))
     }
 
     /// The coldest and the warmest the surface stands anywhere through the year, K.

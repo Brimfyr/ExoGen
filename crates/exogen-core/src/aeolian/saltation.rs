@@ -280,7 +280,7 @@ impl Grain {
     /// Grains' weight in the air, per unit mass, and their density relative to it.
     fn buoyancy(self, air: &Medium) -> Option<(f64, f64)> {
         let s = self.density_kg_m3 / air.density;
-        (s > 1.0 && self.diameter_m > 0.0).then(|| ((1.0 - 1.0 / s) * air.gravity, s))
+        (s > 1.0 && self.diameter_m > 0.0).then_some(((1.0 - 1.0 / s) * air.gravity, s))
     }
 
     /// Drag lost to slip between molecules (Crowe et al. 2012, quoted by Pähtz et al.).
