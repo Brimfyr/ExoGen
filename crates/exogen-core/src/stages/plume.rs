@@ -21,7 +21,7 @@ use crate::constants::*;
 use crate::convection::Convection;
 use crate::crater::stamp::burial_factor;
 use crate::crater::{CellWrite, StampOutput, Stamper};
-use crate::fields::LayerSet;
+use crate::fields::{Field, LayerSet};
 use crate::geom::Turn;
 use crate::geom::{angle_between, azimuth_from, cross, dot, local_basis, normalize, offset};
 use crate::grid::CubeSphere;
@@ -35,7 +35,7 @@ use crate::stages::volcanism::FloodEvent;
 use crate::thermal::ThermalHistory;
 use crate::units::{UNIT_LAVA, UNIT_TESSERA};
 
-pub const VERSION: u64 = 36;
+pub const VERSION: u64 = 37;
 
 /// A volcanic rise: a broad dome growing between two times.
 #[derive(Clone, Debug)]
@@ -68,6 +68,10 @@ pub struct Shield {
     /// The lava its rise's eruptions have brought it by the end of each step, m³, from its
     /// start, when none (F164): what its edifice grows by and its flows carry past its foot.
     pub supplied: Vec<(f64, f64)>,
+    /// The share of its summit's height that rivers have left it (F473), all where none ran.
+    pub standing: f64,
+    /// The magma it has lifted since rivers last ran, m³, to fill the valleys they cut (F473).
+    pub spent: f64,
     /// Its edifice's volume fully grown, m³, and the area it covers, m².
     pub volume: f64,
     pub area: f64,
@@ -568,6 +572,120 @@ pub fn shield_failed(t: f64, shield: &Shield) -> f64 {
         return 0.0;
     }
     ((shield_laid(t, shield) - (shield.volume - spread)) / spread).clamp(0.0, 1.0)
+}
+
+/// The magma a full edifice could not lift between two times, m³ (F164): all its supply once
+/// its laid lava has filled it.
+fn unlifted(shield: &Shield, t0: f64, t1: f64) -> f64 {
+    let holds = shield.volume / (1.0 - shield.overflow).max(1e-9);
+    let lost = |t: f64| (shield_supplied(t, shield) - holds).max(0.0);
+    lost(t1) - lost(t0)
+}
+
+/// F473: run up to `lava` m³ into the valleys that rivers have cut in an edifice, each filled by
+/// the same share of its depth, `worn` m on the cells of its `footprint`. Returns what they took,
+/// m³. Where it lies more than a veneer deep the ground is as young as `time`, Gyr, and what lay
+/// loose on it is under it.
+fn refill(
+    layers: &mut LayerSet,
+    worn: &mut [f32],
+    footprint: &[(usize, f64, f64)],
+    body_radius: f64,
+    (lava, time): (f64, f64),
+) -> f64 {
+    let grid = layers.grid;
+    let area = |k: usize| grid.cell_area(grid.cell(k)) * body_radius * body_radius;
+    let cut: f64 = footprint.iter().map(|f| worn[f.0] as f64 * area(f.0)).sum();
+    if cut <= 0.0 || lava <= 0.0 {
+        return 0.0;
+    }
+    let share = (lava / cut).min(1.0) as f32;
+    for &(k, _, _) in footprint {
+        let up = share * worn[k];
+        worn[k] -= up;
+        let bedrock = &mut layers.bedrock.as_mut_slice()[k];
+        *bedrock += up;
+        if up as f64 > SHIELD_RENEWAL_THICKNESS {
+            *bedrock += std::mem::take(&mut layers.regolith.as_mut_slice()[k]);
+            layers.surface_age.as_mut_slice()[k] = time as f32;
+            layers.unit_id.as_mut_slice()[k] = UNIT_LAVA;
+            layers.deep.as_mut_slice()[k] = 0.0;
+            layers.melt.as_mut_slice()[k] = 0.0;
+            layers.cover.as_mut_slice()[k] = 1.0;
+        }
+    }
+    cut * share as f64
+}
+
+/// F473 in the finish: fill the valleys that a world's ancient rivers cut in its volcanoes on the
+/// fine ground, whose height was `before` them, m, with the magma each could not lift from when
+/// they ran `dry` to the `present`, Gyr, but for what the loop has spent of it on theirs.
+pub fn mend(
+    layers: &mut LayerSet,
+    shields: &[Shield],
+    before: &Field<f32>,
+    body_radius: f64,
+    (dry, present): (f64, f64),
+) {
+    let grid = layers.grid;
+    let mut stamper = Stamper::new(&grid);
+    // What they cut below the volcanoes' feet is not the volcanoes'.
+    let mut built = vec![0.0f32; grid.cell_count()];
+    for shield in shields {
+        let grown = shield_grown(present, shield);
+        let failed = shield_failed(present, shield);
+        stamper.gather(&grid, body_radius, shield.center, shield.extent());
+        for &(k, _, _) in &stamper.footprint {
+            let d = grid.center(grid.cell(k));
+            built[k] += (grown * shield_height(shield, d, body_radius, false, 0.0, failed)) as f32;
+        }
+    }
+    let after = layers.height();
+    let lost = before.as_slice().iter().zip(after.as_slice());
+    let mut worn: Vec<f32> = lost
+        .zip(&built)
+        .map(|((before, after), built)| (before - after).clamp(0.0, built.max(0.0)))
+        .collect();
+    for shield in shields {
+        let spare = unlifted(shield, dry, present) - shield.spent;
+        if spare <= 0.0 {
+            continue;
+        }
+        stamper.gather(&grid, body_radius, shield.center, shield.extent());
+        let time = shield_window(shield, present).map_or(present, |w| w.0);
+        let lava = (spare * (1.0 - shield.overflow), time);
+        refill(layers, &mut worn, &stamper.footprint, body_radius, lava);
+    }
+}
+
+/// The share of a shield's summit that rivers have left standing by `time` (F473): over the
+/// middle quarter of its reach, what they have not cut of it, of `worn` m on each cell of `grid`.
+pub fn summit_left(
+    shield: &Shield,
+    grid: &CubeSphere,
+    worn: &[f32],
+    body_radius: f64,
+    time: f64,
+) -> f64 {
+    let built = shield_grown(time, shield);
+    let failed = shield_failed(time, shield);
+    let mut stamper = Stamper::new(grid);
+    let reach = (0.25 * shield.radius).max(grid.delta() * body_radius);
+    stamper.gather(grid, body_radius, shield.center, reach);
+    let (mut stood, mut lost) = (0.0, 0.0);
+    for &(k, _, _) in &stamper.footprint {
+        let (cell, w) = (grid.cell(k), worn[k] as f64);
+        let d = grid.center(cell);
+        stood += grid.cell_area(cell)
+            * built
+            * shield_height(shield, d, body_radius, false, 0.0, failed);
+        lost += grid.cell_area(cell) * w;
+    }
+    if stood > 0.0 {
+        (1.0 - lost / stood).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 /// The share of a rise's dikes its shields' loads gather by a time (F119), and so the share
@@ -1733,6 +1851,10 @@ pub struct PlumeProcess {
     filled: Vec<f32>,
     /// The lava each shield has sent past its foot but not yet erupted, m³ (F163).
     foot: Vec<f64>,
+    /// What rivers have cut from the shields on each coarse cell and no lava has filled since,
+    /// m, and the magma each shield lifted to fill it in the last step, m³ (F473).
+    worn: Vec<f32>,
+    mended: Vec<f64>,
     /// The volcanoes' dike swarms (F116): each swarm's key, its volcano's id and the share of
     /// the volcano's growth it comes at, timed once the supply is scheduled (F164).
     volcano_swarms: Vec<(u64, u64, f64)>,
@@ -1754,16 +1876,32 @@ impl PlumeProcess {
         &self.aureole
     }
 
+    /// What rivers have cut from the shields on each coarse cell and no lava has filled since,
+    /// m (F473).
+    pub fn worn(&self) -> &[f32] {
+        &self.worn
+    }
+
+    /// F473: note what the rivers of a step have taken off the shields, the ground's height
+    /// `before` it and `after` on each cell, m. What they cut below an edifice's foot is not
+    /// the edifice's.
+    pub fn cut(&mut self, before: &[f32], after: &[f32]) {
+        self.shields.iter_mut().for_each(|s| s.spent = 0.0);
+        for (k, worn) in self.worn.iter_mut().enumerate() {
+            let built = self.shield_built[k].max(0.0);
+            *worn = (*worn + before[k] - after[k]).clamp(0.0, built);
+        }
+    }
+
     /// The magma each full edifice could not lift between two times, m³, and the rise it
-    /// stands on (F164, F174): all its supply once its laid lava has filled it, which
-    /// intrudes beneath its rise.
+    /// stands on (F164, F174): all its supply once its laid lava has filled it, but for what
+    /// has filled the valleys in it (F473), which intrudes beneath its rise.
     pub fn surplus(&self, t0: f64, t1: f64) -> Vec<(usize, f64)> {
         self.shields
             .iter()
-            .filter_map(|s| {
-                let holds = s.volume / (1.0 - s.overflow).max(1e-9);
-                let lost = |t: f64| (shield_supplied(t, s) - holds).max(0.0);
-                let volume = lost(t1) - lost(t0);
+            .zip(&self.mended)
+            .filter_map(|(s, mended)| {
+                let volume = unlifted(s, t0, t1) - mended;
                 (volume > 0.0).then(|| (rise_of(&self.rises, s.center), volume))
             })
             .collect()
@@ -1875,6 +2013,8 @@ impl PlumeProcess {
                     rift,
                     elongation: 1.0 + (SHIELD_ELONGATION_MAX - 1.0) * rng.uniform(draw, 15),
                     supplied: Vec::new(),
+                    standing: 1.0,
+                    spent: 0.0,
                     volume: 0.0,
                     area: 0.0,
                     overflow: 0.0,
@@ -2101,6 +2241,8 @@ impl PlumeProcess {
             carved: vec![0.0; grid.cell_count()],
             canyon_grown: Vec::new(),
             filled: vec![0.0; grid.cell_count()],
+            mended: vec![0.0; foot.len()],
+            worn: vec![0.0; grid.cell_count()],
             foot,
             volcano_swarms,
             gravity: graph.num("body.gravity"),
@@ -2381,6 +2523,20 @@ impl PlumeProcess {
         // and burying what they flow over (F115).
         let t_mid = 0.5 * (t0 + t1);
         for (si, shield) in self.shields.iter().enumerate() {
+            // A full edifice that rivers have cut lifts its magma again until its lava has
+            // filled the valleys, with what its flows carry past its foot (F473).
+            let spare = unlifted(shield, t0, t1);
+            self.mended[si] = 0.0;
+            if spare > 0.0 {
+                self.stamper
+                    .gather(&grid, body_radius, shield.center, shield.extent());
+                let time = shield_window(shield, self.present).map_or(t_mid, |w| t_mid.min(w.0));
+                let lava = (spare * (1.0 - shield.overflow), time);
+                let footprint = &self.stamper.footprint;
+                let taken = refill(layers, &mut self.worn, footprint, body_radius, lava);
+                self.mended[si] = taken / (1.0 - shield.overflow);
+                self.foot[si] += shield.overflow * self.mended[si];
+            }
             let dp = shield_progress(t1, shield) - shield_progress(t0, shield);
             // What its flows carry past its foot as it grows (F163); a full edifice lifts no
             // more, and the magma its rise still brings it intrudes beneath it (F164).
@@ -2500,6 +2656,9 @@ impl PlumeProcess {
                     self.load[rc], b[rc], self.shield_built[sc], b[sc]
                 );
             }
+        }
+        for (shield, mended) in self.shields.iter_mut().zip(&self.mended) {
+            shield.spent += mended;
         }
         // Canyon: the trough deepens and widens through its growth.
         self.canyon_grown.resize(self.canyons.len(), [0.0; 3]);
@@ -3997,6 +4156,7 @@ pub fn trough_compute(
         })
         .collect();
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,
@@ -4068,7 +4228,9 @@ pub fn shield_compute(
     let edifice = |e: [f64; 3]| shield_height(shield, e, body_radius, false, 0.0, failed);
     // The edifice's lava under the eruptions that show, as it was when they began.
     let older = shield_window(shield, present).map(|w| shield_composition(shield, w.0, None));
-    let built = shield_grown(present, shield);
+    // Its calderas sink by the share of its height the edifice built (F164) and rivers have
+    // left (F473).
+    let built = shield_grown(present, shield) * shield.standing;
     stamper.gather(
         grid,
         body_radius,
@@ -4082,7 +4244,6 @@ pub fn shield_compute(
         let fine = shield_height(shield, d, body_radius, true, 0.0, failed);
         let coarse = shield_height(shield, d, body_radius, false, 0.0, failed);
         let mut stack = 0.0;
-        // The calderas sink by the share of its height the edifice built (F164).
         // The topmost eruption that holds the cell, else the topmost that touches it, and
         // the share of the cell the eruptions cover together (F131).
         let (mut whole, mut touched): (Option<usize>, Option<usize>) = (None, None);
@@ -4104,8 +4265,10 @@ pub fn shield_compute(
         let ridges = aureole_thickness(shield, d, body_radius, 0.0, true);
         let mut write = CellWrite {
             idx: idx as u32,
-            bedrock: (bedrock[idx] as f64 + (fine - coarse) * built + ridges * failed + stack)
-                as f32,
+            bedrock: (bedrock[idx] as f64
+                + (fine - coarse) * built
+                + ridges * failed * shield.standing
+                + stack) as f32,
             surface: false,
             age: 0.0,
             unit: 0,
@@ -4122,7 +4285,7 @@ pub fn shield_compute(
             ),
             None => {
                 let pond_share = if coarse - fine > 0.0 {
-                    crate::fields::level_share(&pond, d, 1.0, delta)
+                    shield.standing * crate::fields::level_share(&pond, d, 1.0, delta)
                 } else {
                     0.0
                 };
@@ -4155,6 +4318,7 @@ pub fn shield_compute(
         compositions.push(composition);
     }
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,
@@ -4204,6 +4368,8 @@ mod tests {
             rift: 0.0,
             elongation: 1.0,
             supplied: Vec::new(),
+            standing: 1.0,
+            spent: 0.0,
             volume: 0.0,
             area: 0.0,
             overflow: 0.0,
@@ -4275,6 +4441,8 @@ mod tests {
             rift: 0.4,
             elongation: 1.1,
             supplied: Vec::new(),
+            standing: 1.0,
+            spent: 0.0,
             volume: 0.0,
             area: 0.0,
             overflow: 0.0,
@@ -4568,6 +4736,208 @@ mod tests {
         assert!(venus.shields.iter().any(|s| s.failure.is_some()));
     }
 
+    /// F473: what rivers cut from a volcano its lava puts back once it is full, no more of it than
+    /// the magma it could not lift before, and only what then is left over intrudes beneath it.
+    /// One still growing regains nothing, for its lava all goes into its growth, and a cut below
+    /// its foot is none of its own.
+    #[test]
+    fn a_volcano_regains_from_its_lava_what_rivers_take() {
+        let (g, _) = crate::presets::preset("Mars").unwrap().to_graph();
+        let (grid, steps) = (CubeSphere::new(64), 90);
+        let mut p = scheduled(&g, grid, steps);
+        let radius = g.f64("body.radius");
+        let dt = g.f64("body.age") / steps as f64;
+        let largest = |p: &PlumeProcess| {
+            let volume = |i: &usize| p.shields[*i].volume;
+            (0..p.shields.len())
+                .max_by(|a, b| volume(a).total_cmp(&volume(b)))
+                .unwrap()
+        };
+        let si = largest(&p);
+        let full = progress_time(&p.shields[si], 1.0);
+        let area = |k: usize| grid.cell_area(grid.cell(k)) * radius * radius;
+        let missing = |p: &PlumeProcess| -> f64 {
+            (0..grid.cell_count())
+                .map(|k| p.worn()[k] as f64 * area(k))
+                .sum()
+        };
+        // Rivers take a share of all that stands of the largest.
+        let mut stamper = Stamper::new(&grid);
+        stamper.gather(&grid, radius, p.shields[si].center, p.shields[si].extent());
+        let rain = |p: &mut PlumeProcess, layers: &mut LayerSet, share: f32| {
+            let before = layers.height();
+            for &(k, _, _) in &stamper.footprint {
+                layers.bedrock.as_mut_slice()[k] -= share * p.shield_built()[k];
+            }
+            p.cut(before.as_slice(), layers.height().as_slice());
+        };
+        let mut layers = LayerSet::new(grid);
+        let mut step = 0;
+        while (step as f64 + 1.0) * dt < full - 2.0 * dt {
+            p.step(&mut layers, step as f64 * dt, (step + 1) as f64 * dt);
+            step += 1;
+        }
+        // Still growing: what it lost stays lost.
+        rain(&mut p, &mut layers, 0.2);
+        let lost = missing(&p);
+        assert!(lost > 0.0);
+        p.step(&mut layers, step as f64 * dt, (step + 1) as f64 * dt);
+        step += 1;
+        assert_eq!(missing(&p), lost);
+        while step as f64 * dt < full + dt {
+            p.step(&mut layers, step as f64 * dt, (step + 1) as f64 * dt);
+            step += 1;
+        }
+        // Full, it lifts its magma again until the valleys are filled.
+        let mut last = 0.0;
+        let mut filled = false;
+        let center = grid.index(grid.locate(p.shields[si].center).0);
+        for round in 0..6 {
+            rain(&mut p, &mut layers, if round < 2 { 0.5 } else { 0.0 });
+            let (cut, low) = (missing(&p), layers.bedrock.as_slice()[center]);
+            let (t0, t1) = (step as f64 * dt, (step + 1) as f64 * dt);
+            let past = p.foot[si];
+            p.step(&mut layers, t0, t1);
+            step += 1;
+            last = missing(&p);
+            let back = cut - last;
+            let spare: f64 = p.shields.iter().map(|s| unlifted(s, t0, t1)).sum();
+            let left: f64 = p.surplus(t0, t1).iter().map(|s| s.1).sum();
+            let foot = p.shields[si].overflow;
+            assert!(back > 0.0 || cut == 0.0, "round {round}");
+            // Its flows carry their share past its foot as they fill it.
+            let past = p.foot[si] - past;
+            assert!((past - back * foot / (1.0 - foot)).abs() < 1e-5 * spare);
+            assert!(back <= spare * (1.0 - foot) * (1.0 + 1e-6));
+            assert!(
+                (spare - left - back / (1.0 - foot)).abs() < 1e-5 * spare,
+                "{spare:.4e} spare, {left:.4e} left, {back:.4e} back"
+            );
+            // What it lifted since they last ran is on record, for the finish.
+            let spent: f64 = p.shields.iter().map(|s| s.spent).sum();
+            assert!((spent - (spare - left)).abs() < 1e-5 * spare);
+            assert!(layers.bedrock.as_slice()[center] >= low);
+            filled |= cut > 0.0 && last < 1e-6 * cut;
+        }
+        assert!(filled, "{last:.3e} m³ still missing");
+        // A cut below its foot is not the edifice's.
+        let before = layers.height();
+        layers
+            .bedrock
+            .as_mut_slice()
+            .iter_mut()
+            .for_each(|h| *h -= 60e3);
+        p.cut(before.as_slice(), layers.height().as_slice());
+        for (worn, built) in p.worn().iter().zip(p.shield_built()) {
+            assert!(*worn <= built.max(0.0));
+        }
+        let age = g.f64("body.age");
+        assert_eq!(
+            summit_left(&p.shields[si], &grid, p.worn(), radius, age),
+            0.0
+        );
+        let whole = vec![0.0; grid.cell_count()];
+        assert_eq!(summit_left(&p.shields[si], &grid, &whole, radius, age), 1.0);
+    }
+
+    /// F473: valleys that ancient rivers cut in a volcano on the fine ground fill with the lava it
+    /// had to spare since, whole where there is enough of it, by the same share where not, and not
+    /// at all where the loop has spent it. The plain about it stays as they left it.
+    #[test]
+    fn a_volcano_buries_its_ancient_valleys() {
+        let (g, _) = crate::presets::preset("Mars").unwrap().to_graph();
+        let grid = CubeSphere::new(128);
+        let p = scheduled(&g, CubeSphere::new(64), 90);
+        let (radius, age) = (g.f64("body.radius"), g.f64("body.age"));
+        let volume = |s: &&Shield| s.volume;
+        let largest = p
+            .shields
+            .iter()
+            .max_by(|a, b| volume(a).total_cmp(&volume(b)));
+        let shield = largest.unwrap().clone();
+        let dry = progress_time(&shield, 1.0) + 0.1;
+        let area = |k: usize| grid.cell_area(grid.cell(k)) * radius * radius;
+        let own = |k: usize| {
+            let d = grid.center(grid.cell(k));
+            shield_height(&shield, d, radius, false, 0.0, shield_failed(age, &shield)) as f32
+        };
+        let stood = Field::from_fn(grid, |c, _| own(grid.index(c)) + 100.0);
+        // Rivers took a third of it, and a little of all the ground.
+        let cut = |k: usize| own(k) / 3.0 + 40.0;
+        let lost: f64 = (0..grid.cell_count())
+            .filter(|&k| own(k) > 0.0)
+            .map(|k| cut(k).min(own(k)) as f64 * area(k))
+            .sum();
+        let whole = unlifted(&shield, dry, age);
+        assert!(
+            whole * (1.0 - shield.overflow) > 2.0 * lost,
+            "{whole} {lost}"
+        );
+        for left in [1.0, 0.5, 0.0] {
+            let needs = left * lost / (1.0 - shield.overflow);
+            let shield = Shield {
+                // In the first case no more is spent than leaves enough.
+                spent: whole - needs * if left == 1.0 { 1.001 } else { 1.0 },
+                ..shield.clone()
+            };
+            let mut layers = LayerSet::new(grid);
+            for (k, h) in layers.bedrock.as_mut_slice().iter_mut().enumerate() {
+                *h = stood.as_slice()[k] - cut(k);
+            }
+            mend(&mut layers, &[shield], &stood, radius, (dry, age));
+            let after = layers.height();
+            for k in 0..grid.cell_count() {
+                let missing = (stood.as_slice()[k] - after.as_slice()[k]) as f64;
+                let (own, cut) = (own(k) as f64, cut(k) as f64);
+                let filled = left * cut.min(own.max(0.0));
+                assert!(
+                    (missing - (cut - filled)).abs() < 2.0,
+                    "{left} {own}: {missing} of {cut}"
+                );
+                if filled > SHIELD_RENEWAL_THICKNESS + 1.0 {
+                    assert_eq!(layers.unit_id.as_slice()[k], UNIT_LAVA);
+                }
+            }
+        }
+    }
+
+    /// F473: a volcano that rivers have razed shows no caldera on the plain it left, and one half
+    /// worn down a caldera half as deep.
+    #[test]
+    fn a_razed_volcano_leaves_no_caldera() {
+        let (g, _) = crate::presets::preset("Mars").unwrap().to_graph();
+        let grid = CubeSphere::new(256);
+        let p = scheduled(&g, CubeSphere::new(64), 90);
+        let radius = g.f64("body.radius");
+        let age = g.f64("body.age");
+        let mut shield = p
+            .shields
+            .iter()
+            .max_by(|a, b| a.volume.total_cmp(&b.volume))
+            .unwrap()
+            .clone();
+        let layers = LayerSet::new(grid);
+        let mut stamper = Stamper::new(&grid);
+        let mut deepest = |standing: f64| {
+            shield.standing = standing;
+            let out = shield_compute(
+                &layers,
+                &grid,
+                radius,
+                &shield,
+                None,
+                age,
+                0.0,
+                &mut stamper,
+            );
+            out.cells.iter().map(|c| c.bedrock).fold(0.0f32, f32::min) as f64
+        };
+        let (whole, half, razed) = (deepest(1.0), deepest(0.5), deepest(0.0));
+        assert!(whole < -500.0, "{whole}");
+        assert!((half / whole - 0.5).abs() < 0.01, "{half} of {whole}");
+        assert_eq!(razed, 0.0);
+    }
+
     /// A volcano's weight gathers its rise's lava (F165): on each of Venus's rises, where
     /// only the plumes melt once its overturn's resurfacing is over, the largest volcano
     /// takes most of the lava its rise's shields take and stands as Maat Mons does, some
@@ -4746,6 +5116,8 @@ mod tests {
             rift: 0.7,
             elongation: 1.3,
             supplied: Vec::new(),
+            standing: 1.0,
+            spent: 0.0,
             volume: 0.0,
             area: 0.0,
             overflow: 0.0,
@@ -6214,6 +6586,8 @@ mod tests {
             rift: 0.0,
             elongation: 1.0,
             supplied: Vec::new(),
+            standing: 1.0,
+            spent: 0.0,
             volume: 0.0,
             area: 0.0,
             overflow: 0.0,
@@ -6393,6 +6767,8 @@ mod tests {
             rift: 0.0,
             elongation: 1.3,
             supplied: Vec::new(),
+            standing: 1.0,
+            spent: 0.0,
             volume: 0.0,
             area: 0.0,
             overflow: 0.0,

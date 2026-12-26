@@ -112,6 +112,23 @@ pub struct Dimensions {
     pub basin: f64,
 }
 
+impl Dimensions {
+    /// The height of the crater's own relief on its floor, its peak, its innermost rings or its
+    /// pit, m, and how far it is from its top to its foot, m (F471). None on a simple crater.
+    pub fn uplift(&self) -> (f64, f64) {
+        if self.peak_height > 0.0 {
+            (self.peak_height, self.peak_radius)
+        } else if self.pit_depth > 0.0 {
+            (self.pit_depth, self.pit_radius)
+        } else if self.ring_count > 0 {
+            // A ring is a ridge about as wide as the gap to the next would let it be.
+            (self.rings[0].1, 0.15 * self.radius)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+}
+
 fn pow_law(law: (f64, f64), d_km: f64) -> f64 {
     law.0 * d_km.powf(law.1)
 }
@@ -160,7 +177,10 @@ pub fn dimensions(diameter: f64, s: &Scaling) -> Dimensions {
                 * (s.simple_complex / TERRACE_REFERENCE_TRANSITION)
                     .max(1e-3)
                     .powf(1.0 - TERRACE_WIDTH.1);
-            let uplift = lunar(CENTRAL_PEAK_HEIGHT);
+            // The uplift stands as high as the Moon's peaks do. The rim it leaves round a pit
+            // stops growing where a dome first rises in the pit (F72).
+            let tallest = diameter.min(s.multi_ring) / 1e3 / strength;
+            let uplift = pow_law(CENTRAL_PEAK_HEIGHT, tallest) * 1e3 * strength;
             let (peak_height, peak_radius) = if class == CraterClass::Complex {
                 (uplift, PEAK_RADIUS_FRACTION * radius)
             } else {
@@ -385,6 +405,39 @@ pub struct ProfileTable {
     pub step: f64,
     /// Radial blur width applied for degradation, metres.
     pub sigma: f64,
+    /// Of each height, the sediment laid on the floor since (F471, F472), m; empty where
+    /// none is.
+    pub laid: Vec<f64>,
+    /// The share of its finest relief left, its terraces, hummocks and melt ponds, where
+    /// valleys have cut the ground under them away or sediment has covered it (F471).
+    pub fine: f64,
+}
+
+/// The heights `step` m apart along a radius, blurred along it by a Gaussian of width `sigma`, m,
+/// mirrored at the centre and at the far end.
+fn blur(values: Vec<f64>, step: f64, sigma: f64) -> Vec<f64> {
+    if sigma < 0.25 * step {
+        return values;
+    }
+    let n = values.len();
+    let w = ((3.0 * sigma / step).ceil() as i64).min(n as i64);
+    let weights: Vec<f64> = (0..=w)
+        .map(|j| (-(j as f64 * step / sigma).powi(2) * 0.5).exp())
+        .collect();
+    (0..n as i64)
+        .map(|k| {
+            let mut num = 0.0;
+            let mut den = 0.0;
+            for j in -w..=w {
+                let idx = (k + j).abs().min(2 * (n as i64 - 1) - (k + j).abs());
+                let idx = idx.clamp(0, n as i64 - 1) as usize;
+                let weight = weights[j.unsigned_abs() as usize];
+                num += weight * values[idx];
+                den += weight;
+            }
+            num / den
+        })
+        .collect()
 }
 
 impl ProfileTable {
@@ -403,33 +456,24 @@ impl ProfileTable {
         // the radial table alone needs twice that variance to lower a bowl's centre by the
         // same amount, which is the quantity that matters for the degradation state.
         let sigma = (4.0 * kappa_t.max(0.0)).sqrt();
-        let values = if sigma < 0.25 * step {
-            fresh
-        } else {
-            let w = ((3.0 * sigma / step).ceil() as i64).min(n as i64);
-            let weights: Vec<f64> = (0..=w)
-                .map(|j| (-(j as f64 * step / sigma).powi(2) * 0.5).exp())
-                .collect();
-            (0..n as i64)
-                .map(|k| {
-                    let mut num = 0.0;
-                    let mut den = 0.0;
-                    for j in -w..=w {
-                        let idx = (k + j).abs().min(2 * (n as i64 - 1) - (k + j).abs());
-                        let idx = idx.clamp(0, n as i64 - 1) as usize;
-                        let weight = weights[j.unsigned_abs() as usize];
-                        num += weight * fresh[idx];
-                        den += weight;
-                    }
-                    num / den
-                })
-                .collect()
-        };
         Self {
             dim,
-            values,
+            values: blur(fresh, step, sigma),
             step,
             sigma,
+            laid: Vec::new(),
+            fine: 1.0,
+        }
+    }
+
+    /// This profile, whatever has shaped it, after topographic diffusion of a further
+    /// `kappa_t`, m².
+    pub fn blurred(&self, kappa_t: f64) -> Self {
+        let sigma = (4.0 * kappa_t.max(0.0)).sqrt();
+        Self {
+            values: blur(self.values.clone(), self.step, sigma),
+            sigma: self.sigma.hypot(sigma),
+            ..self.clone()
         }
     }
 
@@ -798,6 +842,29 @@ mod tests {
             "{share100}"
         );
         assert_eq!(m40.pit_radius, 0.0);
+        // Its rim stands about as high in every crater a dome rises in, as measured round the
+        // pits of eleven on Ganymede and Callisto (White et al. 2025: diameter and height, km).
+        let measured = [
+            (64.0, 0.64),
+            (75.0, 0.71),
+            (76.0, 0.74),
+            (101.0, 0.85),
+            (104.0, 1.24),
+            (107.0, 1.00),
+            (110.0, 0.52),
+            (128.0, 0.97),
+            (170.0, 0.96),
+            (193.0, 0.80),
+            (253.0, 0.74),
+        ];
+        for (d, height) in measured {
+            let ours = dimensions(d * 1e3, &ganymede).pit_rim_height / 1e3;
+            assert!((0.5..2.0).contains(&(ours / height)), "{d} km: {ours}");
+        }
+        // Round the pit of a basin it is no mountain range.
+        let basin = dimensions(1_200e3, &ganymede);
+        assert!(basin.pit_rim_height < basin.depth);
+        assert!(basin.pit_rim_height >= g70.pit_rim_height);
         // Mimas's Herschel, 139 km across on a body whose transition is near 63 km, is 10
         // to 12 km deep.
         let mimas = Scaling {

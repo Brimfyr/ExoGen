@@ -202,9 +202,9 @@ pub fn reference_checks() -> Vec<Check> {
         range(
             "Mars",
             "cratering.retention_age",
-            3.0,
             4.0,
-            "thin atmosphere; highlands retain craters to about 3.5 Gyr",
+            5.0,
+            "its oldest highlands kept craters from before 4 Gyr ago",
         ),
         text("Mars", "materials.bedrock", "basalt", ""),
         range(

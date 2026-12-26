@@ -3743,21 +3743,17 @@ fn shell_renews_everywhere(c: &Ctx) -> bool {
 pub fn cratering_retention_age(c: &Ctx) -> Value {
     let age = c.f64("body.age");
     let regime = c.str("interior.tectonic_regime");
-    let p = c.f64("atmosphere.surface_pressure");
-    let stagnant = if p > SPACE_WEATHERING_MAX_PRESSURE {
-        RETENTION_THIN_ATMOSPHERE_GYR
-    } else {
-        age
-    };
     let mut retention = match regime {
         "mobile_lid" => RETENTION_MOBILE_LID_GYR,
         // The surface the lid's regions laid when they last overturned, its mean age (F121,
-        // F296), within what the lid would keep without it (audit S1).
-        "episodic_lid" => c.f64("tectonics.resurfacing_event_age").min(stagnant),
+        // F296).
+        "episodic_lid" => c.f64("tectonics.resurfacing_event_age").min(age),
         // A thin shell renews its surface within RETENTION_ICE_OCEAN_GYR over the degree
         // of its renewal (audit S6).
         "ice_shell_ocean" => (RETENTION_ICE_OCEAN_GYR / wholesale_renewal(c).max(1e-9)).min(age),
-        _ => stagnant,
+        // Nothing renews any other lid as a whole. What rain and sediment take of its craters
+        // they take one by one (F471, F472).
+        _ => age,
     };
     // Volcanic burial applies only where volcanism resurfaces the whole body, which the
     // tidal flux threshold of the Io regime marks; elsewhere flows are local and the

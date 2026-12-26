@@ -810,8 +810,14 @@ fn stirred(graph: &ParamGraph, layers: &LayerSet, present: f64) -> Vec<f32> {
 /// body's production by size, survive since the surface formed as the finish's own
 /// population does: at most the equilibrium the craters reach, the survivors the younger
 /// where they near it. Each sheds over the area its walls stand steep after the gardening
-/// since it formed, and their walls take the cell's ground as 1 - e^-cover does.
-pub fn fine_walls(graph: &ParamGraph, layers: &LayerSet, present: f64) -> Vec<f32> {
+/// since it formed, and their walls take the cell's ground as 1 - e^-cover does. Where rain has
+/// fallen, those from before each cell's time in `gone` have none left (F471).
+pub fn fine_walls(
+    graph: &ParamGraph,
+    layers: &LayerSet,
+    present: f64,
+    gone: Option<&[f32]>,
+) -> Vec<f32> {
     let grid = layers.grid;
     let inputs = crate::stages::impacts::CraterInputs::from_graph(graph);
     let flux = &inputs.bombardment;
@@ -895,7 +901,8 @@ pub fn fine_walls(graph: &ParamGraph, layers: &LayerSet, present: f64) -> Vec<f3
     let out: Vec<f32> = (0..grid.cell_count())
         .into_par_iter()
         .map(|k| {
-            let j = ((ages[k].max(0.0) as f64 * 100.0).round() as usize).min(since.len() - 1);
+            let formed = ages[k].max(gone.map_or(0.0, |g| g[k])).max(0.0);
+            let j = ((formed as f64 * 100.0).round() as usize).min(since.len() - 1);
             (1.0 - (-cover_at(since[j])).exp()) as f32
         })
         .collect();

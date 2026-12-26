@@ -38,6 +38,22 @@ const HAZY: [f64; 4] = [0.05, 0.2, 0.5, 1.0];
 /// Sizes the ground's own grains come in, before the class of the haze.
 const OWN: usize = 3;
 
+/// F468. The haze gathered through a `span` of Gyr on the ground of today, some of which is younger.
+/// A crater throws out the sand that lay where it struck, and holds only what has come since. So a
+/// `bed` keeps the share of the span that its ground has stood, of these `ages` in Gyr. The rest lies
+/// where the wind has laid the others'.
+fn since_its_ground(bed: &mut [f64], ages: &[f64], span: f64, area: impl Fn(usize) -> f64 + Sync) {
+    let stood = |k: usize| (ages[k] / span).clamp(0.0, 1.0);
+    let sum = |of: &(dyn Fn(usize) -> f64 + Sync)| det_sum(bed.len(), |k| of(k) * area(k));
+    let (all, kept) = (sum(&|k| bed[k]), sum(&|k| bed[k] * stood(k)));
+    if kept > 0.0 {
+        let more = all / kept;
+        bed.par_iter_mut()
+            .enumerate()
+            .for_each(|(k, bed)| *bed *= stood(k) * more);
+    }
+}
+
 /// Find the wind again once deposits have changed a slope this much, m/m, however little lies
 /// there. On Titan at full size waiting until 5% of the sand did left out two years of wind of
 /// four. It put twice as much of the sand in the wrong place, 1.4% where 0.8%, and nine times as
@@ -47,8 +63,9 @@ const RESHAPED: f64 = 0.03;
 /// Each step ends for each class after so many rounds, or once no more than this share of
 /// its mass can still lie in the wrong place. Mass is exact however soon it stops. Films a grain
 /// deep colour the ground and hold little of the mass. On Titan a share of 1e-3 left a third of
-/// its ground with half or twice its film.
-const UNTIL: (usize, f64) = (60, 1e-5);
+/// its ground with half or twice its film. The rounds end only a search that no longer settles:
+/// at full size sand among Mars's craters takes over 60 of them.
+const UNTIL: (usize, f64) = (200, 1e-5);
 
 /// What the pass did. Masses in kg, over the body.
 #[derive(Clone, Copy, Debug, Default)]
@@ -246,11 +263,11 @@ pub(crate) fn run(
         // Its own grains alone. The ground's have been moved often enough since.
         let tally = winds.step(&mut load, (to - from) * YEAR, UNTIL);
         from = to;
-        pass.sweeps += tally.sweeps;
+        pass.sweeps += tally.sweeps.iter().sum::<usize>();
         pass.short = pass.short.max(tally.short);
         if debug {
             eprintln!(
-                "wind: haze to {to:.1e} years, {} sweeps, {:.1e} short, {:.1} s",
+                "wind: haze to {to:.1e} years, {:?} sweeps, {:.1e} short, {:.1} s",
                 tally.sweeps,
                 tally.short,
                 started.elapsed().as_secs_f64()
@@ -258,6 +275,9 @@ pub(crate) fn run(
         }
     }
     if pass.welded > 0.0 {
+        since_its_ground(&mut load.bed[HAZE], &ages, began / 1e9, |k| {
+            cell_area(grid, radius, k)
+        });
         // The hollows' own brims have stood for the ground's new shape until now (F469).
         let now: Vec<f32> = (0..n).map(|k| laid(&worked, &load.bed[HAZE], k)).collect();
         if turns_the_wind(grid, radius, &moved(&now, &shaped)) {
@@ -293,7 +313,7 @@ pub(crate) fn run(
                 .for_each(|(bed, reach)| *bed = reach[i]);
         }
         let tally = winds.step(&mut load, dt * YEAR, UNTIL);
-        pass.sweeps += tally.sweeps;
+        pass.sweeps += tally.sweeps.iter().sum::<usize>();
         pass.short = pass.short.max(tally.short);
         pass.raised += tally.raised;
         for (carried, crossed) in pass.carried.iter_mut().zip(&tally.crossed[1..]) {
@@ -307,7 +327,7 @@ pub(crate) fn run(
         });
         if debug {
             eprintln!(
-                "wind: to {elapsed:.0} years, {} sweeps, {:.1e} short, {:.2e} kg of dust aloft, {:.1} s",
+                "wind: to {elapsed:.0} years, {:?} sweeps, {:.1e} short, {:.2e} kg of dust aloft, {:.1} s",
                 tally.sweeps,
                 tally.short,
                 det_sum(n, |k| {
@@ -442,6 +462,36 @@ fn cell_area(grid: CubeSphere, radius: f64, k: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F468. Ground a quarter as old as the haze keeps a quarter of what gathered there, a crater of
+    /// yesterday next to nothing. No sand is lost: all other ground has as much more of it, alike.
+    #[test]
+    fn young_ground_holds_only_the_sand_since_it_formed() {
+        let start = [40.0, 8.0, 300.0, 200.0, 0.0, 12.0];
+        let ages = [4.5, 0.5, 0.125, 1e-6, 0.2, 4.5];
+        let area = |k: usize| 1.0 + k as f64;
+        let mass = |bed: &[f64]| -> f64 { bed.iter().enumerate().map(|(k, b)| b * area(k)).sum() };
+        let mut bed = start.to_vec();
+        since_its_ground(&mut bed, &ages, 0.5, area);
+        assert!((mass(&bed) / mass(&start) - 1.0).abs() < 1e-12);
+        let more = bed[0] / start[0];
+        assert!(more > 1.0);
+        for (k, share) in [(1, 1.0), (2, 0.25), (3, 2e-6), (5, 1.0)] {
+            assert!(
+                (bed[k] / (start[k] * more) - share).abs() < 1e-9,
+                "{k}: {}",
+                bed[k]
+            );
+        }
+        assert_eq!(bed[4], 0.0);
+        // Where all of it is as young, all of it stays.
+        let mut bed = start.to_vec();
+        since_its_ground(&mut bed, &[0.1; 6], 0.5, area);
+        assert!(bed.iter().zip(start).all(|(b, s)| (b - s).abs() < 1e-9));
+        let mut bed = start.to_vec();
+        since_its_ground(&mut bed, &[0.0; 6], 0.5, area);
+        assert_eq!(bed, start);
+    }
 
     /// A slope that has changed anywhere is enough to have the wind found again, on either side of
     /// a heap or of ground laid bare. A sheet of sand is not, however deep.

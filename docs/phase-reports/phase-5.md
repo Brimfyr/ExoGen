@@ -20,10 +20,93 @@ The findings continue Phase 4F's numbering from F234.
 | **[M124 · Mars, Titan, the Earth-like and the Moon](#the-hundred-and-twenty-fourth-milestone-the-wind-on-finished-worlds) · Complete** | Run the transport on the finished planets and on one world in between. Give sorted sand a layer of its own. Let steep deposits slump after the wind has passed. | Grains balance on each body and the Moon is untouched. Mars's sand covers about the area of its mapped dunes, but too little of it lies in the north. 88% of Titan's lies within 30° of the equator, as its dunes do, but it is ten thousand times too little. |
 | **[M125 · Titan's sand](#the-hundred-and-twenty-fifth-milestone-titans-sand-and-the-winds-near-the-equator) · Complete** | An organic source of sand, and the winds near the equator, before any verdict on its dunes. | Titan's haze makes 371,000 km³ of sand, as much as its dunes hold. Storms carry it east, and most of what lies dry gathers in belts at 16° S and 14° N. More than half still fills hollows of old craters that lie below its sea's level. |
 | **[M126 · A faster wind](#the-hundred-and-twenty-sixth-milestone-a-faster-wind) · Complete** | Cut what M125 added to the wind's running time, with the maps as they were. | Titan's wind step takes half the processor time, 9,056 s where it took 18,184. All eight worlds keep M125's maps, with 0.002% of Titan's sand and 0.06% of the Earth-like's dust elsewhere. |
+| **[M127 · Craters in the rain](#the-hundred-and-twenty-seventh-milestone-rain-and-sediment-wear-the-craters-down) · Complete** | Wear craters by the rain that has fallen on them since they formed, and bury them in the rivers' sediment. | Four craters of known age on Earth come out about as deep as they are, with nothing fitted. Mars keeps 291 recognisable craters over 100 km, where the real one has some 305. Titan keeps 10 over 50 km, where M126 had 168 and the real one has 25. |
 
 M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-twenty-seventh milestone. Rain and sediment wear the craters down
+
+**26 December 2026 · F471 to F473, F54, F72, F445.** A crater on a world with rain does not last. In the model it did, for rain never touched it. On Titan every crater stood for good as it had formed, and there were 9,000 over 8 km wide where some 90 are known. Under Mars's thin air every crater but the widest was gone after 3.5 billion years, rain or no rain, a stand-in from Phase 1. Now valleys cut each crater's walls and fill its floor, and sediment buries it. The finish advances to version 282.
+
+**The law (F471).** Valleys on a crater's wall follow the same law as the rivers. Erosion goes with the ground a valley drains and with the square of its slope. The ground's hardness, the rain and the time count only as one product. A steep crater loses its height quickly, a low one slowly, and a wide one more slowly than a small one. The model keeps every climate a world's rivers have run through and how long each held, so a crater takes the rain that fell since it formed. Nothing was fitted to craters.
+
+| Crater on Earth | Its age | Its depth by the law | Its depth today |
+|---|---|---|---|
+| Bosumtwi, 10.5 km | 1.1 million years | 307 to 368 m | 330 to 430 m |
+| El'gygytgyn, 18 km | 3.6 | 415 to 486 m | 280 to 610 m |
+| The Ries, 24 km | 14.8 | 137 to 221 m | 150 to 200 m |
+| Popigai, 100 km | 35.7 | 216 to 357 m | 130 to 260 m |
+
+**Burial (F472).** The sediment that rivers lay about a crater comes in over its rim, or through the gaps its valleys have cut. Once it reaches the rim nothing shows.
+
+**Older faults it uncovered.** All eleven are mended.
+
+- **Titan's rivers had never run.** Since M115 the simulation looked at each climate only when it had changed enough since the last. The first step of Titan's wet era fell a hair short of its melting point, and "no rivers" was then kept to the present. Runs with fewer steps missed that instant, so previews had rivers and every standard map had none. The check of M114 to M122 on 22 December found no fault in the code and had missed this one.
+- **Titan's poles stayed frozen** through the whole era, as they were at its start, for one climate stood for all of it. A new one is now solved whenever the liquid's vapour pressure has changed by a quarter: 3 K for water, 2 K for methane.
+- **A ring of mountains 10 km high** stood round the pit of Titan's 1,217 km basin. The height of such a rim followed a rule measured on lunar craters some tens of kilometres wide. [White et al. (2025)](https://ntrs.nasa.gov/citations/20240015919) measured eleven on Ganymede and Callisto between 64 and 253 km across. They stand 0.5 to 1.2 km high with no trend. Titan's now stop growing at 0.6 km (F72). Before that, its rivers washed those mountains into its northern sea and filled a third of it. Pluto's and Triton's great basins lose theirs too.
+- **The Earth-like's old land was rough with small craters.** Craters large enough to draw last 0.1 billion years there, until Phase 6 gives it plates. The roughness that stands for the smaller ones had no such limit, and a quarter of its land drained into hollows. Now both follow one rule (F54), and rivers join into longer ones.
+- **A volcano in the rain could not recover (F473).** The user asked why Early-wet Mars's volcanoes look the same as before. They are all younger than its rain: its rivers ran dry at 0.80 billion years and the first volcano began at 0.91. Each is as high from its foot as it was. The first one's top stands 6 km lower, for the rain had worn down the ground it grew on. No preset has both at once, so a world in between was made for it, the same Mars a little nearer its sun, wet until 1.96. Its rivers razed the first volcano, 24.7 km high, in half a billion years, and left a caldera drawn round nothing. Its lava ran on for two billion years more. It now fills the valleys first.
+- **Ancient rivers cut volcanoes that outlived them.** The finish runs a dry world's ancient rivers once more over its present ground, and so over volcanoes that rose after them or had lava to spare for two billion years more. On the world in between they took 4.5 million km³. Now they run on the ground as they left it, and what has risen since goes back on top. The volcanoes' later lava fills the valleys that are left.
+- **Half of a wet world's sediment went missing.** The simulation held the sea at one level through each of its steps of 50 million years. A shallow sea was full once the rivers had brought its own volume, and what they brought after that never came to rest. The world in between lost 273 of the 516 million km³ its rivers cut, and Early-wet Mars 12 of 254. The sea now rises over what fills it, and what a full sea cannot take runs on to one that can (F437). All that the rivers bring to the sea lies on its floor.
+- **Titan's ice shell lifted craters that sediment had filled.** An ice shell slowly gives way under what lies on it, and rises where weight is taken off. It read the bare ice and not the sediment on it. So when rain washed a crater's walls onto its own floor, the shell rose as if they had gone. Titan's widest old craters came to stand 80 m over the plains about them. Now the shell bears all that lies on it, and they are shallow hollows again.
+- **The wind's search could go round in circles.** The wind step looks for where sand comes to rest by going over the ground again and again. With Mars's older craters back, one hollow filled at one pass and emptied at the next, and the last step never settled. It now stops where the wind first finds the hollow's sand, and Mars settles in 63 rounds.
+- **Young craters held old sand (F468).** Titan's haze is blown over today's ground for half a billion years. A crater 20 million years old had gathered 470 m of sand from before it was there. Ground now keeps only what came since it formed.
+- **The list of craters said what had been drawn, not what is left.** `features.json` was written before the last rivers, the ice and the sand had been over the craters. It now measures each on the finished ground, at its present rim, for rain wears a crater's walls back by a tenth to a half of its radius. It gives the present diameter too. The counts below use both.
+
+**On the worlds.** Everything at full size, before and after.
+
+| World | Before | After |
+|---|---|---|
+| Titan | 168 recognisable craters over 50 km, as good as fresh | 10, where the real one has 25 (see below). A nearly flat world of low, broken rings, with two belts of dunes right round it. |
+| Early-wet Mars | 117 recognisable craters over 100 km, as good as fresh | 195. Those from before its rain ended are worn and partly filled, its old basins are dissected, and valleys cut back into the edge of its highlands. |
+| The same settings at 1.15 AU, wet for 1.7 billion years | not made before | Its highlands are worn to dissected hills. It has no northern lowlands, for the giant impact that makes them on Early-wet Mars never comes (see below). Every crater from after the rain is still sharp. Of those over 100 km from before its end, seven in eight can no longer be recognised. Its first volcano stands over 25 km high again. |
+| Mars | 167 recognisable craters over 100 km | 291, where the real one has some 305 ([Robbins et al. 2013](https://doi.org/10.1016/j.icarus.2013.03.019)). Too many of them are over 150 km, 155 for 105. |
+| Mars under ten times its air | 167 | 299 |
+| The Earth-like | 26% of its land drains to no sea. Its glaciers cut 10.9 km deep, and its highest ground, a ridge beside its southern ice, stands at 12.4 km. | 17%, 4.3 km and 11.2 km. Its rivers bring a quarter more sediment to the sea. |
+| TRAPPIST-1e | | Its rivers cut a little further into the land under its star. |
+| Pluto, Triton | false mountain rings in their great basins | gone. Their nitrogen has gathered in other places, which hangs on small changes. On Pluto some of it stands in a false spire (see below). |
+| Venus | | Nearly the same. A few of its rifts lie elsewhere, and its highest point stands at 8.9 km where it stood at 11.2. |
+
+**Titan's liquid.** Its preset held 7 m of methane and ethane, spread over the whole moon, from no source. While its rivers stood still nobody saw what that did. Now it gathered in one sea over half of the ground north of 50° N. The real lakes and seas hold some 70,000 km³ ([Birch, Hayes and Perron 2025](https://arxiv.org/abs/2502.02556), after Hayes 2016), which is 0.84 m, and the preset now has that (the user's choice, 26 December 2026). Both columns are the finished code at full size.
+
+| | The real Titan | 7 m | 0.84 m |
+|---|---|---|---|
+| Recognisable craters over 50 km | 25 | 6 | 10 |
+| Relief of its craters over 50 km, the middle one | | 47 m | 122 m |
+| Liquid north of 50° N | 12% of the ground | 50% | 4% |
+| Liquid south of 50° S | 0.3% | 0.2% | 10% |
+| Dunes over 7 m deep | 17.5% of the body | 8.5% | 11.2% |
+
+**Craters on the simulation's own ground.** The widest craters are worn on the coarse grid, step by step, and that took three tries. Read afresh at each step, a crater's rim blurs by about a cell, and after three steps nothing was left of one that should have kept a quarter of its height. Now each keeps its own profile, and what else changes its ground can only lower it or fill it. Splitting the rain into 1, 3, 12 or 48 steps gives the same crater, on the middle of a cube's face, its edges and its corners. A volcano that stands on an old crater is not taken for the crater's own relief.
+
+**Checks.** The law is tried on slopes whose answer is known, on craters worn at once and in steps, and against the four craters on Earth. Each of 97 deliberate mistakes in the new code fails the check meant for it. Mars's youngest craters, which nothing has worn, read 92 to 95% of their fresh relief by the measure the counts use. The fast tier passes 657 of 657 and the whole-body tier 707 of 707 in 63 minutes, run before the last quick check was added. Titan's north, with 3% of its ground under liquid in the test where 6 to 30 is wanted, stands as `KNOWN (M127)`. Clippy is clean in all three configurations, also in the version CI uses.
+
+**Cost.** In processor seconds at full size, before and after:
+
+| World | M126 | M127 |
+|---|---|---|
+| Titan | 12,027 | 7,017 |
+| The Earth-like | 9,065 | 9,208 |
+| Mars | 8,424 | 9,767 |
+| Early-wet Mars | 10,351 | 14,453 |
+
+Titan is cheaper because sand comes to rest sooner on flat ground. The Marses are dearer because the sand has more craters to fill. On Early-wet Mars the fine sand takes up to 123 rounds.
+
+**Still open.**
+
+- **Titan's craters wear down too far.** Most of its old ones keep 5 to 12% of their fresh relief, and one counts as recognisable above 15%. A line at 12.5% would count 36 over 50 km, and a fifth less rain would do as much. Its young ones say more. Those under 0.25 billion years old keep 29%, where five of the six real ones over 30 km that have been measured keep 40 to 90% (Neish et al. 2013).
+- **How long it has rained there.** Methane rains on this Titan for 1.5 billion years, from when its ground first passes the melting point. Its haze takes the gas to have been there for 0.5, by its isotopes. In a trial with rain for 0.5 alone, run before the sea was mended, 164 craters over 50 km stayed recognisable, and liquid covered 24% of the north and 20% of the south. Neither is right, and the model stays as it was.
+- **Titan's liquid stands at the wrong pole.** Sand also drives over half of it out of the hollows it fills, and what is driven out is lost. Finding the lakes again over the sand flooded three quarters of the north, and was dropped. This waits with the rest of Titan's methane, which the user has parked.
+- **What the law leaves out.** Lakes that shelter a crater's floor. Rivers that break in through a rim from outside. That arid land wears its craters as fast as temperate land does, which neither rain nor runoff explains ([Hergarten and Kenkmann 2019](https://esurf.copernicus.org/articles/7/459/2019/)).
+- **How much the simulation's rivers cut** depends on the size of its cells.
+- **Round deltas.** The Earth-like's rivers lay separate, round lobes along some coasts. They stand out more now that the rivers are longer.
+- **Nitrogen stands in slabs.** The user saw straight edges round Pluto's nitrogen, many at 45 or 90 degrees. They are the cells of the coarse grid it flows on (M117). In places it stands over 1 km high within 20 km of its edge, though ice so soft would run nearly level. Triton's does the same. In the model it grows by the height of the bare ground under it and never by its own, so nothing tells a pile that it has grown tall. In a first trial that lets it grow by its own height, Pluto's fills the deep hollows near its equator to a level and Triton's covers both poles. One patch of Pluto's, some 10 km wide, is 12 km deep.
+- **Rain wears craters, their rings and volcanoes, and nothing else yet.** Rift canyons, graben, wrinkle ridges and scarps are drawn as fresh as on a dry world. The user noticed how unchanged Early-wet Mars's western canyons are. They began to open while it still rained.
+- **Titan's dunes lie in belts too straight and even**, as the user saw. Its wind is the same at every longitude, and its tropics are level to within some 10 m over distances of 30 degrees. The real dunes lie in broad lowlands up to 400 m deep ([Le Gall et al. 2012](https://doi.org/10.1016/j.icarus.2011.10.024)). Nothing in the model gives Titan such broad highs and lows.
+- **Mars has too many craters over 150 km**, 155 where the real one has 105.
+- **Craters come in two size distributions.** Within 1.2 AU of a star like the Sun the model gives impacts the Moon's sizes, and beyond it Mars's (F135). Neither is measured past 300 km. Carried on at its last slope, Mars's gives three times as many basins over 3,000 km as the Moon's. So a step of 0.1 AU decides whether a world gets northern lowlands. Mars's table also counts its doubled rate of impacts already, and the model doubles it once more (audit S11).
 
 ## The hundred-and-twenty-sixth milestone. A faster wind
 

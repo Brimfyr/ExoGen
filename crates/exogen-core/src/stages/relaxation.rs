@@ -28,9 +28,9 @@
 use crate::constants::*;
 
 /// Bumped when the behaviour changes, so caches are not reused across versions.
-pub const VERSION: u64 = 7;
+pub const VERSION: u64 = 8;
 
-use crate::fields::Field;
+use crate::fields::{Field, LayerSet};
 use crate::grid::{Cell, CubeSphere};
 use crate::stages::episodic::smooth;
 
@@ -740,6 +740,26 @@ pub fn relax(
     })
 }
 
+/// Relax the ground with all that lies on it. Loose ground weighs on the lid as rock does, and rides
+/// on the rock as that rises or sinks: a crater its own walls have filled is no hollow to rise.
+pub fn relax_ground(
+    bands: &mut Bands,
+    layers: &mut LayerSet,
+    body_radius: f64,
+    dt_gyr: f64,
+    shell: &Shell,
+    local: &Local,
+) -> Option<Vec<f32>> {
+    let before = layers.height();
+    let mut ground = before.clone();
+    let floor = relax(bands, &mut ground, body_radius, dt_gyr, shell, local);
+    let now = ground.as_slice().iter().zip(before.as_slice());
+    for (b, (now, was)) in layers.bedrock.as_mut_slice().iter_mut().zip(now) {
+        *b += now - was;
+    }
+    floor
+}
+
 fn relax_deviation(
     held: &mut Bands,
     height: &mut Field<f32>,
@@ -1203,6 +1223,61 @@ mod tests {
         // (Bland et al. 2012).
         assert!(thinned_survival(60e3, 0.01, &shell, 0.1) < 0.8);
         assert!(thinned_survival(100e3, 0.01, &shell, 0.1) < 0.05);
+    }
+
+    /// A crater rises by what is left of its hollow. Filled level with loose ground it bears on the
+    /// ice as if it had never been, and what lies in it rides along.
+    #[test]
+    fn a_filled_crater_does_not_rise() {
+        let shell = Shell {
+            thickness: 60e3,
+            elastic: 8e3,
+            surface_temperature: 94.0,
+            basal_temperature: 255.0,
+            gravity: 1.35,
+            viscosity_scale: 1.0,
+            rock: false,
+            strength: STRENGTH_ICE,
+        };
+        let center = [1.0f64, 0.0, 0.0];
+        let rose = |filled: f32| -> f64 {
+            let mut layers = LayerSet::new(CubeSphere::new(64));
+            let bowl = Field::from_fn(layers.bedrock.grid(), |_, d| {
+                let r = crate::geom::angle_between(center, d) / 0.15;
+                (-1000.0 * (1.0 - r * r).max(0.0)) as f32
+            });
+            layers.bedrock = bowl.clone();
+            for (l, b) in layers
+                .regolith
+                .as_mut_slice()
+                .iter_mut()
+                .zip(bowl.as_slice())
+            {
+                *l = -filled * b;
+            }
+            let loose = layers.regolith.clone();
+            let mut bands = Bands::default();
+            for _ in 0..3 {
+                relax_ground(
+                    &mut bands,
+                    &mut layers,
+                    2.5747e6,
+                    0.05,
+                    &shell,
+                    &Local::default(),
+                );
+            }
+            assert_eq!(loose.as_slice(), layers.regolith.as_slice());
+            let grid = layers.bedrock.grid();
+            let k = grid.index(grid.locate(center).0);
+            (layers.bedrock.as_slice()[k] - bowl.as_slice()[k]) as f64
+        };
+        let (empty, half, full) = (rose(0.0), rose(0.5), rose(1.0));
+        println!(
+            "an empty one's floor rises {empty:.0} m, a half filled one's {half:.0}, a full one's {full:.2}"
+        );
+        assert!(empty > 300.0 && full.abs() < 0.01, "{empty} {full}");
+        assert!((0.35..0.65).contains(&(half / empty)), "{half} of {empty}");
     }
 
     /// F139: Mimas's lid over its young ocean, 12 km thick, holds Herschel up: its flexural

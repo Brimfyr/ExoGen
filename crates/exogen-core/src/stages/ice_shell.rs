@@ -3714,6 +3714,7 @@ pub fn groove_compute(
         .collect();
     cells.sort_by_key(|c| c.idx);
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,
@@ -4029,6 +4030,7 @@ pub fn polar_compute(
         );
     }
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,

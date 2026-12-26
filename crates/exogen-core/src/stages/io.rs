@@ -2927,6 +2927,7 @@ pub fn patera_compute(
         })
         .collect();
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,
@@ -2980,6 +2981,7 @@ pub fn mountain_compute(
         })
         .collect();
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,

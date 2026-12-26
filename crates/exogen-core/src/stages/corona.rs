@@ -1439,6 +1439,7 @@ pub fn corona_compute(
         );
     }
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,

@@ -261,6 +261,9 @@ pub struct StampOutput {
     /// negative (F217): what buries the lava erupted before it under its ejecta and digs
     /// out what was buried before it within its cavity's reach; none for any other stamp.
     pub deposit: Option<(f32, Vec<f32>)>,
+    /// Per cell, the sediment on a crater's floor since (F471, F472), m, and less than nothing
+    /// beyond its rim, where the ground keeps what it has; none where no rain falls.
+    pub laid: Option<Vec<f32>>,
 }
 
 impl StampOutput {
@@ -436,7 +439,9 @@ impl WallShed {
                     for az in 0..WALL_SHED_AZIMUTHS {
                         let phi =
                             (az as f64 + 0.5) / WALL_SHED_AZIMUTHS as f64 * std::f64::consts::TAU;
-                        let at = |r: f64| profile.height(t.radius(r, phi, dim, blur));
+                        let at = |r: f64| {
+                            profile.height(fading(r, t.radius(r, phi, dim, blur), profile.fine))
+                        };
                         let mut before = at(a);
                         for j in 1..=m {
                             let here = at(a + j as f64 * run);
@@ -515,6 +520,19 @@ pub fn elliptical_radius(r: f64, phi: f64, azimuth: f64, ellipticity: f64) -> f6
     }
     let (s, c) = (phi - azimuth).sin_cos();
     r * ((c * c) / ellipticity + (s * s) * ellipticity).sqrt()
+}
+
+/// How far from its centre, m, along its own outline, a crater's stamp drew each cell of the
+/// `footprint`: where on its profile the cell's ground stands.
+pub fn own_radii(footprint: &[(usize, f64, f64)], dim: &Dimensions, p: &StampParams) -> Vec<f64> {
+    let shape = RimShape::new(p.seed, dim, footprint.len() >= TEXTURE_MIN_CELLS);
+    footprint
+        .iter()
+        .map(|&(_, r, phi)| {
+            let re = elliptical_radius(r, phi, p.azimuth, p.ellipticity);
+            re * shape.stretch(re / dim.radius, phi, dim)
+        })
+        .collect()
 }
 
 /// The share of an excavation cavity of this depth, m, that lies below a layer this deep,
@@ -631,6 +649,16 @@ pub struct StampParams {
     /// The slopes, radians, from which the ground sheds what lies loose on it and at which
     /// it sheds it all (F98): a silicate regolith's, or an icy surface's lag.
     pub shed: (f64, f64),
+}
+
+/// A value between a `plain` and a `detailed` one by the `share` of fine relief left; the
+/// detailed one itself where all of it is.
+fn fading(plain: f64, detailed: f64, share: f64) -> f64 {
+    if share < 1.0 {
+        plain + (detailed - plain) * share
+    } else {
+        detailed
+    }
 }
 
 /// Stamp one crater. Returns the number of cells touched.
@@ -888,14 +916,14 @@ pub fn stamp_compute(
     // The crater's own relief at a point: its radius on the profile, as its terraces bend
     // it, and its height there.
     let relief_at = |re0: f64, re: f64, phi: f64| -> (f64, f64) {
-        let rw = terraces
-            .as_ref()
-            .map_or(re, |t| t.radius(re, phi, dim, profile.sigma));
+        let rw = terraces.as_ref().map_or(re, |t| {
+            fading(re, t.radius(re, phi, dim, profile.sigma), profile.fine)
+        });
         let mut v = profile.height(rw)
             * p.amplitude
             * ejecta_factor(re, dim.radius, phi, p.azimuth, p.angle);
         if let Some(t) = &texture {
-            v = t.height(rw, phi, v);
+            v = fading(v, t.height(rw, phi, v), profile.fine);
         }
         if let Some(rr) = &rise
             && v > 0.0
@@ -903,7 +931,7 @@ pub fn stamp_compute(
             v *= rr.at(re0 / dim.radius, phi);
         }
         if let Some(t) = &terraces {
-            v += t.relief(re, phi, dim) * p.feature_amplitude;
+            v += t.relief(re, phi, dim) * p.feature_amplitude * profile.fine;
         }
         if let Some(rg) = &rings {
             // Each ring keeps an outline of its own, as irregular as the rim's (F73).
@@ -993,7 +1021,7 @@ pub fn stamp_compute(
             write.deep =
                 deep[idx] + ((source_deep(re / dim.radius, phi) - deep[idx] as f64) * mix) as f32;
             write.melt = if thick {
-                texture.as_ref().map_or(0.0, |t| t.melt_fraction(rw, phi)) as f32
+                (texture.as_ref().map_or(0.0, |t| t.melt_fraction(rw, phi)) * profile.fine) as f32
             } else {
                 melts[idx]
             };
@@ -1069,7 +1097,22 @@ pub fn stamp_compute(
             stamper.footprint.iter().map(base_of).collect()
         }
     });
+    // The sediment on its floor (F471, F472), whose cavity took all there was before.
+    let laid = (!profile.laid.is_empty()).then(|| {
+        let laid_of = |&(_, r, phi): &(usize, f64, f64)| -> f32 {
+            let re0 = elliptical_radius(r, phi, p.azimuth, p.ellipticity);
+            let re = re0 * shape.stretch(re0 / dim.radius, phi, dim);
+            let sediment = profile.laid_at(re) * p.amplitude;
+            if re <= dim.radius || sediment > 0.0 {
+                sediment as f32
+            } else {
+                -1.0
+            }
+        };
+        stamper.footprint.iter().map(laid_of).collect()
+    });
     StampOutput {
+        laid,
         deposit: Some(deposit),
         cells: map_footprint(&stamper.footprint, compute),
         composition: None,
@@ -2318,12 +2361,12 @@ pub fn restore_compute(
             0.0
         };
         let kept = fine * (1.0 - cut) * burial_factor(fine, thickness);
-        let rw = terraces
-            .as_ref()
-            .map_or(re, |t| t.radius(re, phi, dim, p.fine_blur));
+        let rw = terraces.as_ref().map_or(re, |t| {
+            fading(re, t.radius(re, phi, dim, p.fine_blur), walls.fine)
+        });
         let mut d = detail.height(re) * ejecta_factor(re, dim.radius, phi, p.azimuth, p.angle);
         if let Some(t) = &texture {
-            d = t.height(rw, phi, d);
+            d = fading(d, t.height(rw, phi, d), walls.fine);
         }
         if let Some(rr) = &rise
             && d > 0.0
@@ -2335,7 +2378,9 @@ pub fn restore_compute(
         if let Some(t) = &terraces
             && re < dim.radius
         {
-            d += (fresh.height(rw) - fresh.height(re) + t.relief(re, phi, dim)) * p.detail_weight;
+            d += (fresh.height(rw) - fresh.height(re) + t.relief(re, phi, dim))
+                * p.detail_weight
+                * walls.fine;
         }
         if let Some(rg) = &rings {
             // The ring detail the coarse grid could not carry.
@@ -2394,7 +2439,7 @@ pub fn restore_compute(
             // whatever older craters left, and start the melt afresh.
             write.deep = base_deep[idx];
             write.melt = if thick {
-                texture.as_ref().map_or(0.0, |t| t.melt_fraction(rw, phi)) as f32
+                (texture.as_ref().map_or(0.0, |t| t.melt_fraction(rw, phi)) * walls.fine) as f32
             } else {
                 melts[idx]
             };
@@ -2419,6 +2464,7 @@ pub fn restore_compute(
         stamper.footprint.iter().map(ejecta_of).collect()
     };
     StampOutput {
+        laid: None,
         deposit: None,
         cells: map_footprint(&stamper.footprint, compute),
         composition: None,
@@ -2631,6 +2677,111 @@ mod tests {
 
     /// Ejecta buries older relief: a small crater under a larger crater's ejecta loses a
     /// good part of its depth; without burial the ejecta only drapes it.
+    /// F471, F472: a crater half worn away is drawn with a level floor where a fresh one's is rough,
+    /// without its terraces and its melt, its floor's sediment noted on the cells it lies on and
+    /// nothing beyond its rim. A fresh crater on a world where rain falls notes a bare floor, and
+    /// one where none does notes nothing.
+    #[test]
+    fn a_worn_crater_is_drawn_level_and_plain() {
+        let grid = CubeSphere::new(256);
+        let body_radius = 1.7374e6;
+        let layers = LayerSet::new(grid);
+        let s = Scaling {
+            simple_complex: 16_500.0,
+            peak_ring: 1e9,
+            multi_ring: 1e9,
+            gravity: 1.62,
+            ice: 0.0,
+        };
+        let dim = dimensions(300_000.0, &s);
+        let center = crate::geom::normalize([0.3, 0.4, 0.86]);
+        let fresh = ProfileTable::new(dim, 0.0);
+        let mut stamper = Stamper::new(&grid);
+        let mut draw = |table: &ProfileTable, features: f64| {
+            let params = StampParams {
+                time_gyr: 1.0,
+                unit_floor: 3,
+                unit_ejecta: 4,
+                azimuth: 0.0,
+                angle: std::f64::consts::FRAC_PI_2,
+                ellipticity: 1.0,
+                amplitude: 1.0,
+                feature_amplitude: features,
+                replace_floor: true,
+                set_age: true,
+                bury: true,
+                levelling: Levelling::rings(),
+                seed: 11,
+                deep: DeepShare::NONE,
+                cavity: (0.0, 0.0),
+                exhume: false,
+                maturity_timescale: 1.0,
+                renewal_guard: false,
+                terraced: true,
+                shed: (0.3, 0.6),
+            };
+            stamp_compute(
+                &layers,
+                &grid,
+                body_radius,
+                center,
+                table,
+                &params,
+                &mut stamper,
+            )
+        };
+        // Between the peak and the wall, by radii.
+        let ring = |out: &StampOutput| -> Vec<(f64, f64, f64)> {
+            out.cells
+                .iter()
+                .enumerate()
+                .filter_map(|(j, c)| {
+                    let d = grid.center(grid.cell(c.idx as usize));
+                    let x = crate::geom::angle_between(d, center) * body_radius / dim.radius;
+                    let laid = out.laid.as_ref().map_or(0.0, |l| l[j] as f64);
+                    (0.35..0.5)
+                        .contains(&x)
+                        .then_some((c.bedrock as f64, laid, c.melt as f64))
+                })
+                .collect()
+        };
+        let spread = |v: &[(f64, f64, f64)]| {
+            let mean = v.iter().map(|c| c.0).sum::<f64>() / v.len() as f64;
+            (v.iter().map(|c| (c.0 - mean).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+        };
+        let whole = draw(&fresh, 1.0);
+        assert!(whole.laid.is_none());
+        let worn = fresh.worn(0.02, 1.0);
+        let plain = draw(
+            &worn,
+            worn.feature_left(dim.peak_height, dim.peak_radius, 0.02),
+        );
+        let (rough, level) = (ring(&whole), ring(&plain));
+        let rose = worn.values[0] - fresh.values[0];
+        println!(
+            "the floor's height varies by {:.0} m fresh and {:.1} m worn; it rose by {rose:.0} m",
+            spread(&rough),
+            spread(&level)
+        );
+        assert!(spread(&level) < 0.1 * spread(&rough));
+        assert!(
+            level.iter().all(|c| (c.1 - rose).abs() < 0.01 * rose),
+            "{rose}"
+        );
+        let melt = |v: &[(f64, f64, f64)]| v.iter().map(|c| c.2).sum::<f64>();
+        assert!(melt(&rough) > 0.0 && melt(&level) < 0.1 * melt(&rough));
+        let laid = plain.laid.as_ref().unwrap();
+        for (c, &l) in plain.cells.iter().zip(laid) {
+            let d = grid.center(grid.cell(c.idx as usize));
+            if crate::geom::angle_between(d, center) * body_radius > 1.4 * dim.radius {
+                assert!(l < 0.0);
+            }
+        }
+        let mut bare = fresh.clone();
+        bare.laid = vec![0.0; bare.values.len()];
+        assert!(ring(&draw(&bare, 1.0)).iter().all(|c| c.1 == 0.0));
+    }
+
     #[test]
     fn ejecta_buries_older_relief() {
         let grid = CubeSphere::new(256);

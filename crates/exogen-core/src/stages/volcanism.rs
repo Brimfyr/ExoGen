@@ -2032,6 +2032,7 @@ pub fn flood_compute(
     debug_assert_eq!(cells.len(), compositions.len());
     (
         StampOutput {
+            laid: None,
             deposit: None,
             cells,
             composition: Some(rec.composition),

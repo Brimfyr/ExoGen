@@ -33,6 +33,7 @@ pub mod materials;
 pub mod mega;
 pub mod plume;
 pub mod primordial_crust;
+pub mod rain;
 pub mod relaxation;
 pub mod ridges;
 pub mod rifting;
@@ -122,6 +123,9 @@ pub struct Keyframe {
     pub layers: LayerSet,
     /// Hillslope transport accumulated up to this keyframe only.
     pub hillslope: hillslope::Budget,
+    /// What rivers have cut from its shields on each cell and no lava has filled since, m
+    /// (F473); empty where they have cut nothing.
+    pub shields_worn: Vec<f32>,
 }
 
 pub struct LoopOutput {
@@ -183,6 +187,9 @@ pub struct LoopOutput {
     pub renewed_fraction: f64,
     /// What the loop's rivers wore through the history (F437), none where they did not run.
     pub rivers: Option<loop_rivers::Worn>,
+    /// The rain on its ground and the sediment its rivers laid, for the finish's craters
+    /// (F471, F472).
+    pub rain: rain::Record,
     pub hash: u64,
 }
 
@@ -321,6 +328,8 @@ pub struct FinishOutput {
     pub shields: Vec<plume::Shield>,
     pub canyons: Vec<plume::Trough>,
     pub graben: Vec<plume::Trough>,
+    /// The ring faults of the basins whose collapse broke the lithosphere (F69), as drawn.
+    pub rings: Vec<rings::RingSystem>,
     /// The resurfacing event if it lies before the epoch, and the coronae and domes
     /// present at it.
     pub resurfacing: Option<episodic::Resurfacing>,
@@ -501,7 +510,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 280;
+pub const FINISH_VERSION: u64 = 282;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -654,8 +663,17 @@ pub fn run_coarse_loop(
     let _ = fill(&mut layers, 0.0);
     // The rivers through the history (F437, F445): driven by each step's climate along the
     // star's, pressure's and liquid's history curves, where the loop raises the ground they wear.
-    let mut climate_track = loop_rivers::runs(graph).then(|| loop_rivers::Track::new(graph));
+    let mut climate_track = loop_rivers::Track::new(graph);
     let mut worn: Option<loop_rivers::Worn> = None;
+    // The rain on the slopes too small for the loop, for the finish's craters (F471). A mobile
+    // lid's rivers wait for its plates, but its rain wears the craters it keeps.
+    let rivers_run = loop_rivers::runs(graph);
+    let rained_from = if rivers_run {
+        0.0
+    } else {
+        graph.f64("body.age") - graph.f64("cratering.retention_age")
+    };
+    let mut rain = rain::Record::default();
     let slopes = hillslope::Mesh::new(grid, graph);
     let mut hillslope = hillslope::Budget::default();
     let mut keyframes = Vec::with_capacity(MAX_KEYFRAMES + 1);
@@ -664,6 +682,7 @@ pub fn run_coarse_loop(
         time_gyr: 0.0,
         layers: layers.clone(),
         hillslope,
+        shields_worn: Vec::new(),
     });
     // The lava laid by the last load the field holds, per coarse cell, and when the field is
     // read next (F157); and how far the ground sank under each load, when (F162).
@@ -715,9 +734,9 @@ pub fn run_coarse_loop(
             let local = ice_shell_process
                 .as_mut()
                 .map_or(relaxation::Local::default(), |p| p.relaxation(t0, t1));
-            let floor = relaxation::relax(
+            let floor = relaxation::relax_ground(
                 &mut relax_bands,
-                &mut layers.bedrock,
+                &mut layers,
                 graph.f64("body.radius"),
                 dt,
                 &shell_at(t1),
@@ -812,9 +831,9 @@ pub fn run_coarse_loop(
             if collapsing {
                 relax_bands.flow = Some(vec![0.0; grid.cell_count()]);
             }
-            relaxation::relax(
+            relaxation::relax_ground(
                 &mut relax_bands,
-                &mut layers.bedrock,
+                &mut layers,
                 body_radius,
                 dt,
                 &shell,
@@ -1164,9 +1183,15 @@ pub fn run_coarse_loop(
         } else {
             f64::NAN
         };
-        let water = climate_track
-            .as_mut()
-            .and_then(|track| track.water(t_mid, grid, &layers, level));
+        let water = if t1 > rained_from {
+            climate_track.water(t_mid, grid, &layers, level)
+        } else {
+            None
+        };
+        if let Some(w) = water {
+            rain.rained((t0.max(rained_from), t1), w.year, &w.wear);
+        }
+        let water = water.filter(|w| rivers_run && w.runs());
         let moved = slopes.step(
             &mut layers,
             water.map(|w| (w.mobility.as_slice(), level)),
@@ -1185,10 +1210,17 @@ pub fn run_coarse_loop(
                 first_wet_gyr: t0,
                 ..Default::default()
             });
+            let before = plume.is_some().then(|| layers.height());
             loop_rivers::erode(graph, grid, &mut layers, w, level, dt * 1e9, record);
+            if let (Some(p), Some(before)) = (&mut plume, before) {
+                p.cut(before.as_slice(), layers.height().as_slice());
+            }
             record.last_wet_gyr = t1;
             record.wet_layer_m = wet_layer_m;
-            record.years_solved = climate_track.as_ref().unwrap().years_solved;
+            record.years_solved = climate_track.years_solved;
+        }
+        if rain.rains.last().is_some_and(|r| r.to >= t1) {
+            impacts.weather(&mut layers, &rain);
         }
         let _ = fill(&mut layers, t1);
         if s % keep_every == 0 || s == steps {
@@ -1197,7 +1229,15 @@ pub fn run_coarse_loop(
                 time_gyr: t1,
                 layers: layers.clone(),
                 hillslope,
+                shields_worn: plume
+                    .as_ref()
+                    .map(|p| p.worn())
+                    .filter(|w| w.iter().any(|&w| w > 0.0))
+                    .map_or_else(Vec::new, |w| w.to_vec()),
             });
+            if let Some(w) = &worn {
+                rain.silted(t1, &w.silt);
+            }
         }
         sink.report(Progress {
             stage: "coarse loop",
@@ -1217,7 +1257,7 @@ pub fn run_coarse_loop(
             land.iter().map(|&k| w.lowered[k] as f64).sum::<f64>() / land.len().max(1) as f64;
         let most = land.iter().map(|&k| w.lowered[k]).fold(0.0f32, f32::max);
         eprintln!(
-            "loop's rivers: they cut {:.0} km³ through {:.2} Gyr ({:.2} to {:.2} Gyr, {} climate years), laying {:.0} in lakes and pits and bringing {:.0} to the sea, {:.0} laid on its floor; the land lowered {mean:.0} m in the mean, {most:.0} at most; {:.0} held at full seas' mouths at its end; {:.1} s",
+            "loop's rivers: they cut {:.0} km³ through {:.2} Gyr ({:.2} to {:.2} Gyr, {} climate years), laying {:.0} in lakes and pits and bringing {:.0} to the sea, {:.0} laid on its floor; the land lowered {mean:.0} m in the mean, {most:.0} at most; {:.1} s",
             w.cut / 1e9,
             w.wet_gyr,
             w.first_wet_gyr,
@@ -1226,11 +1266,11 @@ pub fn run_coarse_loop(
             w.laid / 1e9,
             w.to_sea / 1e9,
             w.floor / 1e9,
-            w.held.iter().sum::<f64>() / 1e9,
             w.seconds
         );
     }
-    let hashes: Vec<u64> = keyframes.iter().map(|k| k.layers.hash()).collect();
+    let mut hashes: Vec<u64> = keyframes.iter().map(|k| k.layers.hash()).collect();
+    hashes.push(rain.hash());
     let hash = hash_words(&hashes);
     let loop_threshold = impacts.loop_threshold();
     let craters = impacts.into_records(&layers);
@@ -1423,6 +1463,7 @@ pub fn run_coarse_loop(
         ice_coronae,
         renewed_fraction,
         rivers: worn,
+        rain,
         hash,
     })
 }
@@ -1723,6 +1764,13 @@ pub fn finish(
         .iter()
         .filter(|s| s.start_gyr <= present + 1e-9)
         .cloned()
+        .map(|mut s| {
+            if !kf.shields_worn.is_empty() {
+                let (grid, worn) = (&loop_output.grid, &kf.shields_worn);
+                s.standing = plume::summit_left(&s, grid, worn, body_radius, present);
+            }
+            s
+        })
         .collect();
     let canyons: Vec<plume::Trough> = loop_output
         .canyons
@@ -1905,6 +1953,8 @@ pub fn finish(
     }
     let phase_clock = Instant::now();
     let population = sample_population(&grid, &layers.surface_age, present, &cfg);
+    // The rain and the sediment each crater has taken since it formed (F471, F472).
+    let rain = rain::Past::new(&loop_output.rain, loop_output.grid, present);
     // The liquid's past over this ground before its craters (F411), and the craters its
     // floors took under it where and when each struck (F412).
     let liquid_past = inputs.screen.as_ref().and_then(|screen| {
@@ -2024,6 +2074,12 @@ pub fn finish(
         }
         kept
     };
+    // What a ring's trough or ridge, m, has kept at a place since its time, once worn and buried
+    // (F471, F472).
+    let weathered = |relief: f64, wavelength: f64, time: f64, place: [f64; 3]| -> f64 {
+        rain.as_ref()
+            .map_or(relief, |r| r.ring_left(relief, wavelength, place, time))
+    };
     // What a relief, m, at a wavelength keeps since its time (F195 over F70): no more than
     // the lid's strength holds up through the steps since, the flow leaving its share of
     // the rest, and each later episode's thinned shell its own share.
@@ -2102,7 +2158,9 @@ pub fn finish(
                         return None;
                     }
                     let inflow = 1.0 - relaxation::survival(diameter, RING_INFLOW_GYR, &local);
-                    let relief = |r: f64, l: f64| crater_relief(r, l, time, center);
+                    let relief = |r: f64, l: f64, place: [f64; 3]| {
+                        weathered(crater_relief(r, l, time, center), l, time, place)
+                    };
                     // The share of a graben no later crater as wide has struck out: the
                     // equilibrium the craters themselves come to, at the graben's width
                     // (F97).
@@ -2467,18 +2525,47 @@ pub fn finish(
     let mut fossil_erosion: Option<crate::fluvial::Erosion> = None;
     let slopes = hillslope::Mesh::new(grid, graph);
     let mut hillslope = kf.hillslope;
+    // The sediment their valleys have laid on the craters' floors, m, of the bedrock until all
+    // are drawn, so that a later crater finds level ground there.
+    let mut floors = vec![0.0f32; if rain.is_some() { grid.cell_count() } else { 0 }];
     for wave in &waves {
         if wave.len() == 1 && matches!(events[wave[0]].3, Event::FossilRivers) {
             if let Some(worn) = &loop_output.rivers {
                 let clock = Instant::now();
-                let (moved, debris) = loop_rivers::fossil_erode(
+                // What the loop has raised and sunk since those rivers ran, on this grid as its
+                // bedrock came to it; and the lava its shields have laid since.
+                let since = {
+                    let (now, then) = (kf.layers.height(), &worn.left);
+                    let rise = Field::from_fn(loop_output.grid, |c, _| {
+                        now.get(c) - then[loop_output.grid.index(c)]
+                    });
+                    relaxation::low_pass(&rise.resample(grid), cell, coarse_cell_m)
+                };
+                let buried = |k: usize| {
+                    let d = grid.center(grid.cell(k));
+                    if shields
+                        .iter()
+                        .any(|s| angle_between(s.center, d) * body_radius < s.extent())
+                    {
+                        since[k].max(0.0) as f64
+                    } else {
+                        0.0
+                    }
+                };
+                let stood = (!shields.is_empty()).then(|| layers.height());
+                let (moved, debris) = loop_rivers::fossil_erode_before(
                     graph,
                     loop_output.grid,
-                    grid,
                     &mut layers,
                     worn,
                     &slopes,
+                    &since,
+                    buried,
                 );
+                if let Some(stood) = &stood {
+                    let span = (worn.last_wet_gyr, present);
+                    plume::mend(&mut layers, &shields, stood, body_radius, span);
+                }
                 hillslope.add(debris);
                 if std::env::var_os("EXOGEN_DEBUG").is_some() {
                     eprintln!(
@@ -2541,6 +2628,21 @@ pub fn finish(
                             feature_weight = kept(RELAX_FEATURE_WAVELENGTH * c.diameter);
                         } else {
                             for (v, s) in detail.values.iter_mut().zip(&smooth.values) {
+                                *v -= s;
+                            }
+                        }
+                        // What the rain of its life has left of it, and the sediment about it
+                        // (F471, F472), less what the coarse grid's own rivers leave of that.
+                        let (wear, silt) = rain.as_ref().map_or((0.0, 0.0), |r| {
+                            r.on_crater(c.center, dim.radius / body_radius, c.time_gyr)
+                        });
+                        if wear > 0.0 || silt > 0.0 {
+                            walls = walls.worn(wear, 1.0).buried(silt);
+                            let (height, length) = dim.uplift();
+                            feature_weight *= walls.feature_left(height, length, wear);
+                            let coarse = walls.blurred(0.5 * smooth_sigma * smooth_sigma);
+                            detail = walls.clone();
+                            for (v, s) in detail.values.iter_mut().zip(&coarse.values) {
                                 *v -= s;
                             }
                         }
@@ -2943,6 +3045,28 @@ pub fn finish(
                         } else {
                             1.0
                         };
+                        // What the rain of its life has left of it, and the sediment about it
+                        // (F471, F472): nothing, where they have taken all its relief.
+                        let scale = kept * depth_factor;
+                        let (mut table, mut features, mut left) = (table, features, 1.0);
+                        let mut rim = 1.0;
+                        if let Some(rain) = &rain {
+                            let fresh = table.measured_depth();
+                            let (wear, silt) =
+                                rain.on_crater(c.center, dim.radius / body_radius, c.time_gyr);
+                            let now = table.worn(wear, scale).buried(silt / scale.max(1e-9));
+                            rim =
+                                table.rim_of(&now.values, crate::crater::wear::crest(&now.values));
+                            table = now;
+                            let relief = table.measured_depth();
+                            if relief * scale < CRATER_GONE {
+                                return None;
+                            }
+                            left = relief / fresh.max(1e-9);
+                            let (height, length) = dim.uplift();
+                            features *= table.feature_left(height, length, wear * scale);
+                            table.laid.resize(table.values.len(), 0.0);
+                        }
                         let deep = if *secondary {
                             crate::crater::DeepShare::NONE
                         } else {
@@ -3011,8 +3135,10 @@ pub fn finish(
                                 ellipticity: c.ellipticity,
                                 class: dim.class,
                                 from_loop: false,
-                                relief: (dim.depth + dim.rim_height) as f32,
-                                visible: true,
+                                relief: ((dim.depth + dim.rim_height) * left) as f32,
+                                visible: left > VISIBLE_RELIEF_FRACTION,
+                                left: left as f32,
+                                rim: rim as f32,
                                 on_lava,
                                 id: c.key,
                             });
@@ -3026,6 +3152,7 @@ pub fn finish(
             let Some((out, record, taken)) = output else {
                 continue;
             };
+            settle(&mut floors, &out);
             if let Some((t, stats)) = &taken {
                 smear.note(t, &out, *stats);
             }
@@ -3049,6 +3176,10 @@ pub fn finish(
     }
     stamped.sort_by_key(|&(ei, _)| ei);
     records.extend(stamped.into_iter().map(|(_, r)| r));
+    for (k, &laid) in floors.iter().enumerate().filter(|(_, l)| **l > 0.0) {
+        layers.bedrock.as_mut_slice()[k] -= laid;
+        layers.regolith.as_mut_slice()[k] += laid;
+    }
     if std::env::var_os("EXOGEN_DEBUG").is_some() {
         eprintln!("finish: {} events in {} waves", events.len(), waves.len());
     }
@@ -3137,6 +3268,12 @@ pub fn finish(
             )
         }
     });
+    // Before when the craters too small to draw are worn away or buried (F471, F472).
+    let gone = rain.as_ref().map(|r| r.gone(grid, d_min, &inputs.scaling));
+    let buried = match (buried, &gone) {
+        (Some(b), Some(g)) => Some(b.iter().zip(g).map(|(b, g)| b.max(*g)).collect()),
+        (b, g) => b.or_else(|| g.clone()),
+    };
     let roughness_share = roughness::apply(
         &mut layers,
         body_radius,
@@ -3233,7 +3370,7 @@ pub fn finish(
     let maturity = {
         let steep = ice::slope_magnitude(&height, body_radius);
         let walls = layers.steep.as_slice();
-        let fine = materials::fine_walls(graph, &layers, present);
+        let fine = materials::fine_walls(graph, &layers, present, gone.as_deref());
         let (start, repose) = inputs.shed;
         let freshness = if ice::is_ice_surface(graph) {
             SLOPE_FRESHNESS_ICE
@@ -3395,6 +3532,7 @@ pub fn finish(
         shields,
         canyons,
         graben,
+        rings: ring_systems,
         resurfacing,
         coronae: rock_coronae,
         domes,
@@ -3423,6 +3561,8 @@ pub fn finish(
         (&climate_state.cycle, &climate_state.balance),
         &slopes,
     );
+    // How the craters stand once everything has been over them.
+    impacts::measure(&mut out.craters, &out.height, &inputs.scaling, body_radius);
     out.hash = hash_words(&[
         out.layers.hash(),
         out.height.hash(),
@@ -3436,6 +3576,23 @@ pub fn finish(
         message: "done".to_string(),
     });
     Ok(out)
+}
+
+/// Keep the sediment on the craters' `floors`, m, as one more stamp leaves it (F472). A crater
+/// brings its own, and its cavity takes what lay there. Whatever else renews the ground takes
+/// it too. Nothing to keep where no rain falls.
+fn settle(floors: &mut [f32], out: &crate::crater::StampOutput) {
+    if floors.is_empty() {
+        return;
+    }
+    for (j, c) in out.cells.iter().enumerate() {
+        match out.laid.as_ref().map(|l| l[j]) {
+            Some(laid) if laid < 0.0 => {}
+            Some(laid) => floors[c.idx as usize] = laid,
+            None if c.surface => floors[c.idx as usize] = 0.0,
+            None => {}
+        }
+    }
 }
 
 /// The ice shell through time for relaxation, when the surface is ice: its thickness and

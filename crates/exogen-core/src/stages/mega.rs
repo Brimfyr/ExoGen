@@ -176,6 +176,7 @@ pub fn emplace(
         })
         .collect();
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         ..Default::default()
@@ -251,6 +252,7 @@ pub fn renew_compute(
         })
         .collect();
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         ..Default::default()
@@ -276,6 +278,8 @@ mod tests {
             from_loop: true,
             relief: 0.0,
             visible: true,
+            left: 1.0,
+            rim: 1.0,
             on_lava: false,
             id: 7,
         }

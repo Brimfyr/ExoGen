@@ -22,5 +22,7 @@ description = "Reference body. 1.47 bar N2 with 5% methane; methane and ethane s
 # isotopes (Mandt et al. 2012), and 0.3 to 0.5 by those, its organics and its craters
 # together (Horst 2017, section 4).
 "atmosphere.haze_span" = { CH4 = 0.5 }
-"volatiles.inventory" = { H2O = 966000.0, CH4 = 5.0, C2H6 = 2.0 }
+# Its lakes and seas hold over 70,000 km3 of liquid, some 1 m over the whole of it (Hayes 2016;
+# Birch, Hayes and Perron 2025). The methane in its air, some 6 m more, is in its composition above.
+"volatiles.inventory" = { H2O = 966000.0, CH4 = 0.6, C2H6 = 0.24 }
 "seed.master" = 18.0

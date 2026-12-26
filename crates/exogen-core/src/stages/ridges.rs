@@ -456,6 +456,7 @@ pub fn ridge_compute(
         .collect();
     cells.sort_by_key(|c| c.idx);
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,

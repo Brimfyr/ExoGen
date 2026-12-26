@@ -267,6 +267,8 @@ mod tests {
                 rift: 0.0,
                 elongation: 1.0,
                 supplied: Vec::new(),
+                standing: 1.0,
+                spent: 0.0,
                 volume: 0.0,
                 area: 0.0,
                 overflow: 0.0,

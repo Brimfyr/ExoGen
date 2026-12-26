@@ -24,7 +24,8 @@ use crate::constants::*;
 use crate::fields::{Field, LayerSet};
 use crate::geom::dot;
 use crate::grid::CubeSphere;
-use crate::rivers::{Drainage, NONE, drain};
+use crate::rivers::{Drainage, NONE, drain, find};
+use crate::stages::seafloor::AROUND;
 
 /// What the rivers' erosion moved through its span (F278): the ground they cut, what of it they
 /// laid in lakes and what they brought the sea, m³; and the rate they began at, m a year over
@@ -92,17 +93,17 @@ pub fn erode(
         lithosphere,
         waves,
         span,
-        None,
+        false,
     )
 }
 
 /// The rivers' erosion as `erode`'s through `span` years in `steps` steps, the drainage routed
 /// again at each (F278, F445): the finish's through today's climate, the loop's through each of
-/// its steps (F437). Where `carry` is given, what full seas held back at their mouths, m³ at each
-/// cell, is carried on from it and back into it, held for the rivers of the span after, as the
-/// liquid stands again over the floor the load raised, where the finish's last step spreads it
-/// over the sea it reached: through a step of the loop's history a small sea took too little of
-/// what its rivers brought, and the rest stood over its few cells by kilometres.
+/// its steps (F437). Where the sea is `rising`, as through the loop's long steps, it rises over
+/// what fills it. Each step finds it where the ground now holds its liquid, and what a step's
+/// rivers bring to a full sea runs on before the next step, to a sea with room for all of it
+/// (`seas_with_room`). Kept at one level through 50 Myr, a shallow sea took no more than its own
+/// volume, and over half of what a wet Mars's rivers cut never came to rest.
 #[allow(clippy::too_many_arguments)]
 pub fn erode_over(
     grid: CubeSphere,
@@ -113,7 +114,7 @@ pub fn erode_over(
     (hold, crust, mantle, k2): (f64, f64, f64, f64),
     waves: Option<(&crate::waves::Waves, f64)>,
     (span, steps): (f64, usize),
-    carry: Option<&mut Vec<f64>>,
+    rising: bool,
 ) -> Erosion {
     let rebound = crust / mantle;
     let n = grid.cell_count();
@@ -125,7 +126,6 @@ pub fn erode_over(
     // The runoff the stream power's erodibility is taken at, kg/m²/s: the water a cell
     // carries over it the area that would drain through it there, m².
     let reference = FLUVIAL_REFERENCE_RUNOFF * density / year;
-    let body = (radius, reference, sea_level, k2);
     let cell = grid.delta() * radius;
     // The plate's flexure under a load: the load's mean over the flexural wavelength, the sea's
     // floor bearing none of what the land lost. Taken over the land alone, a coast's outlets,
@@ -150,28 +150,42 @@ pub fn erode_over(
     let mut wet = sea.to_vec();
     // The seas a load filled to their level: land for the steps after, whatever they sink.
     let mut filled = vec![false; n];
-    let mut pending = match carry.as_deref() {
-        Some(c) if c.len() == n => c.clone(),
-        _ => vec![0.0f64; n],
+    let mut pending = vec![0.0f64; n];
+    // The level the sea stands at, and the liquid in it, m³.
+    let mut sea_level = sea_level;
+    let liquid: f64 = if rising && laying {
+        let h = layers.height();
+        (0..n)
+            .filter(|&k| wet[k])
+            .map(|k| (sea_level - h.as_slice()[k] as f64).max(0.0) * area[k])
+            .sum()
+    } else {
+        0.0
     };
-    let holding = carry.is_some();
     let mut reached = 0.0;
-    let (mut routing_time, mut laying_time, mut passes) = (0.0, 0.0, 0);
+    let (mut routing_time, mut laying_time, mut passes, mut eroded) = (0.0, 0.0, 0, 0);
     for pass in 0..2 * steps {
-        let eroding = pass < steps;
         let carried: f64 = pending.iter().sum();
-        if !eroding && carried <= 0.0 {
+        // Under a rising sea what waits runs on before the rivers cut again, else after they all
+        // have.
+        let eroding = if rising { carried <= 0.0 } else { pass < steps };
+        if carried <= 0.0 && eroded == steps {
             break;
         }
         passes += 1;
+        eroded += eroding as usize;
         let clock = std::time::Instant::now();
         let h = layers.height();
+        if rising && !eroding {
+            (sea_level, wet) = seas_with_room(&h, (liquid, carried), &area, radius);
+        }
         let d = drain(grid, h.as_slice(), &wet, water, (radius, density));
         // What each land cell lost, carried with its water to its pit's basin, or the sea, with
         // what full seas held back; laid in the basins by their tree, and on the sea's floor
         // from its mouths.
         let mut cut = vec![0.0f64; n];
         if eroding {
+            let body = (radius, reference, sea_level, k2);
             let z = incise(grid, h.as_slice(), &wet, &d, dt, body);
             for k in (0..n).filter(|&k| !wet[k] && d.lake_of[k] == NONE) {
                 cut[k] = (h.as_slice()[k] as f64 - z[k]).max(0.0);
@@ -219,7 +233,11 @@ pub fn erode_over(
         }
         // What a full sea cannot hold is held for the next step's rivers. At the last step of
         // carrying, it is laid where there is room.
-        let last = !holding && pass + 1 == 2 * steps;
+        let last = if rising {
+            !eroding
+        } else {
+            pass + 1 == 2 * steps
+        };
         let clock = std::time::Instant::now();
         // The waves lay each mouth's load along its coast (F429).
         if let (Some((w, g)), true) = (waves, laying) {
@@ -276,7 +294,10 @@ pub fn erode_over(
         // what it was laid.
         let loss: Vec<f64> = (0..n).map(|k| cut[k] - laid[k]).collect();
         let lift: Vec<f64> = held(&loss).into_iter().map(|v| rebound * v).collect();
-        let sink = sinking(&floor, &wet, (density, crust, mantle), &held);
+        // A rising sea comes to lie again on what is laid in it, none of its liquid lost, so that
+        // the load sinks with all its weight, as it would on land.
+        let displaced = if rising { 0.0 } else { density };
+        let sink = sinking(&floor, &wet, (displaced, crust, mantle), &held);
         for k in 0..n {
             out.sank = out.sank.max(sink[k]);
             if wet[k] {
@@ -297,6 +318,10 @@ pub fn erode_over(
         // basin that sinks as it fills taking the rest as a lake's would (F278), up to its pass.
         if laying {
             let h = layers.height();
+            if rising {
+                sea_level = h.fill_level(radius, liquid);
+                filled.fill(false);
+            }
             wet = h
                 .as_slice()
                 .iter()
@@ -304,9 +329,6 @@ pub fn erode_over(
                 .map(|(&g, &f)| (g as f64) < sea_level - LEVEL_TOLERANCE && !f)
                 .collect();
         }
-    }
-    if let Some(c) = carry {
-        *c = pending;
     }
     // Of what the floor took, what lies over the level where no sea had room left.
     out.floor -= out.over;
@@ -318,6 +340,70 @@ pub fn erode_over(
         );
     }
     out
+}
+
+/// Where a rising sea lays the load that full seas had no room for (F437), `waiting` m³, over the
+/// ground `h`, m, of cells of `area` m² on a body of `radius` m: the level at which the ground
+/// holds it and the `liquid`, m³, or the lowest over that at which one sea has room for all of it,
+/// and every sea that then has. The others are hollows on its way like any on the land. With each
+/// of them a sea of its own, one load of Early-wet Mars's went from pool to pool over the plain its
+/// deltas had built, filling one at each step, and never came to the open sea beyond.
+fn seas_with_room(
+    h: &Field<f32>,
+    (liquid, waiting): (f64, f64),
+    area: &[f64],
+    radius: f64,
+) -> (f64, Vec<bool>) {
+    let (grid, height) = (h.grid(), h.as_slice());
+    let n = height.len();
+    let least = h.fill_level(radius, liquid + waiting);
+    // The ground goes under from its lowest cell up. Each sea's area and its floor's height over
+    // it are kept at the cell that stands for it.
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order.sort_unstable_by(|&a, &b| {
+        let by = |k: u32| height[k as usize];
+        by(a).total_cmp(&by(b)).then(a.cmp(&b))
+    });
+    let mut stands: Vec<u32> = (0..n as u32).collect();
+    let mut seas = vec![(0.0f64, 0.0f64); n];
+    let mut under = vec![false; n];
+    // The lowest level found at which some sea has the room: no lower than the ground that joins
+    // the last of it, a hair over the tolerance within which ground stands at the level.
+    let mut enough = f64::INFINITY;
+    for &k in &order {
+        let k = k as usize;
+        let joins = height[k] as f64 + 1.001 * LEVEL_TOLERANCE;
+        if joins >= least.max(enough) {
+            break;
+        }
+        under[k] = true;
+        seas[k] = (area[k], area[k] * height[k] as f64);
+        let c = grid.cell(k);
+        for (di, dj) in AROUND {
+            let j = grid.index(grid.neighbor(c, di, dj));
+            if !under[j] {
+                continue;
+            }
+            let (a, b) = (find(&mut stands, k as u32), find(&mut stands, j as u32));
+            if a != b {
+                stands[b as usize] = a;
+                seas[a as usize].0 += seas[b as usize].0;
+                seas[a as usize].1 += seas[b as usize].1;
+            }
+        }
+        let (wide, floor) = seas[find(&mut stands, k as u32) as usize];
+        enough = enough.min(((waiting + floor) / wide).max(joins));
+    }
+    let level = least.max(enough);
+    let takes = (0..n)
+        .map(|k| {
+            under[k] && {
+                let (wide, floor) = seas[find(&mut stands, k as u32) as usize];
+                level * wide - floor >= waiting * (1.0 - 1e-9)
+            }
+        })
+        .collect();
+    (level, takes)
 }
 
 /// Rounds in which the last step's load looks for seas with room (F414).
@@ -920,7 +1006,7 @@ mod tests {
                 (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
                 None,
                 (span, steps),
-                None,
+                false,
             )
         };
         let steps = (2e8 / LOOP_FLUVIAL_STEP_YR).ceil() as usize;
@@ -943,13 +1029,12 @@ mod tests {
         }
     }
 
-    /// F437: a small sea its rivers fill through a long step of the loop's history, what it has no
-    /// room for held at its mouths for the step after (`erode_over`'s `carry`): on a smooth
-    /// plateau draining to a sea of a few cells, through 50 Myr in one step, what the rivers cut
-    /// is laid, brought to the sea or held, within a twentieth; the ground rises nowhere over the
-    /// plateau's highest.
+    /// F437: a small sea its rivers fill through a long step of the loop's history. On a smooth
+    /// plateau draining to a sea of a few cells, through 50 Myr in one step, all that its rivers
+    /// bring it lies on its floor, for it spreads as it fills, and the ground rises nowhere over
+    /// the plateau's highest.
     #[test]
-    fn a_full_sea_holds_its_rivers_load_for_the_step_after() {
+    fn a_small_sea_takes_a_long_step_s_load() {
         let grid = CubeSphere::new(48);
         let top = [0.0, 0.0, 1.0];
         let (start, _) = ground(grid, |d| {
@@ -967,7 +1052,6 @@ mod tests {
         let highest = height.as_slice().iter().copied().fold(f32::MIN, f32::max);
         let (runoff, gain) = (vec![2e-5f32; n], vec![-1e-6f32; n]);
         let mut layers = start.clone();
-        let mut held = vec![0.0f64; n];
         let m = erode_over(
             grid,
             &mut layers,
@@ -977,9 +1061,8 @@ mod tests {
             (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
             None,
             (5e7, 1),
-            Some(&mut held),
+            true,
         );
-        let kept: f64 = held.iter().sum();
         let most = layers
             .height()
             .as_slice()
@@ -987,18 +1070,226 @@ mod tests {
             .copied()
             .fold(f32::MIN, f32::max);
         println!(
-            "a sea of {} cells: cut {:.3e} m³, laid {:.3e}, to the sea {:.3e}, held {kept:.3e}, carried on {:.3e}; the ground's highest {most:.0} m where {highest:.0}",
+            "a sea of {} cells: cut {:.3e} m³, laid {:.3e}, to the sea {:.3e}, on its floor {:.3e}, carried on {:.3e}; the ground's highest {most:.0} m where {highest:.0}",
             sea.iter().filter(|&&s| s).count(),
             m.cut,
             m.laid,
             m.to_sea,
+            m.floor,
             m.carried_on
         );
-        assert!(
-            ((m.laid + m.to_sea + kept - m.cut) / m.cut).abs() < 0.05,
-            "{m:?} {kept}"
-        );
+        assert!(((m.laid + m.to_sea - m.cut) / m.cut).abs() < 0.05, "{m:?}");
+        assert!((m.floor / m.to_sea - 1.0).abs() < 1e-6, "{m:?}");
         assert!(most <= highest, "{most} {highest}");
+    }
+
+    /// F437: rivers bring a shallow sea in a broad basin hundreds of times what it holds. The sea
+    /// rises over it, so that all they cut lies somewhere, and as much of it whether the
+    /// history's step is long or short. None of it is lost from the ground's mean height.
+    #[test]
+    fn a_sea_rises_over_what_fills_it() {
+        let grid = CubeSphere::new(32);
+        let radius = 2e6;
+        let top = [0.0, 0.0, 1.0];
+        let noise = crate::noise::GradientNoise::new(7);
+        let (start, _) = ground(grid, |d| {
+            let r = dot(d, top).clamp(-1.0, 1.0).acos();
+            let bowl = -1_500.0 * (1.0 - (r / 0.8).powi(2)).max(0.0);
+            let slope = 3_000.0 * ((r - 0.8) / 0.8).clamp(0.0, 1.0);
+            bowl + slope + 60.0 * noise.fbm(d, 12.0, 3, 2.0, 0.5)
+        });
+        let n = grid.cell_count();
+        let body = 4.0 * std::f64::consts::PI * radius * radius;
+        let (runoff, gain) = (vec![2e-5f32; n], vec![-1e-6f32; n]);
+        let through = |depth: f64, calls: usize| {
+            let liquid = depth * body;
+            let first = start.height().fill_level(radius, liquid);
+            let mut layers = start.clone();
+            let (mut cut, mut laid, mut floor) = (0.0, 0.0, 0.0);
+            for _ in 0..calls {
+                let h = layers.height();
+                let level = h.fill_level(radius, liquid);
+                let sea: Vec<bool> = h.as_slice().iter().map(|&h| (h as f64) < level).collect();
+                let m = erode_over(
+                    grid,
+                    &mut layers,
+                    &sea,
+                    (&runoff, &gain),
+                    (radius, 1_000.0, level),
+                    (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
+                    None,
+                    (1e8 / calls as f64, 20 / calls),
+                    true,
+                );
+                cut += m.cut;
+                laid += m.laid;
+                floor += m.floor;
+            }
+            let last = layers.height().fill_level(radius, liquid);
+            let raised = layers.height().area_mean() - start.height().area_mean();
+            println!(
+                "a sea of {depth} m, {calls} steps: cut {:.2} times the sea, laid {:.2} in hollows and {:.2} on its floor; its level from {first:.0} to {last:.0} m, the ground's mean {raised:.1} m higher",
+                cut / liquid,
+                laid / liquid,
+                floor / liquid
+            );
+            assert!(((laid + floor) / cut - 1.0).abs() < 0.01);
+            assert!(last > first, "{first} {last}");
+            assert!(raised.abs() < 0.01 * cut / body, "{raised} m");
+            floor / liquid
+        };
+        for (depth, least) in [(5.0, 100.0), (300.0, 1.5)] {
+            let (long, short) = (through(depth, 1), through(depth, 4));
+            assert!(long > least, "{long}");
+            assert!((short / long - 1.0).abs() < 0.1, "{long} {short}");
+        }
+    }
+
+    /// F437: what a step's rivers bring crosses the small seas on its way within the step. Round a
+    /// highland lie five narrow seas, ring within ring, and beyond them the open sea. The rings
+    /// are full at once. What they have no room for comes to rest against the open sea's coast,
+    /// and not over all its floor, as it does where each ring stops it in turn. Nothing is cut
+    /// while it runs on: the rivers cut what they do beside a sea that keeps its level.
+    #[test]
+    fn a_load_crosses_the_small_seas_on_its_way() {
+        let grid = CubeSphere::new(64);
+        let radius = 2e6;
+        let top = [0.0, 0.0, 1.0];
+        let (start, _) = ground(grid, |d| {
+            let r = dot(d, top).clamp(-1.0, 1.0).acos();
+            if r < 0.5 {
+                return 2_000.0 * (0.5 - r) / 0.5 + 20.0;
+            }
+            if r > 1.0 {
+                return -(3_000.0 * (r - 1.0)).min(1_500.0) - 5.0;
+            }
+            let ring = ((r - 0.5) / 0.1).fract();
+            20.0 - 20.0 * (r - 0.5) - if ring > 0.4 { 40.0 } else { 0.0 }
+        });
+        let n = grid.cell_count();
+        let away = |k: usize| dot(grid.center(grid.cell(k)), top).clamp(-1.0, 1.0).acos();
+        let sea: Vec<bool> = start.height().as_slice().iter().map(|&h| h < 0.0).collect();
+        let open: Vec<usize> = (0..n).filter(|&k| sea[k] && away(k) > 1.0).collect();
+        let rings = sea.iter().filter(|&&s| s).count() - open.len();
+        let (runoff, gain) = (vec![2e-5f32; n], vec![-1e-6f32; n]);
+        let through = |rising: bool| {
+            let mut layers = start.clone();
+            let moved = erode_over(
+                grid,
+                &mut layers,
+                &sea,
+                (&runoff, &gain),
+                (radius, 1_000.0, 0.0),
+                (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
+                None,
+                (5e7, 1),
+                rising,
+            );
+            (layers, moved)
+        };
+        let (layers, m) = through(true);
+        assert_eq!(m.cut, through(false).1.cut);
+        let laid = |k: usize| (layers.regolith.as_slice()[k] - start.regolith.as_slice()[k]) as f64;
+        let area = |k: usize| grid.cell_area(grid.cell(k)) * radius * radius;
+        let beyond: f64 = open.iter().map(|&k| laid(k) * area(k)).sum();
+        let under = open.iter().filter(|&&k| laid(k) > 1.0).count() as f64 / open.len() as f64;
+        println!(
+            "rings of {rings} cells: {:.3e} m³ to the sea, {:.3e} on its floor, {:.2} of it in the open sea, on {under:.2} of it; {:.3e} carried on",
+            m.to_sea,
+            m.floor,
+            beyond / m.floor,
+            m.carried_on
+        );
+        assert!(rings > 100 && m.carried_on > 0.5 * m.to_sea, "{m:?}");
+        assert!((m.floor / m.to_sea - 1.0).abs() < 1e-6, "{m:?}");
+        assert!(beyond > 0.5 * m.floor, "{beyond:.3e} {m:?}");
+        assert!(under > 0.01 && under < 0.25, "{under}");
+    }
+
+    /// F437: the level at which one sea has room for all that waits is the lowest there is, as
+    /// found by trying: at it a sea has the room, a metre under it none has or the ground could
+    /// not hold the liquid too. The seas that take the load are those with the room, no other.
+    #[test]
+    fn a_load_finds_the_lowest_sea_with_room() {
+        let grid = CubeSphere::new(24);
+        let radius = 1e6;
+        let noise = crate::noise::GradientNoise::new(5);
+        let h = Field::from_fn(grid, |_, d| {
+            (1_000.0 * noise.fbm(d, 6.0, 3, 2.0, 0.5)) as f32
+        });
+        let n = grid.cell_count();
+        let area: Vec<f64> = (0..n)
+            .map(|k| grid.cell_area(grid.cell(k)) * radius * radius)
+            .collect();
+        // Every sea at a level: its cells and its room, by walking each from a cell of it.
+        let seas = |level: f64| -> Vec<(Vec<usize>, f64)> {
+            let low = |k: usize| (h.as_slice()[k] as f64) < level - LEVEL_TOLERANCE;
+            let mut seen = vec![false; n];
+            let mut all = Vec::new();
+            for from in 0..n {
+                if seen[from] || !low(from) {
+                    continue;
+                }
+                let (mut cells, mut next) = (vec![from], 0);
+                seen[from] = true;
+                while next < cells.len() {
+                    let c = grid.cell(cells[next]);
+                    next += 1;
+                    for (di, dj) in AROUND {
+                        let j = grid.index(grid.neighbor(c, di, dj));
+                        if low(j) && !seen[j] {
+                            seen[j] = true;
+                            cells.push(j);
+                        }
+                    }
+                }
+                let room = cells
+                    .iter()
+                    .map(|&k| (level - h.as_slice()[k] as f64) * area[k])
+                    .sum();
+                all.push((cells, room));
+            }
+            all
+        };
+        let body: f64 = area.iter().sum();
+        let mut raised = 0;
+        for (liquid, waiting) in [
+            (1.0, 0.01),
+            (20.0, 0.5),
+            (1.0, 2.0),
+            (0.1, 10.0),
+            (5.0, 40.0),
+            (0.1, 200.0),
+        ] {
+            let (liquid, waiting) = (liquid * body, waiting * body);
+            let (level, takes) = seas_with_room(&h, (liquid, waiting), &area, radius);
+            let least = h.fill_level(radius, liquid + waiting);
+            let now = seas(level);
+            let has = |room: f64| room >= waiting * (1.0 - 1e-6);
+            let wide = now.iter().filter(|s| has(s.1)).count();
+            println!(
+                "{:.1} m of liquid, {:.2} waiting: level {level:.1} m where {least:.1} holds both; {wide} of {} seas have the room",
+                liquid / body,
+                waiting / body,
+                now.len()
+            );
+            assert!(level >= least && wide > 0, "{level} {least} {wide}");
+            for (cells, room) in &now {
+                assert!(cells.iter().all(|&k| takes[k] == has(*room)), "{room:.3e}");
+            }
+            assert_eq!(
+                takes.iter().filter(|&&t| t).count(),
+                now.iter()
+                    .filter(|s| has(s.1))
+                    .map(|s| s.0.len())
+                    .sum::<usize>()
+            );
+            if level > least + 1.0 {
+                raised += 1;
+                assert!(seas(level - 1.0).iter().all(|s| s.1 < waiting));
+            }
+        }
+        assert!(raised > 1, "{raised}");
     }
 
     /// F278: on a dry plain sloping to the sea, a broad basin 600 m deep stays closed through
@@ -1411,7 +1702,7 @@ mod tests {
                 (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, k_earth),
                 None,
                 (1e4, 1),
-                None,
+                false,
             )
             .rate
         };

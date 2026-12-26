@@ -538,8 +538,9 @@ pub fn drain(
     }
 }
 
-/// The basin a pit's basin has merged into, the sea's own for those that spill to it.
-fn find(parent: &mut [u32], mut x: u32) -> u32 {
+/// What stands for `x` among those it has been joined with: for a pit's basin the basin it has
+/// merged into, the sea's own for those that spill to it.
+pub(crate) fn find(parent: &mut [u32], mut x: u32) -> u32 {
     while parent[x as usize] != x {
         let up = parent[parent[x as usize] as usize];
         parent[x as usize] = up;

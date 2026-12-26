@@ -197,7 +197,7 @@ mod tests {
             // keeps tesserae, and only where its last overturn left some of it (F300).
             assert!(g.f64("tectonics.tessera_fraction") == 0.0 || broken);
             if broken {
-                assert!((g.f64("cratering.retention_age") - since.min(3.5)).abs() < 1e-9);
+                assert!((g.f64("cratering.retention_age") - since).abs() < 1e-9);
             }
             if let Some([degree0, magma0, domes0, rise0]) = last {
                 let step = |a: f64, b: f64| (a / b).max(b / a);
@@ -381,7 +381,7 @@ mod tests {
                     (2.0e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, k2),
                     None,
                     (100.0, 1),
-                    None,
+                    false,
                 );
                 eprintln!("{name} {depth:.4} m/yr, incision {:.6e} m/yr", moved.rate);
                 if step == 0 {

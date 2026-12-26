@@ -739,6 +739,7 @@ pub fn resurfacing_compute(
     }
     (
         StampOutput {
+            laid: None,
             deposit: None,
             cells,
             composition: None,
@@ -807,6 +808,7 @@ pub fn dome_compute(
         })
         .collect();
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,

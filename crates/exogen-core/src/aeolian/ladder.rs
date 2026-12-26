@@ -519,6 +519,11 @@ pub(super) trait Law: Sync {
     fn cell(&self, k: usize) -> Self::Cell;
     /// Its level when `arrives` comes in.
     fn level(cell: &Self::Cell, arrives: f64) -> f64;
+    /// The level a sweep takes it to from the one it `was` at, when `arrives` comes in. A law with
+    /// a sharp bend has to stop there on its way past.
+    fn next(cell: &Self::Cell, _was: f64, arrives: f64) -> f64 {
+        Self::level(cell, arrives)
+    }
     /// What it keeps back near a level, as a straight line: the first times the level, less
     /// the second.
     fn keeps(cell: &Self::Cell, level: f64) -> (f64, f64);
@@ -790,7 +795,7 @@ impl Ladder {
                 (&mut levels, &ALL),
                 |k| law.cell(k),
                 L::keeps,
-                |cell, _, arrives| L::level(cell, arrives),
+                L::next,
             );
             rounds += 1;
             // By how much the budgets still fail to close. However often a grain crosses back

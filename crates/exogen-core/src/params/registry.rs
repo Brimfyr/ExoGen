@@ -3780,7 +3780,6 @@ static NODES: &[NodeDef] = &[
         &[
             "body.age",
             "interior.tectonic_regime",
-            "atmosphere.surface_pressure",
             "interior.magma_production_rate",
             "body.radius",
             "interior.tidal_flux",
@@ -3788,7 +3787,7 @@ static NODES: &[NodeDef] = &[
             "tectonics.resurfacing_event_age",
         ],
         d::cratering_retention_age,
-        "Longest surface age used for crater counting until the erosion stages exist: the body age when airless, 3.5 Gyr under a thin atmosphere, the mean age of its surface's regions since each last foundered on an episodic lid (F121, F296), 0.1 Gyr on a mobile lid or a young ice shell, and the burial time at the volcanic resurfacing rate.",
+        "The oldest craters a surface can hold: the mean age of its surface's regions since each last foundered on an episodic lid (F121, F296), 0.1 Gyr on a mobile lid or a young ice shell, the burial time at the volcanic resurfacing rate under Io's heat, and the body's age everywhere else. What rain and sediment take of them comes on top, crater by crater (F471, F472).",
         "provisional, Phase 5",
     ),
     expert_root(

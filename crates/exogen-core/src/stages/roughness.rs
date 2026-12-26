@@ -27,7 +27,8 @@ use crate::stages::impacts::CraterInputs;
 /// lies (F74), is the time before which each cell's unresolved craters lie buried under
 /// it: only those dug since roughen its surface. `screened`, where a liquid has stood
 /// (F412), gives the craters per km² at or above `d_min` its liquid kept from a cell's floor
-/// since a time: those are not among its craters. Returns each cell's share of saturation
+/// since a time: those are not among its craters. None is older than the body keeps craters
+/// for, as none of those the finish draws is. Returns each cell's share of saturation
 /// at the anchor scale, how rough its unresolved relief is against a saturated surface's.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
@@ -83,6 +84,7 @@ pub fn apply(
         .max(1e-9);
     let amplitude = ROUGHNESS_RMS_SHARE * depth / rms;
     let ages = layers.surface_age.as_slice();
+    let kept_from = present - inputs.retention_age;
     // The strength from each cell's age, then blended over the anchor crater's radius: the
     // roughness at its largest scale is craters `d_min` across, and those about the edge of
     // a young deposit on old ground lie partly on each, so the edge is a ramp as wide as
@@ -91,7 +93,9 @@ pub fn apply(
     let shares: Vec<f32> = (0..grid.cell_count())
         .into_par_iter()
         .map(|k| {
-            let since = (ages[k] as f64).max(buried.map_or(0.0, |b| b[k] as f64));
+            let since = (ages[k] as f64)
+                .max(kept_from)
+                .max(buried.map_or(0.0, |b| b[k] as f64));
             let off = screened.map_or(0.0, |s| s(k, since));
             let share = if off > 0.0 && n_eq > 0.0 {
                 screened_share(since, off)
@@ -259,5 +263,40 @@ mod tests {
             "old rms {old} of depth {depth}"
         );
         assert!(young < 0.05 * old, "young rms {young} against old {old}");
+    }
+
+    /// A lid that keeps its craters for a tenth of a billion years keeps the small ones no
+    /// longer than the large: its oldest ground is as smooth as ground that old anywhere.
+    #[test]
+    fn small_craters_are_kept_no_longer_than_large_ones() {
+        let (g, _) = crate::presets::preset("Moon").unwrap().to_graph();
+        let mut inputs = CraterInputs::from_graph(&g);
+        let grid = CubeSphere::new(16);
+        let body_radius = g.f64("body.radius");
+        let cell = grid.delta() * body_radius;
+        let present = g.f64("body.age");
+        let mut rms = |retention: f64, surface: f64| -> f64 {
+            inputs.retention_age = retention;
+            let mut layers = LayerSet::new(grid);
+            layers.surface_age.as_mut_slice().fill(surface as f32);
+            apply(
+                &mut layers,
+                body_radius,
+                cell,
+                4.0 * cell,
+                &inputs,
+                present,
+                None,
+                None,
+                None,
+            );
+            let h = layers.bedrock.as_slice();
+            (h.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / h.len() as f64).sqrt()
+        };
+        let old = rms(present, 0.0);
+        let kept = rms(0.1, 0.0);
+        let young = rms(present, present - 0.1);
+        assert!(kept < 0.5 * old, "{kept} of {old}");
+        assert!((kept / young - 1.0).abs() < 1e-3, "{kept} against {young}");
     }
 }

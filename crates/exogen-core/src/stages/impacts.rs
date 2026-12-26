@@ -11,11 +11,13 @@ use crate::crater::Levelling;
 use crate::crater::morphology::transient_diameter;
 use crate::crater::production::{Oblique, Screen, Target, expected_count_above, poisson};
 use crate::crater::stamp::elliptical_radius;
+use crate::crater::wear::{crest, relief_left, wear_down};
 use crate::crater::{
-    Bombardment, BombardmentParams, CraterRecord, DeepShare, ProfileTable, Scaling, StampParams,
-    Stamper, dimensions, excavated_below, hold_diameter, impact_angle, stamp,
+    Bombardment, BombardmentParams, CraterRecord, DeepShare, Dimensions, ProfileTable, Scaling,
+    StampParams, Stamper, dimensions, excavated_below, hold_diameter, impact_angle, stamp,
+    stamp_compute,
 };
-use crate::fields::LayerSet;
+use crate::fields::{Field, LayerSet};
 use crate::grid::CubeSphere;
 use crate::params::ParamGraph;
 use crate::rng::Rng;
@@ -23,8 +25,9 @@ use crate::units::{
     UNIT_BASIN_FLOOR, UNIT_CRATER_FLOOR, UNIT_DEEP_EJECTA, UNIT_DEEP_FLOOR, UNIT_EJECTA,
     UNIT_LAVA_CRATER_FLOOR, UNIT_LAVA_EJECTA,
 };
+use rayon::prelude::*;
 
-pub const VERSION: u64 = 40;
+pub const VERSION: u64 = 42;
 
 /// Body-level cratering inputs read once from the graph.
 #[derive(Clone, Debug)]
@@ -100,6 +103,32 @@ impl CraterInputs {
             EXCAVATION_DEPTH_FRACTION * transient,
             TRANSIENT_DEPTH_FRACTION * transient,
         )
+    }
+
+    /// The loop's stamp of a crater's shape alone, laid on the ground as it is.
+    fn shape_alone(&self, rec: &CraterRecord) -> StampParams {
+        StampParams {
+            time_gyr: rec.time_gyr as f32,
+            unit_floor: 0,
+            unit_ejecta: 0,
+            azimuth: rec.azimuth,
+            angle: rec.angle,
+            ellipticity: rec.ellipticity,
+            amplitude: 1.0,
+            feature_amplitude: 1.0,
+            replace_floor: false,
+            set_age: false,
+            bury: false,
+            levelling: self.levelling,
+            seed: rec.id,
+            deep: DeepShare::NONE,
+            cavity: (0.0, 0.0),
+            exhume: false,
+            maturity_timescale: self.maturity_timescale,
+            renewal_guard: false,
+            terraced: false,
+            shed: self.shed,
+        }
     }
 }
 
@@ -263,6 +292,43 @@ pub fn wholesale_resurfacing(graph: &ParamGraph) -> bool {
     }
 }
 
+/// Measure how far each crater's rim, where it stands now, rises over its floor on the ground at
+/// this `height`, m, both in their mean, and mark those still recognisable by it. One too small
+/// for the grid to show keeps what its record says.
+pub fn measure(
+    records: &mut [CraterRecord],
+    height: &Field<f32>,
+    scaling: &Scaling,
+    body_radius: f64,
+) {
+    let (grid, height) = (height.grid(), height.as_slice());
+    records.par_chunks_mut(64).for_each(|records| {
+        let mut stamper = Stamper::new(&grid);
+        for rec in records {
+            let dim = dimensions(rec.diameter, scaling);
+            let (from, to) = (0.9 * rec.rim as f64, 1.15 * rec.rim as f64);
+            stamper.gather(&grid, body_radius, rec.center, to * dim.radius);
+            let (mut floor, mut n_floor, mut rim, mut n_rim) = (0.0, 0usize, 0.0, 0usize);
+            for &(idx, r, phi) in &stamper.footprint {
+                let x = elliptical_radius(r, phi, rec.azimuth, rec.ellipticity) / dim.radius;
+                if x < 0.5 {
+                    floor += height[idx] as f64;
+                    n_floor += 1;
+                } else if (from..=to).contains(&x) {
+                    rim += height[idx] as f64;
+                    n_rim += 1;
+                }
+            }
+            if n_floor == 0 || n_rim == 0 {
+                continue;
+            }
+            let relief = rim / n_rim as f64 - floor / n_floor as f64;
+            rec.relief = relief as f32;
+            rec.visible = relief > VISIBLE_RELIEF_FRACTION * (dim.depth + dim.rim_height);
+        }
+    });
+}
+
 pub struct ImpactProcess {
     inputs: CraterInputs,
     grid: CubeSphere,
@@ -271,6 +337,182 @@ pub struct ImpactProcess {
     rng: Rng,
     stamper: Stamper,
     pub records: Vec<CraterRecord>,
+    /// How each of them stands on the loop's ground, once rain has fallen on it (F471).
+    worn: Vec<Option<Worn>>,
+}
+
+/// What the rain on a crater of the loop's has done to it (F471): the wear it has had, 1/m, the
+/// share left of its peak or pit, the sediment laid on its floor, m, its profile over the plain
+/// about it, m, as the law last left it, the point of that its crest lies at, and how its ground
+/// read then.
+#[derive(Clone, Debug)]
+struct Worn {
+    wear: f64,
+    uplift: f64,
+    floor: f64,
+    profile: Vec<f64>,
+    crest: usize,
+    then: Reading,
+}
+
+/// What the cells about a crater show beside its own last profile.
+#[derive(Clone, Debug)]
+struct Reading {
+    /// How much higher the ground stands at each distance, in the mean round it, m.
+    over: Vec<f64>,
+    /// The shares it shows of the profile's sharp edges and of the crater's fresh peak or pit.
+    edges: f64,
+    uplift: f64,
+}
+
+/// A cell of the ground about a crater, as its wear reads it: its index, its area, its distance
+/// from the centre along the crater's own outline, m, the ground's height, m, and the crater's
+/// peak or pit alone at its full height, m.
+struct Place {
+    cell: usize,
+    area: f64,
+    r: f64,
+    height: f64,
+    uplift: f64,
+}
+
+/// The value at `r` of a table of values `step` apart from 0, the last beyond its end.
+fn read(table: &[f64], step: f64, r: f64) -> f64 {
+    let x = (r / step).min((table.len() - 1) as f64);
+    let j = (x as usize).min(table.len() - 2);
+    table[j] + (table[j + 1] - table[j]) * (x - j as f64)
+}
+
+/// The mean round a crater of what `of` finds in each of its `places`, at distances `step` apart,
+/// each read over `reach` m, so that no ring is empty.
+fn around(places: &[Place], (n, step, reach): (usize, f64, f64), of: &[f64]) -> Vec<f64> {
+    let mut rings = vec![(0.0, 0.0); n];
+    for (p, v) in places.iter().zip(of) {
+        let ring = &mut rings[((p.r / step).round() as usize).min(n - 1)];
+        *ring = (ring.0 + p.area * v, ring.1 + p.area);
+    }
+    let near: Vec<f64> = (0..n)
+        .map(|i| (-0.5 * (i as f64 * step / reach).powi(2)).exp())
+        .collect();
+    (0..n)
+        .map(|j| {
+            let (sum, all) = rings
+                .iter()
+                .enumerate()
+                .fold((0.0, 0.0), |(s, a), (i, ring)| {
+                    let w = near[i.abs_diff(j)];
+                    (s + w * ring.0, a + w * ring.1)
+                });
+            if all > 0.0 { sum / all } else { 0.0 }
+        })
+        .collect()
+}
+
+/// The slope of `y` on `x` over some places, each weighed by its area, where `x` varies at all.
+fn slope(points: impl Iterator<Item = (f64, f64, f64)> + Clone) -> Option<f64> {
+    let (area, x, y) = points
+        .clone()
+        .fold((0.0, 0.0, 0.0), |(a, sx, sy), (w, x, y)| {
+            (a + w, sx + w * x, sy + w * y)
+        });
+    let (x0, y0) = (x / area, y / area);
+    let (both, all) = points.fold((0.0, 0.0), |(b, s), (w, x, y)| {
+        (b + w * (x - x0) * (y - y0), s + w * (x - x0) * (x - x0))
+    });
+    (area > 0.0 && all > 0.0).then_some(both / all)
+}
+
+/// Read the ground about a crater against its `own` last profile, whose values lie `step` m
+/// apart. The cells give a mean round it no finer than `reach` m, and the plain about it lies
+/// beyond `edge` m. Also returns the profile as they would give it.
+fn reading(
+    places: &[Place],
+    own: &[f64],
+    (step, reach, edge): (f64, f64, f64),
+) -> (Reading, Vec<f64>) {
+    let across = (own.len(), step, reach);
+    // Its peak or pit, against the level floor it stands on.
+    let raised = places.iter().filter(|p| p.uplift != 0.0);
+    let near = 1.3 * raised.map(|p| p.r).fold(0.0, f64::max);
+    let within = places.iter().filter(|p| p.r <= near);
+    let uplift = slope(within.map(|p| (p.area, p.uplift, p.height))).unwrap_or(0.0);
+    let height: Vec<f64> = places
+        .iter()
+        .map(|p| p.height - uplift * p.uplift)
+        .collect();
+    let shape: Vec<f64> = places.iter().map(|p| read(own, step, p.r)).collect();
+    let (ground, smooth) = (
+        around(places, across, &height),
+        around(places, across, &shape),
+    );
+    // Its edges, by what is left of both once each is smoothed as the cells smooth it.
+    let sharp = places.iter().zip(&shape).zip(&height).map(|((p, own), h)| {
+        let (s, g) = (read(&smooth, step, p.r), read(&ground, step, p.r));
+        (p.area, own - s, h - g)
+    });
+    let edges = slope(sharp).unwrap_or(0.0);
+    let (sum, all) = places
+        .iter()
+        .zip(&height)
+        .filter(|(p, _)| p.r > edge)
+        .fold((0.0, 0.0), |(s, a), (p, h)| (s + p.area * h, a + p.area));
+    let plain = if all > 0.0 { sum / all } else { 0.0 };
+    let over = ground.iter().zip(&smooth).map(|(g, s)| g - plain - s);
+    let now = Reading {
+        over: over.collect(),
+        edges,
+        uplift,
+    };
+    (now, smooth)
+}
+
+impl Worn {
+    /// A crater before any rain, on ground nothing has changed.
+    fn fresh(dim: Dimensions) -> Self {
+        let profile = ProfileTable::new(dim, 0.0).values;
+        Self {
+            wear: 0.0,
+            uplift: 1.0,
+            floor: 0.0,
+            then: Reading {
+                over: vec![0.0; profile.len()],
+                edges: 1.0,
+                uplift: 1.0,
+            },
+            crest: crest(&profile),
+            profile,
+        }
+    }
+
+    /// What is left of the crater's own relief as its ground stands `now`, and of its peak or pit:
+    /// what it was, with what has changed the ground since. A flood or sediment may have filled
+    /// it, a later crater struck its rim, or the ice under it flowed and raised its floor. Its
+    /// inside rises no higher than its rim, its rim and its ejecta never grow, and what else has
+    /// come to stand there is not the crater's: a volcano on its floor is no part of it.
+    ///
+    /// Read from the cells alone, which give its profile no sharper than `smooth`, its rim would
+    /// creep outward at each reading: noise can move it out, and nothing moves it in.
+    fn standing(&self, now: &Reading, smooth: &[f64]) -> (Vec<f64>, f64) {
+        let left = |now: f64, then: f64| {
+            if then > 1e-3 {
+                (now / then).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        };
+        let lost = 1.0 - left(now.edges, self.then.edges);
+        let own = &self.profile;
+        let stands = |j: usize, highest: f64| {
+            let since = now.over[j] - self.then.over[j];
+            let stands = own[j] + since - lost * (own[j] - smooth[j]);
+            stands.clamp(own[j].min(0.0), highest.max(0.0))
+        };
+        let rim = stands(self.crest, own[self.crest]);
+        let profile = (0..own.len())
+            .map(|j| stands(j, if j < self.crest { rim } else { own[j] }))
+            .collect();
+        (profile, self.uplift * left(now.uplift, self.then.uplift))
+    }
 }
 
 impl ImpactProcess {
@@ -288,6 +530,7 @@ impl ImpactProcess {
             d_loop,
             d_max,
             records: Vec::new(),
+            worn: Vec::new(),
         }
     }
 
@@ -298,33 +541,8 @@ impl ImpactProcess {
     /// Measure the relief every emplaced crater still has on the final coarse surface,
     /// mark the recognisable ones, and return the records.
     pub fn into_records(mut self, layers: &LayerSet) -> Vec<CraterRecord> {
-        let height = layers.bedrock.as_slice();
-        for rec in self.records.iter_mut() {
-            let dim = dimensions(rec.diameter, &self.inputs.scaling);
-            self.stamper.gather(
-                &self.grid,
-                self.inputs.body_radius,
-                rec.center,
-                1.15 * dim.radius,
-            );
-            let (mut floor, mut n_floor, mut rim, mut n_rim) = (0.0, 0usize, 0.0, 0usize);
-            for &(idx, r, phi) in &self.stamper.footprint {
-                let x = elliptical_radius(r, phi, rec.azimuth, rec.ellipticity) / dim.radius;
-                if x < 0.5 {
-                    floor += height[idx] as f64;
-                    n_floor += 1;
-                } else if (0.9..=1.15).contains(&x) {
-                    rim += height[idx] as f64;
-                    n_rim += 1;
-                }
-            }
-            if n_floor == 0 || n_rim == 0 {
-                continue;
-            }
-            let relief = rim / n_rim as f64 - floor / n_floor as f64;
-            rec.relief = relief as f32;
-            rec.visible = relief > VISIBLE_RELIEF_FRACTION * (dim.depth + dim.rim_height);
-        }
+        let (scaling, radius) = (&self.inputs.scaling, self.inputs.body_radius);
+        measure(&mut self.records, &layers.bedrock, scaling, radius);
         self.records
     }
 
@@ -394,6 +612,8 @@ impl ImpactProcess {
                         from_loop: true,
                         relief: 0.0,
                         visible: true,
+                        left: 1.0,
+                        rim: 1.0,
                         on_lava: false,
                         id: (bin << 32) | (stream << 28) | j,
                     });
@@ -447,26 +667,15 @@ impl ImpactProcess {
             rec.on_lava = target_is_lava(layers, &self.grid, rec.center);
             let table = ProfileTable::new(dim, 0.0);
             let params = StampParams {
-                time_gyr: rec.time_gyr as f32,
                 unit_floor: floor_unit(dim.class, deep.floor > 0.0, rec.on_lava),
                 unit_ejecta: ejecta_unit(deep.ejecta > 0.0, rec.on_lava),
-                azimuth: rec.azimuth,
-                angle: rec.angle,
-                ellipticity: rec.ellipticity,
-                amplitude: 1.0,
-                feature_amplitude: 1.0,
                 replace_floor: true,
                 set_age: true,
                 bury: true,
-                levelling: inp.levelling,
-                seed: rec.id,
                 deep,
                 cavity: inp.cavity(rec.diameter),
-                exhume: false,
-                maturity_timescale: inp.maturity_timescale,
                 renewal_guard: true,
-                terraced: false,
-                shed: inp.shed,
+                ..inp.shape_alone(&rec)
             };
             stamp(
                 layers,
@@ -527,6 +736,101 @@ impl ImpactProcess {
         self.records.push(rec);
     }
 
+    /// F471: wear the craters on the loop's ground by the rain that has fallen on them since it
+    /// last did. The loop's rivers run on what whole catchments shed. In a dry climate that is
+    /// nothing, though rain falls on a crater's walls and runs down them. The law works on what is
+    /// left of the crater's own relief on the ground as it stands, and on its peak or pit alone.
+    pub fn weather(&mut self, layers: &mut LayerSet, rain: &super::rain::Record) {
+        let radius = self.inputs.body_radius;
+        let cell = self.grid.delta() * radius;
+        self.worn.resize(self.records.len(), None);
+        for (rec, worn) in self.records.iter_mut().zip(&mut self.worn) {
+            if crate::stages::mega::is_mega(rec.diameter, radius) {
+                continue;
+            }
+            let dim = dimensions(rec.diameter, &self.inputs.scaling);
+            let wear = rain.wear(&self.grid, rec.center, dim.radius / radius, rec.time_gyr);
+            if wear <= worn.as_ref().map_or(0.0, |w| w.wear) {
+                continue;
+            }
+            let worn = worn.get_or_insert_with(|| Worn::fresh(dim));
+            // Its peak or pit alone, at its full height, over each cell.
+            let mut level = ProfileTable::new(dim, 0.0);
+            level.values.iter_mut().for_each(|v| *v = 0.0);
+            level.fine = 0.0;
+            let params = self.inputs.shape_alone(rec);
+            let stamper = &mut self.stamper;
+            let (c, g) = (rec.center, &self.grid);
+            let alone = stamp_compute(layers, g, radius, c, &level, &params, stamper);
+            let out = crate::crater::stamp::own_radii(&stamper.footprint, &dim, &params);
+            let (bed, loose) = (
+                layers.bedrock.as_mut_slice(),
+                layers.regolith.as_mut_slice(),
+            );
+            let mut places: Vec<Place> = alone
+                .cells
+                .iter()
+                .zip(out)
+                .map(|(a, r)| {
+                    let k = a.idx as usize;
+                    Place {
+                        cell: k,
+                        area: g.cell_area(g.cell(k)),
+                        r,
+                        height: bed[k] as f64 + loose[k] as f64,
+                        uplift: (a.bedrock - bed[k]) as f64,
+                    }
+                })
+                .collect();
+            let step = level.step;
+            let edge = 0.8 * dim.ejecta_radius;
+            if places.iter().all(|p| p.r <= edge) {
+                continue;
+            }
+            let across = (step, (0.6 * cell).max(step), edge);
+            let (now, smooth) = reading(&places, &worn.profile, across);
+            let (before, there) = worn.standing(&now, &smooth);
+            let wall = dim.radius - dim.floor_radius;
+            let more = wear - worn.wear;
+            let slopes = wear_down(before.clone(), worn.crest, step, wall, more);
+            let (after, laid) = (slopes.height, slopes.laid);
+            let cut: Vec<f64> = (0..before.len())
+                .map(|j| before[j] - (after[j] - laid[j]))
+                .collect();
+            // What the walls lose inside the crest is what the floor gets, by the cells' own
+            // ground.
+            let (lost, given) = places.iter().fold((0.0, 0.0), |(l, g), p| {
+                let (shed, laid) = (read(&slopes.shed, step, p.r), read(&laid, step, p.r));
+                (l + p.area * shed, g + p.area * laid)
+            });
+            let share = if given > 0.0 {
+                (lost / given).clamp(0.5, 2.0)
+            } else {
+                1.0
+            };
+            worn.floor += laid[0] * share;
+            let (height, length) = dim.uplift();
+            let left = if height > 0.0 {
+                let own = relief_left(height, length, wear);
+                ((own - worn.floor) / height).clamp(0.0, there)
+            } else {
+                0.0
+            };
+            for p in &mut places {
+                let k = p.cell;
+                bed[k] -= (read(&cut, step, p.r) + (there - left) * p.uplift) as f32;
+                loose[k] += (read(&laid, step, p.r) * share) as f32;
+                p.height = bed[k] as f64 + loose[k] as f64;
+            }
+            rec.rim = ProfileTable::new(dim, 0.0).rim_of(&after, slopes.crest) as f32;
+            worn.then = reading(&places, &after, across).0;
+            worn.uplift = left;
+            worn.wear = wear;
+            worn.profile = after;
+            worn.crest = slopes.crest;
+        }
+    }
+
     /// Sample and emplace a step's craters.
     pub fn step(&mut self, layers: &mut LayerSet, t_start: f64, t_end: f64, _step_index: u64) {
         for rec in self.sample(t_start, t_end) {
@@ -540,6 +844,400 @@ mod tests {
     use super::*;
     use crate::presets::preset;
     use crate::stages::primordial_crust::PrimordialCrust;
+
+    /// A crater 100 km wide on a small body, whose cells it spans many of: the ground about it by
+    /// its cells' distances from its centre, in its radii.
+    struct Target {
+        graph: ParamGraph,
+        grid: CubeSphere,
+        center: [f64; 3],
+        ground: Vec<(usize, f64)>,
+    }
+
+    impl Target {
+        const DIAMETER: f64 = 100e3;
+
+        fn new(face: u32, center: [f64; 3]) -> Self {
+            let (graph, _) = preset("Enceladus").unwrap().to_graph();
+            let grid = CubeSphere::new(face);
+            let center = crate::geom::normalize(center);
+            let radius = graph.f64("body.radius");
+            let ground = (0..grid.cell_count())
+                .map(|k| {
+                    let d = grid.center(grid.cell(k));
+                    let r = crate::geom::angle_between(d, center) * radius;
+                    (k, r / (0.5 * Self::DIAMETER))
+                })
+                .collect();
+            Self {
+                graph,
+                grid,
+                center,
+                ground,
+            }
+        }
+
+        fn scaling(&self) -> Scaling {
+            CraterInputs::from_graph(&self.graph).scaling
+        }
+
+        fn struck(&self) -> (ImpactProcess, LayerSet) {
+            let mut impacts = ImpactProcess::new(&self.graph, self.grid);
+            let mut layers = LayerSet::new(self.grid);
+            let rec = CraterRecord {
+                center: self.center,
+                diameter: Self::DIAMETER,
+                time_gyr: 1.0,
+                azimuth: 0.0,
+                angle: std::f64::consts::FRAC_PI_2,
+                ellipticity: 1.0,
+                class: impacts.inputs.scaling.classify(Self::DIAMETER),
+                from_loop: true,
+                relief: 0.0,
+                visible: true,
+                left: 1.0,
+                rim: 1.0,
+                on_lava: false,
+                id: 5,
+            };
+            impacts.apply(&mut layers, rec);
+            (impacts, layers)
+        }
+
+        /// Its ground changed by `start`, and what a wear of `rate`, 1/m, in so many `parts`
+        /// makes of it.
+        fn rained(
+            &self,
+            start: impl Fn(usize, f64, f32) -> f32,
+            parts: usize,
+            rate: f32,
+        ) -> (
+            ImpactProcess,
+            LayerSet,
+            LayerSet,
+            crate::stages::rain::Record,
+        ) {
+            let (mut impacts, mut layers) = self.struck();
+            for &(k, x) in &self.ground {
+                let h = &mut layers.bedrock.as_mut_slice()[k];
+                *h = start(k, x, *h);
+            }
+            let before = layers.clone();
+            let mut rain = crate::stages::rain::Record::default();
+            for i in 0..parts {
+                let t = 2.0 + i as f64 / parts as f64;
+                let rate = vec![rate; self.grid.cell_count()];
+                rain.rained((t, t + 1.0 / parts as f64), 1, &rate);
+                impacts.weather(&mut layers, &rain);
+            }
+            (impacts, before, layers, rain)
+        }
+
+        fn height(l: &LayerSet, k: usize) -> f64 {
+            l.bedrock.as_slice()[k] as f64 + l.regolith.as_slice()[k] as f64
+        }
+
+        /// The ground's mean height between two distances from its centre.
+        fn mean(&self, l: &LayerSet, from: f64, to: f64) -> f64 {
+            let within = self.ground.iter().filter(|c| (from..to).contains(&c.1));
+            let (sum, all) = within.fold((0.0, 0.0), |(s, a), c| {
+                let w = self.grid.cell_area(self.grid.cell(c.0));
+                (s + w * Self::height(l, c.0), a + w)
+            });
+            sum / all
+        }
+
+        /// Between its pit and its wall, for its own relief alone.
+        fn relief(&self, l: &LayerSet) -> f64 {
+            self.mean(l, 0.9, 1.15) - self.mean(l, 0.4, 0.55)
+        }
+
+        /// How far its ground lies, in the mean, m, from the crater as the stamp draws it once
+        /// worn by so much, on its walls and beyond them.
+        fn astray(&self, l: &LayerSet, wear: f64) -> f64 {
+            let (impacts, _) = self.struck();
+            let (inputs, rec) = (&impacts.inputs, &impacts.records[0]);
+            let table = ProfileTable::new(dimensions(Self::DIAMETER, &inputs.scaling), 0.0);
+            let mut drawn = LayerSet::new(self.grid);
+            stamp(
+                &mut drawn,
+                &self.grid,
+                inputs.body_radius,
+                self.center,
+                &table.worn(wear, 1.0),
+                &inputs.shape_alone(rec),
+                &mut Stamper::new(&self.grid),
+            );
+            let within = self.ground.iter().filter(|c| (0.6..2.0).contains(&c.1));
+            let (sum, all) = within.fold((0.0, 0.0), |(s, a), c| {
+                (
+                    s + (Self::height(l, c.0) - Self::height(&drawn, c.0)).abs(),
+                    a + 1.0,
+                )
+            });
+            sum / all
+        }
+
+        /// The highest ground about its middle.
+        fn highest(&self, l: &LayerSet) -> f64 {
+            let within = self.ground.iter().filter(|c| c.1 < 0.6);
+            within
+                .map(|c| Self::height(l, c.0))
+                .fold(f64::MIN, f64::max)
+        }
+    }
+
+    /// F471: a crater on the loop's ground comes down by the rain on it as the law has it, however
+    /// the rain is split between steps, wherever it lies on the cube and however fine its cells.
+    /// What its walls lose stays inside it, as loose ground, and its peak goes with it.
+    #[test]
+    fn the_loop_s_craters_wear_by_the_rain_on_them() {
+        let whole = |_: usize, _: f64, h: f32| h;
+        let middle = Target::new(96, [1.0, 0.1, 0.05]);
+        let (mut impacts, fresh, mut once, rain) = middle.rained(whole, 1, 0.005);
+        // The law's own profile, read over the same rings.
+        let dim = dimensions(Target::DIAMETER, &impacts.inputs.scaling);
+        let rings = |table: &ProfileTable| {
+            let ring = |from: f64, to: f64| {
+                let at = |i: usize| dim.radius * (from + (to - from) * (i as f64 + 0.5) / 64.0);
+                let (sum, all) = (0..64).fold((0.0, 0.0), |(s, a), i| {
+                    (s + at(i) * table.height(at(i)), a + at(i))
+                });
+                sum / all
+            };
+            ring(0.9, 1.15) - ring(0.4, 0.55)
+        };
+        let table = ProfileTable::new(dim, 0.0);
+        let law = rings(&table.worn(0.005, 1.0)) / rings(&table);
+        // At the middle of a face, across the edge between two, about the corner of three, and on
+        // cells half as wide again and three quarters as wide.
+        for (face, at) in [
+            (96, [1.0, 0.1, 0.05]),
+            (96, [1.0, 1.0, 0.2]),
+            (96, [1.0, 1.0, 1.0]),
+            (64, [1.0, 0.1, 0.05]),
+            (128, [1.0, 0.1, 0.05]),
+        ] {
+            let target = Target::new(face, at);
+            let (left, astray): (Vec<f64>, Vec<f64>) = [1, 3, 12, 48]
+                .into_iter()
+                .map(|parts| {
+                    let (_, fresh, after, _) = target.rained(whole, parts, 0.005);
+                    (
+                        target.relief(&after) / target.relief(&fresh),
+                        target.astray(&after, 0.005) / dim.depth,
+                    )
+                })
+                .unzip();
+            println!(
+                "{left:.3?} for {law:.3}, {astray:.4?} of its depth astray: {face} cells, {at:?}"
+            );
+            assert!(
+                left.iter().all(|l| (l - law).abs() < 0.03),
+                "{left:?} for {law}: {face} cells, {at:?}"
+            );
+            // Nothing adds up from step to step.
+            assert!(
+                (left[3] - left[1]).abs() < 0.006,
+                "{left:?}: {face} cells, {at:?}"
+            );
+            // It wears along its own outline. Worn in circles it lies 1.5% or more of its depth
+            // off, and most of what is left here is the texture that the loop leaves as it was.
+            assert!(
+                astray.iter().all(|&a| a < 0.0138),
+                "{astray:?}: {face} cells, {at:?}"
+            );
+        }
+        // Worn far past where its rim first stood, in one step or in many, its floor comes to lie as
+        // deep as the law has it, and level: it gets what its walls lost while they stood inside the
+        // crest, and not what went the other way before the crest came past.
+        for wear in [0.02, 0.06] {
+            let law = table.worn(wear as f64, 1.0).values[0];
+            for parts in [1, 4, 30] {
+                let (impacts, _, after, _) = middle.rained(whole, parts, wear);
+                // Its crest has gone back with its walls. The next rain starts from there.
+                let worn = impacts.worn[0].as_ref().unwrap();
+                let (c, h) = (worn.crest, &worn.profile);
+                assert!(c > crest(&table.values), "{c}");
+                assert!(
+                    h[c] >= h[c - 1] && h[c] >= h[c + 1],
+                    "{:?}",
+                    &h[c - 1..c + 2]
+                );
+                let [centre, floor] =
+                    [(0.0, 0.3), (0.6, 0.85)].map(|(a, b)| middle.mean(&after, a, b));
+                println!(
+                    "its floor {centre:.0} to {floor:.0} m, by the law {law:.0}, in {parts} steps"
+                );
+                assert!((floor - law).abs() < 0.025 * dim.depth, "{floor} for {law}");
+                assert!(
+                    (floor - centre).abs() < 0.02 * dim.depth,
+                    "{centre} {floor}"
+                );
+            }
+        }
+        // What its walls lose lies inside its crest, as loose ground.
+        let loose = |l: &LayerSet| {
+            let r = l.regolith.as_slice();
+            assert!(r.iter().all(|&r| r >= 0.0));
+            let within = middle.ground.iter().filter(|c| c.1 < 0.6);
+            within.map(|c| r[c.0] as f64).sum::<f64>()
+        };
+        assert!(loose(&once) > 100.0 && loose(&fresh) == 0.0);
+        let moved = middle.mean(&once, 0.0, 1.0) - middle.mean(&fresh, 0.0, 1.0);
+        let depth = middle.mean(&fresh, 0.9, 1.0) - middle.mean(&fresh, 0.0, 0.6);
+        assert!(moved.abs() < 0.1 * depth, "{moved} of {depth}");
+        let (before, after) = (middle.highest(&fresh), middle.highest(&once));
+        println!("its highest inside {before:.0} m before and {after:.0} after");
+        assert!(after < 0.5 * before.max(1.0));
+        // Its peak comes down alike however the rain is split.
+        let peak = |parts: usize| {
+            let (_, _, after, _) = middle.rained(whole, parts, 0.0004);
+            middle.highest(&after) - middle.mean(&after, 0.6, 0.7)
+        };
+        let (one, twelve) = (peak(1), peak(12));
+        println!("its highest over its floor {one:.0} m after one step, {twelve:.0} after twelve");
+        assert!(
+            one > 200.0 && (twelve / one - 1.0).abs() < 0.1,
+            "{one} {twelve}"
+        );
+        // Once more over the same rain, nothing moves.
+        let before = once.bedrock.as_slice().to_vec();
+        impacts.weather(&mut once, &rain);
+        assert_eq!(before, once.bedrock.as_slice());
+    }
+
+    /// A crater whose floor the ice has let rise wears as it stands, and its floor never comes to
+    /// stand over its rim. A lower one wears the more slowly. Where a later flood has levelled
+    /// one, there is nothing left to wear. A volcano that has grown over its floor and wall is
+    /// not its own, and stands as it did.
+    #[test]
+    fn the_loop_s_craters_wear_as_they_stand() {
+        let target = Target::new(96, [1.0, 0.1, 0.05]);
+        let risen = |_: usize, x: f64, h: f32| {
+            if x < 0.8 { h.max(1_000.0) } else { h.max(0.0) }
+        };
+        let (_, before, after, _) = target.rained(risen, 4, 0.01);
+        let rim = target.mean(&after, 0.9, 1.3);
+        let (was, floor) = (
+            target.mean(&before, 0.0, 0.7),
+            target.mean(&after, 0.0, 0.7),
+        );
+        println!("a risen floor from {was:.0} to {floor:.0} m, its rim at {rim:.0}");
+        assert!(floor < was + 0.1 * rim.abs().max(100.0));
+        // At a tenth of its height it loses far less of itself.
+        let kept = |share: f32| {
+            let (_, before, after, _) = target.rained(|_, _, h| share * h, 1, 0.005);
+            target.relief(&after) / target.relief(&before)
+        };
+        let (low, high) = (kept(0.1), kept(1.0));
+        println!("a crater a tenth as high keeps {low:.2} where it keeps {high:.2}");
+        assert!(low > high + 0.15, "{low} against {high}");
+        // A volcano over its floor and wall, 12 km high, loses little more than the bare ground
+        // there does.
+        let (east, north) = crate::geom::local_basis(target.center);
+        let radius = target.graph.f64("body.radius");
+        let side = crate::geom::offset(target.center, east, north, 35e3 / radius, 1.0);
+        let cone = |k: usize| {
+            let d = target.grid.center(target.grid.cell(k));
+            let r = crate::geom::angle_between(d, side) * radius / 45e3;
+            (12e3 * (1.0 - r).max(0.0)) as f32
+        };
+        let lost = |start: &dyn Fn(usize, f64, f32) -> f32| -> Vec<f64> {
+            let (_, before, after, _) = target.rained(start, 12, 0.005);
+            let of = |k: usize| Target::height(&before, k) - Target::height(&after, k);
+            (0..target.grid.cell_count()).map(of).collect()
+        };
+        let bare = lost(&|_, _, h| h);
+        let under = lost(&|k, _, h| h + cone(k));
+        let worst = (0..bare.len())
+            .map(|k| under[k] - bare[k].max(0.0))
+            .fold(f64::MIN, f64::max);
+        println!("a volcano on it loses at most {worst:.0} m more than its ground alone");
+        assert!(worst < 1_000.0, "{worst} m");
+        // Under a level plain its old rim does not come back.
+        let (_, _, after, _) = target.rained(|_, _, _| 3_000.0, 12, 0.005);
+        let within = target.ground.iter().filter(|c| c.1 < 1.5);
+        let off = within
+            .map(|c| (Target::height(&after, c.0) - 3_000.0).abs())
+            .fold(0.0, f64::max);
+        println!("a levelled one moves by {off:.0} m at most");
+        assert!(
+            off < 0.02 * dimensions(Target::DIAMETER, &target.scaling()).depth,
+            "{off} m"
+        );
+    }
+
+    /// Since a crater last wore, lava has filled it to overflowing and half its rim has gone. What is
+    /// left of it reaches its rim as that stands now and no higher, and its ejecta have not grown.
+    #[test]
+    fn a_filled_crater_reaches_its_rim_as_it_stands() {
+        let target = Target::new(16, [1.0, 0.1, 0.05]);
+        let worn = Worn::fresh(dimensions(Target::DIAMETER, &target.scaling()));
+        let own = &worn.profile;
+        let rim = 0.5 * own[worn.crest];
+        let changed = |j: usize| if j == worn.crest { -rim } else { 50e3 };
+        let now = Reading {
+            over: (0..own.len()).map(changed).collect(),
+            edges: 1.0,
+            uplift: 1.0,
+        };
+        let (left, _) = worn.standing(&now, own);
+        for (j, h) in left.iter().enumerate() {
+            let most = if j > worn.crest { own[j] } else { rim };
+            assert!((h - most).abs() < 1e-6, "{j}: {h} for {most}");
+        }
+    }
+
+    /// A crater's record says how it stands on the ground it is measured on: whole when fresh, and no
+    /// longer recognisable once something has filled it, whatever it was drawn with. One the grid
+    /// cannot show keeps its record.
+    #[test]
+    fn a_crater_s_record_says_how_it_stands() {
+        let target = Target::new(96, [1.0, 0.1, 0.05]);
+        let (impacts, mut layers) = target.struck();
+        let scaling = target.scaling();
+        let radius = impacts.inputs.body_radius;
+        let small = CraterRecord {
+            diameter: 500.0,
+            relief: 123.0,
+            ..impacts.records[0].clone()
+        };
+        let mut records = vec![impacts.records[0].clone(), small];
+        let fresh = dimensions(Target::DIAMETER, &scaling);
+        let fresh = fresh.depth + fresh.rim_height;
+        measure(&mut records, &layers.height(), &scaling, radius);
+        assert!(records[0].visible && records[0].relief as f64 > 0.5 * fresh);
+        assert!(records[1].visible && records[1].relief == 123.0);
+        // Sand, sediment or ice in it, up to a tenth of its relief under its rim.
+        let rim = target.mean(&layers, 0.9, 1.15);
+        for &(k, x) in target.ground.iter().filter(|c| c.1 < 0.8) {
+            let up = rim - 0.1 * fresh - Target::height(&layers, k);
+            layers.regolith.as_mut_slice()[k] += if x < 0.8 { up.max(0.0) } else { 0.0 } as f32;
+        }
+        measure(&mut records, &layers.height(), &scaling, radius);
+        assert!(!records[0].visible && (records[0].relief as f64) < 0.12 * fresh);
+        assert_eq!(records[0].left, 1.0);
+        // Rain wears the walls of others back, at last well past where their rims first stood. They
+        // are measured where they stand now, and are craters still.
+        let table = ProfileTable::new(dimensions(Target::DIAMETER, &scaling), 0.0);
+        let mut before = 1.0;
+        for (wear, seen) in [(0.0004, true), (0.005, true), (0.02, true), (0.06, false)] {
+            let (impacts, _, after, _) = target.rained(|_, _, h| h, 1, wear);
+            let mut worn = impacts.records.clone();
+            measure(&mut worn, &after.height(), &scaling, radius);
+            let (rec, law) = (&worn[0], table.worn(wear as f64, 1.0).measured_depth());
+            println!(
+                "its rim at {:.2} radii, standing {:.0} m over its floor where the law has {law:.0} of {fresh:.0}",
+                rec.rim, rec.relief
+            );
+            assert!(rec.rim >= before && rec.visible == seen, "{wear}: {rec:?}");
+            let share = rec.relief as f64 / law;
+            assert!((0.65..1.05).contains(&share), "{wear}: {share}");
+            before = rec.rim;
+        }
+        assert!(before > 1.5, "{before}");
+    }
 
     /// F215, F216: a crater brings up the deep bedrock by the share of its excavation cavity
     /// below it, none until it reaches it, and shows it in its floor by the share of its

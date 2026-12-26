@@ -93,8 +93,9 @@ pub struct Basin<'a> {
     pub inflow: f64,
     /// What survives from the impact to the present of a relief, m, at a wavelength, m,
     /// for the graben's own relaxation: the share the flow leaves, no more than the lid's
-    /// strength holds up (F195).
-    pub relief: &'a (dyn Fn(f64, f64) -> f64 + Sync),
+    /// strength holds up (F195); and what rain and sediment have left of it at its place
+    /// (F471, F472).
+    pub relief: &'a (dyn Fn(f64, f64, [f64; 3]) -> f64 + Sync),
     /// The share of a graben of a width, m, that no later crater as wide has struck out
     /// (F97).
     pub survives: &'a (dyn Fn(f64) -> f64 + Sync),
@@ -162,7 +163,10 @@ pub fn ring_system(
                 let arc_width = width * rng.range(id, 3, 0.8, 1.2);
                 // The relief the arc was born with, and what its relaxation has left of
                 // it since, at the wavelength of its trough or ridge.
-                let arc_depth = (basin.relief)(depth * rng.range(id, 4, 0.6, 1.4), 2.0 * arc_width);
+                let middle = (along + 0.5 * length) / circumference * tau;
+                let place = offset(basin.center, east, north, theta, middle);
+                let born = depth * rng.range(id, 4, 0.6, 1.4);
+                let arc_depth = (basin.relief)(born, 2.0 * arc_width, place);
                 let pieces = ((length / (RING_SURVIVAL_PIECE * width)).ceil() as usize).max(1);
                 let mut first: Option<usize> = None;
                 for k in 0..=pieces {
@@ -344,6 +348,7 @@ pub fn system_compute(
         .collect();
     cells.sort_by_key(|w| w.idx);
     StampOutput {
+        laid: None,
         deposit: None,
         cells,
         composition: None,
@@ -373,7 +378,7 @@ mod tests {
     fn basin<'a>(
         diameter: f64,
         lithosphere: f64,
-        relief: &'a (dyn Fn(f64, f64) -> f64 + Sync),
+        relief: &'a (dyn Fn(f64, f64, [f64; 3]) -> f64 + Sync),
     ) -> Basin<'a> {
         Basin {
             center: [0.0, 0.0, 1.0],
@@ -392,7 +397,7 @@ mod tests {
         // F97: a ring system whose graben a fifth survive keeps about a fifth of their
         // length, in stretches, and one untouched keeps all of it.
         let scaling = callisto();
-        let kept = |r: f64, _: f64| r;
+        let kept = |r: f64, _: f64, _: [f64; 3]| r;
         let length = |survival: f64| -> f64 {
             let survives = move |_: f64| survival;
             let b = Basin {
@@ -426,7 +431,7 @@ mod tests {
 
     #[test]
     fn a_thick_lithosphere_holds_and_a_thin_one_breaks_into_rings() {
-        let keep = |r: f64, _: f64| r;
+        let keep = |r: f64, _: f64, _: [f64; 3]| r;
         let s = callisto();
         let r = 2_410e3;
         // A 1,000 km basin, Valhalla's size, on a lithosphere of 19 km: an annulus of graben from
@@ -457,7 +462,7 @@ mod tests {
 
     #[test]
     fn graben_widen_apart_and_shallow_outward() {
-        let keep = |r: f64, _: f64| r;
+        let keep = |r: f64, _: f64, _: [f64; 3]| r;
         let v = ring_system(&basin(1_000e3, 19e3, &keep), &callisto(), 2_410e3, 2e3).unwrap();
         let near = |f: &Trough| angle_between([0.0, 0.0, 1.0], f.points[0]) * 2_410e3;
         let inner: Vec<&Trough> = v
@@ -487,7 +492,7 @@ mod tests {
         // Tyre's and Callanish's graben are 0.06 and 0.055 of the depth their faults meet at,
         // Valhalla's outer graben 0.05 to 0.07 of its lithosphere (Singer et al. 2023): the
         // strain each takes up, its depth over its spacing, about a percent.
-        let keep = |r: f64, _: f64| r;
+        let keep = |r: f64, _: f64, _: [f64; 3]| r;
         for (diameter, lithosphere) in [(1_000e3, 19e3), (1_217e3, 63e3)] {
             let v = ring_system(
                 &basin(diameter, lithosphere, &keep),
@@ -516,8 +521,8 @@ mod tests {
     fn each_arc_keeps_what_its_relaxation_leaves() {
         // Every arc, graben or ridge, stands by what its own relaxation leaves of the relief
         // it was born with, at its own wavelength.
-        let keep = |r: f64, _: f64| r;
-        let half = |r: f64, l: f64| if l > 0.0 { 0.5 * r } else { r };
+        let keep = |r: f64, _: f64, _: [f64; 3]| r;
+        let half = |r: f64, l: f64, _: [f64; 3]| if l > 0.0 { 0.5 * r } else { r };
         let s = callisto();
         let whole = ring_system(&basin(1_000e3, 19e3, &keep), &s, 2_410e3, 2e3).unwrap();
         let halved = ring_system(&basin(1_000e3, 19e3, &half), &s, 2_410e3, 2e3).unwrap();

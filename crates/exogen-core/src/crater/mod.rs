@@ -7,6 +7,7 @@ pub mod curtain;
 pub mod morphology;
 pub mod production;
 pub mod stamp;
+pub mod wear;
 
 pub use curtain::{Curtain, Rays};
 pub use morphology::{
@@ -39,12 +40,18 @@ pub struct CraterRecord {
     pub class: CraterClass,
     /// True for craters emplaced inside the coarse loop.
     pub from_loop: bool,
-    /// Rim-to-floor relief left on the coarse surface at the end of the loop, metres;
-    /// the fresh relief for replayed craters.
+    /// How far its rim stands over its floor, both in their mean, m: on the coarse surface at
+    /// the end of the loop, and in the finish on the finished ground, once rivers, ice and the
+    /// wind have been over it.
     pub relief: f32,
-    /// Whether the crater is still recognisable: residual relief above a fraction of the
-    /// fresh relief.
+    /// Whether it is still recognisable: that relief above a fraction of its fresh one.
     pub visible: bool,
+    /// The share of its fresh relief the finish drew it with: what the rain on its walls and the
+    /// sediment about it had left it (F471, F472).
+    pub left: f32,
+    /// How far out its rim stands now, in the radius it formed with: rain wears its walls back
+    /// (F471).
+    pub rim: f32,
     /// Formed in lava plains, so its floor and ejecta are made of them.
     pub on_lava: bool,
     pub id: u64,

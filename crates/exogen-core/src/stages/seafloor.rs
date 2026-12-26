@@ -229,7 +229,7 @@ impl<'a> KeptOff<'a> {
 const STEP_DETOUR: f64 = 1.082_392_2;
 
 /// The cells about a cell the load spreads to.
-const AROUND: [(i32, i32); 8] = [
+pub(crate) const AROUND: [(i32, i32); 8] = [
     (1, 0),
     (-1, 0),
     (0, 1),

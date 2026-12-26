@@ -527,8 +527,8 @@ impl Load {
 /// How one step went.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Tally {
-    /// Sweeps over the sphere, all classes together.
-    pub sweeps: usize,
+    /// Sweeps over the sphere, by class.
+    pub sweeps: [usize; CLASSES],
     /// Most of a class's mass that can still lie in the wrong place, as a share of it.
     pub short: f64,
     /// kg carried across the sides of cells, by class, counting every crossing.
@@ -833,7 +833,7 @@ impl Winds {
                 let level = bed[k] / (bed[k] + others(&start, class, k));
                 *l += SANDBLASTING * self.moving[m][k] as f64 * level;
             });
-            tally.sweeps += sweeps;
+            tally.sweeps[class] = sweeps;
             tally.short = tally.short.max(short);
             tally.crossed[class] = dt
                 * det_sum(n, |k| {
@@ -881,7 +881,7 @@ impl Winds {
                 [bed, all[k] - bed, up, down]
             })
             .collect();
-        tally.sweeps += sweeps;
+        tally.sweeps[DUST] = sweeps;
         tally.short = tally.short.max(short);
         tally.crossed[DUST] = dt * det_sum(n, |k| levels[k] * law.leaves(k) * self.mesh.area(k));
         tally.raised = det_sum(n, |k| next[k][2] * self.mesh.area(k));
@@ -1033,6 +1033,24 @@ impl Law for Sands {
 
     fn level(c: &Sandy, arrives: f64) -> f64 {
         c.level(c.rest(c.start + arrives / c.each))
+    }
+
+    /// Sand fills a hollow up to where the wind finds it for next to no more level, and beyond that
+    /// for far more. A line drawn on one side of that bend misses all that lies on the other. Where
+    /// the cells about it send most of its sand back, a sweep that went by it filled the hollow, the
+    /// next one emptied it, and so on without end (M127). From the bend itself both sides show.
+    fn next(c: &Sandy, was: f64, arrives: f64) -> f64 {
+        let next = Self::level(c, arrives);
+        let from = c.brim.from - c.other;
+        if c.brim.over <= 0.0 || from <= 0.0 {
+            return next;
+        }
+        let bend = c.level(from);
+        if was != bend && (was < bend) != (next < bend) {
+            bend
+        } else {
+            next
+        }
     }
 
     fn keeps(c: &Sandy, level: f64) -> (f64, f64) {
@@ -1945,7 +1963,7 @@ pub(crate) mod tests {
             sound(&load);
             unchanged(start, load.total(winds.mesh()));
             println!(
-                "{each} m: {} sweeps, {:.1e} short",
+                "{each} m: {:?} sweeps, {:.1e} short",
                 swept.sweeps, swept.short
             );
             let (mut depth, mut room, mut most, mut cells) = (0.0, 0.0, 0.0f64, 0);
@@ -2274,6 +2292,60 @@ pub(crate) mod tests {
                 Ladder::new(f, 1).settle((&rate, &[]), &Sands { cells }, (60, 1e-4));
             println!("{rounds} rounds, {short:.1e} short");
             assert!(short <= 1e-4 && rounds < 15, "{net}: {rounds} {short}");
+        }
+    }
+
+    /// F469. A hollow gets most of its sand back from the cell beside it, and holds nearly as much
+    /// as it takes for the wind to find it. It settles as soon as one with less or more. On Mars one
+    /// such hollow kept the whole search from ending (M127).
+    #[test]
+    fn a_hollow_about_to_show_its_sand_settles() {
+        let f = 16u32;
+        let n = CubeSphere::new(f).cell_count();
+        let k = (5 * f + 7) as usize;
+        let brim = |from: f64, to: f64, under: f64, over: f64| Brim {
+            from,
+            to,
+            under,
+            over,
+            heap: 4e5,
+        };
+        let each = 1.4e-6;
+        for back in [0.9f32, 0.97, 0.99] {
+            for feed in (6..16).map(|tenths| 0.1 * tenths as f64) {
+                let mut rate = vec![[1e-6f32; 4]; n];
+                rate[k] = [0.24, 1e-6, 1e-6, 1e-6];
+                rate[k + 1] = [24.0 * (1.0 - back), 1e-6, 24.0 * back, 1e-6];
+                let cells = rate.iter().enumerate().map(|(c, rate)| Sandy {
+                    start: if c == k {
+                        feed * 0.24 * (1.0 - back as f64) / each
+                    } else {
+                        0.01
+                    },
+                    other: 5.0,
+                    cover: 6.0,
+                    reach: rate.iter().map(|&r| r as f64).sum::<f64>() / each,
+                    each,
+                    brim: if c == k {
+                        brim(6300.0, 9000.0, 0.997, 0.34)
+                    } else {
+                        brim(0.0, 0.0, 1.0, 0.0)
+                    },
+                });
+                let law = Sands {
+                    cells: cells.collect(),
+                };
+                let (levels, rounds, short) =
+                    Ladder::new(f, 1).settle((&rate, &[]), &law, (100, 1e-9));
+                println!(
+                    "{back} back, {feed:.1} of what it could pass on: level {:.4} after {rounds} rounds, {short:.1e} short",
+                    levels[k]
+                );
+                assert!(
+                    short <= 1e-9 && rounds < 10,
+                    "{back} {feed}: {rounds} {short}"
+                );
+            }
         }
     }
 

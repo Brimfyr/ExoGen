@@ -319,11 +319,14 @@ pub struct ParameterInfo {
 pub struct CraterInfo {
     pub lat_deg: f64,
     pub lon_deg: f64,
+    /// Rim to rim as it formed.
     pub diameter_km: f64,
+    /// And now: rain wears its walls back.
+    pub present_diameter_km: f64,
     pub age_gyr: f64,
     pub class: String,
     pub impact_angle_deg: f64,
-    /// Rim-to-floor relief left at the end of the coarse loop for loop craters, metres.
+    /// How far its rim stands over its floor on the finished ground, both in their mean, m.
     pub relief_m: f64,
     /// Whether the crater is still recognisable on the surface.
     pub visible: bool,
@@ -2576,6 +2579,7 @@ pub fn export(
                     lat_deg: lat.to_degrees(),
                     lon_deg: lon.to_degrees(),
                     diameter_km: c.diameter / 1e3,
+                    present_diameter_km: c.diameter * c.rim as f64 / 1e3,
                     age_gyr: out.epoch_time_gyr - c.time_gyr,
                     class: c.class.name().to_string(),
                     impact_angle_deg: c.angle.to_degrees(),
@@ -2673,7 +2677,8 @@ pub fn export(
                     lon_deg: lon.to_degrees(),
                     diameter_km: 2.0 * sh.radius / 1e3,
                     height_m: sh.height
-                        * crate::stages::plume::shield_grown(out.epoch_time_gyr, sh),
+                        * crate::stages::plume::shield_grown(out.epoch_time_gyr, sh)
+                        * sh.standing,
                     calderas: sh.calderas.len(),
                     age_gyr: out.epoch_time_gyr - sh.start_gyr,
                 }

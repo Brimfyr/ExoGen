@@ -3317,6 +3317,21 @@ pub const FLUVIAL_REFERENCE_RUNOFF: f64 = 0.27;
 pub const FLUVIAL_ERODIBILITY: f64 = 2e-6;
 pub const FLUVIAL_REFERENCE_STEEPNESS: f64 = 200.0;
 pub const FLUVIAL_SPAN_YR: f64 = 2e6;
+/// F471: the ground a valley drains at a distance x from its head, HACK_AREA x^HACK_LENGTH m²,
+/// by Hack's law, L = 1.4 A^0.6 in miles and square miles (Hack 1957, equation 3), in metres.
+pub const HACK_AREA: f64 = 6.688_615_571;
+pub const HACK_LENGTH: f64 = 1.0 / 0.6;
+/// F471: the rain FLUVIAL_ERODIBILITY is taken at for the valleys on one slope, m of liquid a
+/// year: the mean over Earth's land, 786 mm (GPCC, 1951 to 2000; Rudolf et al. 2010), as
+/// FLUVIAL_REFERENCE_RUNOFF is its mean runoff. Erosion at one steepness grows in proportion
+/// to the mean yearly rain (Adams et al. 2020).
+pub const WEAR_REFERENCE_RAIN: f64 = 0.786;
+/// F471: the share of the year a slope must be thawed for all the year's snow to melt on it and
+/// run down its valleys as rain does. A stated choice, some three weeks of Earth's year.
+pub const WEAR_THAW_SHARE: f64 = 0.05;
+/// F471: a crater whose relief its valleys and the sediment about it have brought under this, m,
+/// is not drawn: nothing shows of it, and the ground it stood on is as the rest.
+pub const CRATER_GONE: f64 = 1.0;
 /// F461: how long the present year's wind works on the finished ground, years, as the
 /// glaciers' erosion does (GLACIER_EROSION_SPAN_YR).
 pub const WIND_SPAN_YR: f64 = 1e6;
@@ -3761,7 +3776,9 @@ pub const TERRACE_REFERENCE_TRANSITION: f64 = 16_457.0;
 /// of the crater's diameter across (the median of 471 pits on Ganymede, Alzate and Barlow
 /// 2011), ringed by a raised rim that spans this share of the diameter, as a central peak
 /// would (Bray et al. 2012: pit rims follow the peaks' 0.34 D), stands as high as a central
-/// peak would (both about 200 m below 50 km, Bray et al. 2012) and breaks up around the
+/// peak would (both about 200 m below 50 km, Bray et al. 2012) up to the size a dome rises in
+/// the pit at, and no higher in any larger crater (0.5 to 1.2 km from 64 to 253 km across,
+/// with no trend, White et al. 2025), and breaks up around the
 /// larger pits (Schenk 1993), present over this share of its circuit with this much
 /// variation; it is this share of the crater's depth deep (Bray et al. 2012: 0.2 to 0.8 km
 /// in craters 0.9 to 1.2 km deep). A dome is this share of its pit across and rises to this
@@ -4042,10 +4059,11 @@ pub const FINISHING_MIN_CELLS: f64 = 2.0;
 pub const BINS_PER_OCTAVE: u32 = 4;
 /// Largest basin radius as a fraction of the body radius (South Pole–Aitken is 0.72).
 pub const MAX_CRATER_RADIUS_FRACTION: f64 = 0.75;
-/// Crater retention ages by regime, Gyr, until the erosion stages exist (an episodic lid's
-/// is the time since its last overturn, F121). Provisional.
+/// How long a lid that renews itself as a whole keeps its craters, Gyr: a mobile lid's stands
+/// in for its plates until Phase 6 (an episodic lid's is the time since its last overturn,
+/// F121). Provisional. A lid of any other kind keeps them for the body's life, and rain and
+/// sediment wear and bury them on it (F471, F472).
 pub const RETENTION_MOBILE_LID_GYR: f64 = 0.1;
-pub const RETENTION_THIN_ATMOSPHERE_GYR: f64 = 3.5;
 pub const RETENTION_ICE_OCEAN_GYR: f64 = 0.1;
 /// The tidal flux at which a thin shell over an ocean renews itself at the full rate,
 /// W/m², in proportion below it (Europa 0.014 W/m², Enceladus 0.037; Callisto and Ganymede
