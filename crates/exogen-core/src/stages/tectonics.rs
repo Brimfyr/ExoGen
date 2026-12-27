@@ -115,6 +115,12 @@ impl ScarpRecord {
         self.points[self.points.len() / 2]
     }
 
+    /// Its height and the length of its face, m, and when it rose, as the rain wears it (F475).
+    pub fn slopes(&self) -> ((f64, f64), Vec<f64>) {
+        let face = self.height / SCARP_FACE_SLOPE_DEG.to_radians().tan();
+        ((self.height, face), vec![self.time_gyr])
+    }
+
     /// Angular radius of the cap holding the scarp and its back slope.
     pub fn cap_radius(&self, body_radius: f64) -> f64 {
         (0.5 * self.length + influence_width(self.height)) / body_radius

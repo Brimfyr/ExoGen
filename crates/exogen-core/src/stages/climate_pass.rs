@@ -305,11 +305,13 @@ pub(crate) fn run_climate_and_caps(
     }
     // Each ice that is not the body's working liquid answers the orbit's cycles by how quickly
     // it moves (F259), and its caps are laid by the traps it answers them by (F427), the levels
-    // of its table reaching the finer grid's ground.
+    // of its table reaching the finer grid's ground. A body in a spin-orbit resonance keeps the
+    // traps its own cells ran: its seasons do not turn, and rows of latitudes know nothing of its
+    // night side (F474).
     let liquid = caps::liquid_species(graph.str("volatiles.working_liquid"));
     let moving: Vec<crate::climate::Ice> = ices
         .iter()
-        .filter(|i| !liquid.contains(&i.species))
+        .filter(|i| !liquid.contains(&i.species) && balance.sky.resonance.is_none())
         .copied()
         .collect();
     let mut turned: Vec<caps::Turned> = Vec::new();
@@ -626,10 +628,12 @@ pub(crate) fn run_hydrology(
         }
         raised
     });
-    // F447: warm-based sliding glacial erosion, overdeepened fjords, terminal/lateral moraines,
-    // and flexural rebound (Herman et al. 2015), run before fluvial erosion so rivers drain out
-    // of carved glacial troughs and around newly deposited moraines.
-    let glacial_erosion = run_glacial_erosion(graph, (grid, body_radius), layers, state);
+    // F447: warm-based sliding glacial erosion, overdeepened fjords and flexural rebound (Herman
+    // et al. 2015), run before fluvial erosion so rivers drain out of carved glacial troughs and
+    // carry on what the glaciers bring to where they end on land (F476).
+    let body = (grid, body_radius);
+    let glaciers = run_glacial_erosion(graph, body, layers, state, land_water.is_some());
+    let glacial_erosion = glaciers.as_ref().map(|&(summary, _)| summary);
     if glacial_erosion.is_some_and(|g| g.moraine_sea_km3 > 0.0 || g.cut_km3 > 0.0)
         && state.sea_level.is_finite()
     {
@@ -659,8 +663,16 @@ pub(crate) fn run_hydrology(
         );
         let lithosphere = (hold, crust, mantle, k2);
         let carried = waves.as_ref().map(|w| (w, graph.f64("body.gravity")));
-        let moved =
-            crate::fluvial::erode(grid, layers, sea, water, liquid, lithosphere, carried);
+        let moved = crate::fluvial::erode(
+            grid,
+            layers,
+            sea,
+            water,
+            liquid,
+            lithosphere,
+            carried,
+            glaciers.as_ref().map(|(_, brought)| brought.as_slice()),
+        );
         if std::env::var_os("EXOGEN_DEBUG").is_some() {
             eprintln!(
                 "fluvial: the rivers cut {:.0} km³ through {:.1} Myr, laying {:.0} in lakes and pits and bringing {:.0} to the sea; begun at {:.3} mm a year over the land; {:.1} s",
@@ -1338,16 +1350,61 @@ pub(super) fn cycled_traps(
         .collect()
 }
 
-/// F447: warm-based sliding glacial erosion, overdeepened coastal fjords, terminal/lateral
-/// moraines, marine morainal banks, and flexural isostatic rebound on `layers` (Herman et al.
-/// 2015). Runs only for laid caps with active basal sliding (`fastest_sliding_m_yr > 1e-4`),
-/// preserving exact eroded-to-deposited rock mass balance across resolution transfer.
+/// F476. What glaciers `brought` to the ends of their ice, m³ at each cell of the coarser grid they
+/// flowed on, over the finer cells there where the ice ends as it did: in the sea, or on bare land.
+/// Over them all where there are none. Returns what lies on the land and what in the sea, m³ at each
+/// cell of the finer grid, `area` m². `sea` is the coarser grid's, `wet` and `ice` the finer's.
+fn brought_to(
+    (coarse, fine): (CubeSphere, CubeSphere),
+    brought: &[f64],
+    (sea, wet, ice): (&[bool], &[bool], &[f32]),
+    area: &dyn Fn(usize) -> f64,
+) -> [Vec<f64>; 2] {
+    let n = fine.cell_count();
+    let tangents = fine.center_tangents();
+    let given: Vec<(usize, usize)> = (0..n)
+        .map(|k| CubeSphere::center_from(fine.cell(k), &tangents))
+        .map(|d| coarse.index(coarse.locate(d).0))
+        .enumerate()
+        .filter(|&(_, c)| brought[c] > 0.0)
+        .collect();
+    let ends = |k: usize, c: usize| wet[k] == sea[c] && (wet[k] || ice[k] <= 0.0);
+    let (mut room, mut whole) = (vec![0.0f64; brought.len()], vec![0.0f64; brought.len()]);
+    for &(k, c) in &given {
+        whole[c] += area(k);
+        if ends(k, c) {
+            room[c] += area(k);
+        }
+    }
+    let mut out = [vec![0.0f64; n], vec![0.0f64; n]];
+    for &(k, c) in &given {
+        let over = if room[c] <= 0.0 {
+            whole[c]
+        } else if ends(k, c) {
+            room[c]
+        } else {
+            continue;
+        };
+        out[usize::from(wet[k])][k] = brought[c] * area(k) / over;
+    }
+    out
+}
+
+/// F447: warm-based sliding glacial erosion, overdeepened coastal fjords and flexural isostatic
+/// rebound on `layers` (Herman et al. 2015). Runs only for laid caps with active basal sliding
+/// (`fastest_sliding_m_yr > 1e-4`), preserving exact eroded-to-deposited rock mass balance across
+/// resolution transfer.
+///
+/// What the glaciers bring to where they end in the sea is built out from there as fans (F476).
+/// What they bring to where they end on land, and what finds no room in the sea, is returned, m³ at
+/// each cell, for the `rivers` to carry on. A world without any keeps it where it was brought.
 fn run_glacial_erosion(
     graph: &ParamGraph,
     (grid, body_radius): (CubeSphere, f64),
     layers: &mut LayerSet,
     state: &ClimateAndCaps,
-) -> Option<GlacialErosionSummary> {
+    rivers: bool,
+) -> Option<(GlacialErosionSummary, Vec<f64>)> {
     let sliding_caps: Vec<&caps::Cap> = state
         .laid
         .iter()
@@ -1380,7 +1437,9 @@ fn run_glacial_erosion(
     let fine_area = |k: usize| fine_face_areas[k % per_face] * r2;
 
     let mut cut_fine = vec![0.0f64; n_fine];
+    // What the glaciers bring to the sea laid on its floor, m, and what is left for the rivers, m³.
     let mut moraine_fine = vec![0.0f64; n_fine];
+    let mut on_land = vec![0.0f64; n_fine];
     let mut summary = GlacialErosionSummary::default();
 
     for cap in sliding_caps {
@@ -1428,87 +1487,73 @@ fn run_glacial_erosion(
             continue;
         }
         summary.cut_km3 += eroded.total_cut / 1e9;
-        summary.moraine_land_km3 += eroded.total_moraine_land / 1e9;
-        summary.moraine_sea_km3 += eroded.total_moraine_sea / 1e9;
+        summary.moraine_land_km3 += eroded.total_brought_land / 1e9;
+        summary.moraine_sea_km3 += eroded.total_brought_sea / 1e9;
         summary.deepest_cut_m = summary.deepest_cut_m.max(eroded.deepest_cut);
 
-        // Transfer coarse `cut` and `moraine` fields cleanly onto the fine finishing grid while
-        // preserving exact global rock volume across land and sea.
+        // Transfer the coarse `cut` cleanly onto the fine finishing grid while preserving exact
+        // global rock volume.
+        let cap_ice = cap.thickness.as_slice();
+        let wet: Vec<bool> = layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect();
+        let tangents = grid.center_tangents();
         if sia_grid == grid {
             for k in 0..n_fine {
                 cut_fine[k] += eroded.cut[k];
-                moraine_fine[k] += eroded.moraine[k];
             }
         } else {
             let cut_c: Vec<f32> = eroded.cut.iter().map(|&v| v as f32).collect();
-            let mor_land_c: Vec<f32> = eroded
-                .moraine
-                .iter()
-                .zip(&snap.sea)
-                .map(|(&v, &s)| if !s { v as f32 } else { 0.0 })
-                .collect();
-            let mor_sea_c: Vec<f32> = eroded
-                .moraine
-                .iter()
-                .zip(&snap.sea)
-                .map(|(&v, &s)| if s { v as f32 } else { 0.0 })
-                .collect();
             let pad_cut = crate::grid::projection::PaddedField::new(&sia_grid, &cut_c);
-            let pad_ml = crate::grid::projection::PaddedField::new(&sia_grid, &mor_land_c);
-            let pad_ms = crate::grid::projection::PaddedField::new(&sia_grid, &mor_sea_c);
-            let tangents = grid.center_tangents();
-            let liq = layers.liquid.as_slice();
-            let cap_ice = cap.thickness.as_slice();
-
             let mut loc_cut = vec![0.0f64; n_fine];
-            let mut loc_ml = vec![0.0f64; n_fine];
-            let mut loc_ms = vec![0.0f64; n_fine];
-            let (mut sum_cut, mut sum_ml, mut sum_ms) = (0.0, 0.0, 0.0);
-            for k in 0..n_fine {
+            let mut sum_cut = 0.0;
+            for k in (0..n_fine).filter(|&k| !wet[k] && cap_ice[k] > 0.0) {
                 let d = CubeSphere::center_from(grid.cell(k), &tangents);
-                let a = fine_area(k);
-                if liq[k] <= 0.0 {
-                    if cap_ice[k] > 0.0 {
-                        let v = crate::grid::projection::sample_bilinear(&sia_grid, &pad_cut, d)
-                            .max(0.0) as f64;
-                        loc_cut[k] = v;
-                        sum_cut += v * a;
-                    }
-                    let ml = crate::grid::projection::sample_bilinear(&sia_grid, &pad_ml, d)
-                        .max(0.0) as f64;
-                    loc_ml[k] = ml;
-                    sum_ml += ml * a;
-                } else {
-                    let ms = crate::grid::projection::sample_bilinear(&sia_grid, &pad_ms, d)
-                        .max(0.0) as f64;
-                    loc_ms[k] = ms;
-                    sum_ms += ms * a;
-                }
+                let v = crate::grid::projection::sample_bilinear(&sia_grid, &pad_cut, d).max(0.0);
+                loc_cut[k] = v as f64;
+                sum_cut += v as f64 * fine_area(k);
             }
             let s_cut = if sum_cut > 0.0 {
                 eroded.total_cut / sum_cut
             } else {
                 0.0
             };
-            let s_ml = if sum_ml > 0.0 {
-                eroded.total_moraine_land / sum_ml
-            } else {
-                0.0
-            };
-            let s_ms = if sum_ms > 0.0 {
-                eroded.total_moraine_sea / sum_ms
-            } else {
-                0.0
-            };
             for k in 0..n_fine {
                 cut_fine[k] += loc_cut[k] * s_cut;
-                moraine_fine[k] += loc_ml[k] * s_ml + loc_ms[k] * s_ms;
+            }
+        }
+        let [land, at_sea] = brought_to(
+            (sia_grid, grid),
+            &eroded.brought,
+            (&snap.sea, &wet, cap_ice),
+            &fine_area,
+        );
+        for (all, more) in on_land.iter_mut().zip(land) {
+            *all += more;
+        }
+        if at_sea.iter().any(|&load| load > 0.0) {
+            // Where the ice that brings it comes afloat.
+            let top = state.sea_level - cfg.rheology.density / liq_density * eroded.front;
+            let (fans, left) = crate::stages::seafloor::fans(
+                grid,
+                layers.height().as_slice(),
+                &wet,
+                &at_sea,
+                (top.min(state.sea_level), body_radius),
+            );
+            for k in 0..n_fine {
+                moraine_fine[k] += fans[k];
+                on_land[k] += left[k];
             }
         }
     }
 
     if summary.cut_km3 <= 0.0 {
         return None;
+    }
+
+    if !rivers {
+        for (k, load) in on_land.iter_mut().enumerate() {
+            moraine_fine[k] += std::mem::take(load) / fine_area(k);
+        }
     }
 
     // Flexural isostatic rebound for net eroded rock mass (smoothed over flexural wavelength).
@@ -1541,15 +1586,64 @@ fn run_glacial_erosion(
 
     if std::env::var_os("EXOGEN_DEBUG").is_some() {
         eprintln!(
-            "glaciers: eroded {:.0} km³ through {:.1} Myr (deepest trough {:.0} m, max sliding {:.1} m/yr), laying {:.0} km³ in land moraines and {:.0} km³ on the seafloor; {:.1} s",
+            "glaciers: eroded {:.0} km³ through {:.1} Myr (deepest trough {:.0} m, max sliding {:.1} m/yr), bringing {:.0} km³ to the land and {:.0} km³ to the sea, laid at most {:.0} m deep; {:.1} s",
             summary.cut_km3,
             GLACIER_EROSION_SPAN_YR / 1e6,
             summary.deepest_cut_m,
             summary.fastest_sliding_m_yr,
             summary.moraine_land_km3,
             summary.moraine_sea_km3,
+            moraine_fine.iter().fold(0.0f64, |a, &b| a.max(b)),
             started.elapsed().as_secs_f64()
         );
     }
-    Some(summary)
+    Some((summary, on_land))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F476. What glaciers bring to a cell of the grid they flow on comes whole to the finer cells
+    /// there where their ice ends: to its water where it ends in the sea, to its bare ground where
+    /// it ends on land, and to all of them where it has neither.
+    #[test]
+    fn a_glacier_s_load_comes_to_the_finer_cells_its_ice_ends_beside() {
+        let (coarse, fine) = (CubeSphere::new(8), CubeSphere::new(32));
+        let area = |k: usize| fine.cell_area(fine.cell(k));
+        let (n, m) = (coarse.cell_count(), fine.cell_count());
+        // A cell of sea with a strip of shore in it, one of land half under ice, and one of land
+        // wholly under it.
+        let cells = [coarse.cell(10), coarse.cell(100), coarse.cell(200)];
+        let of = |k: usize| coarse.locate(fine.center(fine.cell(k))).0;
+        let mut brought = vec![0.0; n];
+        let mut sea = vec![false; n];
+        for (i, &c) in cells.iter().enumerate() {
+            brought[coarse.index(c)] = [5.0e12, 3.0e12, 2.0e12][i];
+        }
+        sea[coarse.index(cells[0])] = true;
+        let shore = |k: usize| fine.cell(k).i % 4 == 0;
+        let wet: Vec<bool> = (0..m).map(|k| of(k) == cells[0] && !shore(k)).collect();
+        let ice: Vec<f32> = (0..m)
+            .map(|k| of(k) == cells[2] || (of(k) == cells[1] && fine.cell(k).j % 4 < 2))
+            .map(|on| if on { 500.0 } else { 0.0 })
+            .collect();
+        let [land, afloat] = brought_to((coarse, fine), &brought, (&sea, &wet, &ice), &area);
+        let within = |of_what: &[f64], c: crate::grid::Cell| -> f64 {
+            (0..m).filter(|&k| of(k) == c).map(|k| of_what[k]).sum()
+        };
+        let got = [
+            within(&afloat, cells[0]),
+            within(&land, cells[1]),
+            within(&land, cells[2]),
+        ];
+        println!("{got:?}");
+        for (got, want) in got.iter().zip([5.0e12, 3.0e12, 2.0e12]) {
+            assert!((got / want - 1.0).abs() < 1e-12, "{got} {want}");
+        }
+        let whole: f64 = land.iter().chain(&afloat).sum();
+        assert!((whole / 1.0e13 - 1.0).abs() < 1e-12);
+        assert!((0..m).all(|k| (afloat[k] == 0.0 || wet[k]) && (land[k] == 0.0 || !wet[k])));
+        assert!((0..m).all(|k| of(k) != cells[1] || ice[k] == 0.0 || land[k] == 0.0));
+    }
 }

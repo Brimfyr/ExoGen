@@ -3,10 +3,11 @@
 
 //! The ground under a liquid (PLAN 5C, the sea's floor): where and how deep the body's liquid
 //! has stood over the finish's ground through its history (F411), what that liquid kept from
-//! its floor (F412), and the wedges its rivers' load builds on its floor (F414).
+//! its floor (F412), and the wedges its rivers' load builds on its floor (F414), and its glaciers'
+//! (F476).
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 
 use rayon::prelude::*;
 
@@ -618,6 +619,50 @@ pub fn wedges(
     (laid, rests, filled_cells)
 }
 
+/// F476. The depth laid at each cell, m, of what glaciers bring to a sea, `loads` m³ at each cell
+/// they end beside: fans built out from there as the rivers' wedges are (F414), but no higher than
+/// `top`, m, where the ice that brings them comes afloat. Grounded ice reaches over shallower floor,
+/// so each load goes first to the nearest floor under `top` in its sea. Returns with it what finds no
+/// room there, m³ at each cell: all that comes to a sea with no floor so deep, and what is left of a
+/// load that fills one.
+pub fn fans(
+    grid: CubeSphere,
+    ground: &[f32],
+    sea: &[bool],
+    loads: &[f64],
+    (top, radius): (f64, f64),
+) -> (Vec<f64>, Vec<f64>) {
+    let n = grid.cell_count();
+    let mut deep = vec![u32::MAX; n];
+    let mut front: VecDeque<usize> = VecDeque::new();
+    for k in (0..n).filter(|&k| sea[k] && (ground[k] as f64) < top) {
+        deep[k] = k as u32;
+        front.push_back(k);
+    }
+    while let Some(k) = front.pop_front() {
+        let c = grid.cell(k);
+        for (di, dj) in AROUND {
+            let to = grid.index(grid.neighbor(c, di, dj));
+            if sea[to] && deep[to] == u32::MAX {
+                deep[to] = deep[k];
+                front.push_back(to);
+            }
+        }
+    }
+    let (mut below, mut left) = (vec![0.0f64; n], vec![0.0f64; n]);
+    for (k, &load) in loads.iter().enumerate().filter(|&(_, &load)| load > 0.0) {
+        match deep[k] {
+            u32::MAX => left[k] += load,
+            to => below[to as usize] += load,
+        }
+    }
+    let (laid, over, _) = wedges(grid, ground, sea, &below, (top, radius), true);
+    for (k, rest) in over {
+        left[k] += rest;
+    }
+    (laid, left)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -640,6 +685,77 @@ mod tests {
 
     fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
         RADIUS * dot(a, b).clamp(-1.0, 1.0).acos()
+    }
+
+    /// F476. What a glacier brings to a shallow shelf is built out from the shelf's edge as a fan, no
+    /// higher than the ice that brings it comes afloat. What comes to a shallow sea shut off from the
+    /// deep, or to a hole too small for it, is left over, and none of it is lost.
+    #[test]
+    fn a_glacier_s_load_builds_a_fan_below_where_its_ice_floats() {
+        // Land within 0.3 of the pole, a shelf 200 m deep to 0.5, a floor 3 km deep to the equator,
+        // and past a ridge there a pan 150 m deep about the other pole.
+        let (grid, floor, sea) = ground(|d| {
+            let r = d[2].clamp(-1.0, 1.0).acos();
+            match r {
+                r if r < 0.3 => (300.0, false),
+                r if r < 0.5 => (-200.0, true),
+                r if r < 1.6 => (-3_000.0, true),
+                r if r < 1.7 => (500.0, false),
+                r if r < 2.6 => (-150.0, true),
+                _ => (400.0, false),
+            }
+        });
+        let at = |r: f64, lon: f64| {
+            let d = [r.sin() * lon.cos(), r.sin() * lon.sin(), r.cos()];
+            grid.index(grid.locate(d).0)
+        };
+        let (glacier, pan) = (at(0.33, 0.4), at(2.4, 0.4));
+        let mut loads = vec![0.0; floor.len()];
+        (loads[glacier], loads[pan]) = (6.0e13, 3.0e12);
+        let top = -450.0;
+        let (laid, left) = fans(grid, &floor, &sea, &loads, (top, RADIUS));
+        let held = |laid: &[f64]| -> f64 { (0..laid.len()).map(|k| laid[k] * area(grid, k)).sum() };
+        let on: Vec<usize> = (0..laid.len()).filter(|&k| laid[k] > 0.0).collect();
+        let highest = on
+            .iter()
+            .map(|&k| floor[k] as f64 + laid[k])
+            .fold(f64::MIN, f64::max);
+        let far = on
+            .iter()
+            .filter(|&&k| laid[k] > 1.0)
+            .map(|&k| apart(grid.center(grid.cell(k)), grid.center(grid.cell(glacier))))
+            .fold(0.0, f64::max);
+        println!(
+            "the fan holds {:.6} of its load, its top at {highest:.1} m, {:.0} km out; {:.3e} m³ left of the pan's",
+            held(&laid) / loads[glacier],
+            far / 1e3,
+            left[pan]
+        );
+        assert!((held(&laid) / loads[glacier] - 1.0).abs() < 1e-6);
+        assert!((top - 5.0..=top + 1e-6).contains(&highest));
+        assert!(far > 40e3, "{far}");
+        // None on the shelf the ice reaches over, nor on the pan.
+        assert!(on.iter().all(|&k| (floor[k] as f64) < top));
+        assert_eq!(left[pan], loads[pan]);
+        assert_eq!(left.iter().sum::<f64>(), loads[pan]);
+        // A larger load come to a hole in a shallow floor fills it to that height and no more.
+        let mut floor = floor.clone();
+        let hole = |k: usize| apart(grid.center(grid.cell(k)), grid.center(grid.cell(pan))) < 15e3;
+        for k in (0..floor.len()).filter(|&k| hole(k) && sea[k]) {
+            floor[k] = -900.0;
+        }
+        (loads[glacier], loads[pan]) = (0.0, 6.0e13);
+        let (laid, left) = fans(grid, &floor, &sea, &loads, (top, RADIUS));
+        let rest: f64 = left.iter().sum();
+        println!(
+            "a hole takes {:.3e} m³ of {:.3e} and leaves {rest:.3e}",
+            held(&laid),
+            loads[pan]
+        );
+        assert!(((held(&laid) + rest) / loads[pan] - 1.0).abs() < 1e-6);
+        assert!(held(&laid) > 0.0 && rest > 0.5 * loads[pan]);
+        let under = |k: usize| laid[k] == 0.0 || floor[k] as f64 + laid[k] <= top + 1e-6;
+        assert!((0..laid.len()).all(under));
     }
 
     /// F414: a river's load builds a wedge into its sea from its mouth: all of its volume,

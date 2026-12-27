@@ -10,9 +10,11 @@
 //! crater that formed at some time takes what fell on it since.
 
 use crate::constants::*;
+use crate::crater::StampOutput;
 use crate::crater::dimensions;
 use crate::crater::morphology::Scaling;
 use crate::crater::wear::{relief_left, stretch};
+use crate::fields::LayerSet;
 use crate::geom::{local_basis, offset};
 use crate::grid::CubeSphere;
 use crate::grid::projection::{PaddedField, sample_bilinear};
@@ -225,6 +227,45 @@ impl Past {
         (worn - self.silt(d, since)).max(0.0) * relief.signum()
     }
 
+    /// The share of its relief that a landform `relief` m high, its slopes `slope` m long, has
+    /// kept in direction `d`, one part of it from each time of `since`.
+    pub fn share_left(&self, relief: f64, slope: f64, d: [f64; 3], since: &[f64]) -> f64 {
+        let left = |&t: &f64| self.ring_left(relief, 4.0 * slope, d, t) / relief;
+        since.iter().map(left).sum::<f64>() / since.len() as f64
+    }
+
+    /// F475. Take from what the finish is about to draw, a canyon, a graben, a ridge or a scarp,
+    /// what the rain has taken since it formed. It is `relief` m high or deep, its slopes `slope`
+    /// m long, and a part of it is as old as each time of `since`. Where half of it is gone its
+    /// faces are fresh ground no more. Returns the share of the whole that is left.
+    pub fn weather(
+        &self,
+        out: &mut StampOutput,
+        layers: &LayerSet,
+        grid: &CubeSphere,
+        (relief, slope): (f64, f64),
+        since: &[f64],
+    ) -> f32 {
+        let ended = self.rains[self.rains.len() - 1].1;
+        if relief <= 0.0 || since.iter().all(|&t| t >= ended) {
+            return 1.0;
+        }
+        let (bedrock, steep) = (layers.bedrock.as_slice(), layers.steep.as_slice());
+        let (mut drew, mut leaves) = (0.0f32, 0.0f32);
+        for (i, w) in out.cells.iter_mut().enumerate() {
+            let k = w.idx as usize;
+            let left = self.share_left(relief, slope, grid.center(grid.cell(k)), since) as f32;
+            drew += (w.bedrock - bedrock[k]).abs();
+            leaves += (w.bedrock - bedrock[k]).abs() * left;
+            w.bedrock = bedrock[k] + (w.bedrock - bedrock[k]) * left;
+            w.surface &= left > 0.5;
+            if let Some(faces) = &mut out.steep {
+                faces[i] = steep[k] + (faces[i] - steep[k]) * left;
+            }
+        }
+        if drew > 0.0 { leaves / drew } else { 1.0 }
+    }
+
     /// The time, Gyr, before which the craters `diameter` m wide in direction `d` are gone:
     /// their valleys have taken half their relief, or sediment lies up to their rims. Craters
     /// too small to draw one by one are told apart by this alone.
@@ -375,6 +416,72 @@ mod tests {
         assert!(left(900.0, 3.5) > left(900.0, 2.0) && left(900.0, 2.0) > left(900.0, 0.0));
         assert_eq!(left(900.0, 4.0), 900.0);
         assert_eq!(left(100.0, 0.0), 0.0);
+    }
+
+    /// F475. A canyon, a graben, a ridge or a scarp wears by the same law. One from after the last
+    /// rain is drawn as it formed, to the last bit. One that opened by degrees keeps what each part
+    /// of it does, and once half of it is gone its faces are fresh ground no more.
+    #[test]
+    fn what_the_finish_draws_wears_by_the_rain_since_it_formed() {
+        let grid = CubeSphere::new(8);
+        let past = Past::new(&record(grid), grid, 4.0).unwrap();
+        let mut layers = LayerSet::new(grid);
+        layers.bedrock.as_mut_slice().fill(300.0);
+        layers.steep.as_mut_slice().fill(0.2);
+        let drawn = |relief: f32| StampOutput {
+            cells: [5u32, 130, 377]
+                .map(|idx| crate::crater::CellWrite {
+                    idx,
+                    bedrock: 300.0 + relief,
+                    surface: true,
+                    age: 1.0,
+                    unit: 0,
+                    deep: 0.0,
+                    melt: 0.0,
+                    cover: 0.0,
+                })
+                .to_vec(),
+            composition: None,
+            compositions: None,
+            stain: None,
+            steep: Some(vec![1.0; 3]),
+            ejecta_age: None,
+            base: None,
+            deposit: None,
+            laid: None,
+        };
+        let (deep, slope) = (900.0, 10e3);
+        let d = grid.center(grid.cell(5));
+        let keeps = |t: f64| past.ring_left(deep, 4.0 * slope, d, t) / deep;
+        let worn = |relief: f32, since: &[f64]| {
+            let mut out = drawn(relief);
+            let left = past.weather(&mut out, &layers, &grid, (deep, slope), since);
+            (out, left as f64)
+        };
+        for relief in [-900.0f32, 900.0] {
+            for since in [&[0.0][..], &[2.0], &[3.9], &[0.0, 2.0, 5.0]] {
+                let left = since.iter().map(|&t| keeps(t)).sum::<f64>() / since.len() as f64;
+                let (out, said) = worn(relief, since);
+                println!("{relief} m from {since:?} Gyr keeps {left:.3}");
+                assert!((said - left).abs() < 1e-3, "{said}");
+                for (w, face) in out.cells.iter().zip(out.steep.as_ref().unwrap()) {
+                    let expected = 300.0 + relief as f64 * left;
+                    assert!((w.bedrock as f64 - expected).abs() < 0.1, "{}", w.bedrock);
+                    assert!((*face as f64 - 0.2 - 0.8 * left).abs() < 1e-4);
+                    assert_eq!(w.surface, left > 0.5);
+                }
+            }
+            for since in [&[4.0][..], &[4.2, 5.0]] {
+                let ((out, said), fresh) = (worn(relief, since), drawn(relief));
+                assert_eq!(said, 1.0);
+                assert!(out.steep == fresh.steep);
+                let same = |(a, b): (&crate::crater::CellWrite, &crate::crater::CellWrite)| {
+                    a.bedrock == b.bedrock && a.surface == b.surface
+                };
+                assert!(out.cells.iter().zip(&fresh.cells).all(same));
+            }
+        }
+        assert!(keeps(0.0) < keeps(2.0) && keeps(2.0) < 0.5 && keeps(3.9) > 0.5);
     }
 
     /// A wide crater takes the rain on its rim, though its floor lies under a sea of its own, and one

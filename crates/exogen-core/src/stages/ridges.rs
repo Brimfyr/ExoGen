@@ -62,6 +62,12 @@ impl RidgeRecord {
         (0.5 * self.length + 3.0 * RIDGE_ARCH_WIDTH * self.size()) / body_radius
     }
 
+    /// Its height and the length of its slopes, m, and when it rose, as the rain wears it (F475).
+    pub fn slopes(&self) -> ((f64, f64), Vec<f64>) {
+        let slope = 0.5 * RIDGE_ARCH_WIDTH * self.size();
+        ((self.height, slope), vec![self.time_gyr])
+    }
+
     /// The ridge's size against a ridge of RIDGE_HEIGHT, which its arch and crest widen
     /// with (F159): a higher ridge stands over a thrust rooted deeper.
     pub fn size(&self) -> f64 {

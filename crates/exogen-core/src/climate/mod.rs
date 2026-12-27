@@ -66,7 +66,7 @@ pub use cryosphere::{Cryosphere, SeasonalIce, Window};
 pub use cycle::{Clock, Cycle, Series};
 pub use downscale::{Downscale, Shade};
 pub use sea::{Ocean, Seas};
-pub use traps::{Ice, Reservoir, Rows, Traps};
+pub use traps::{ByHeight, Ice, Reservoir, Rows, Traps};
 
 pub(crate) use cycle::place_links;
 pub(crate) use downscale::{kept_share, surface_normal};

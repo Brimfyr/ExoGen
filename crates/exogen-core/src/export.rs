@@ -377,7 +377,9 @@ pub struct TroughInfo {
     pub lon_deg: f64,
     pub length_km: f64,
     pub width_km: f64,
+    /// As it formed, and the share of it the rain has left.
     pub depth_m: f64,
+    pub relief_left: f64,
     pub age_gyr: f64,
 }
 
@@ -433,7 +435,9 @@ pub struct RidgeInfo {
     pub lat_deg: f64,
     pub lon_deg: f64,
     pub length_km: f64,
+    /// As it formed, and the share of it the rain has left.
     pub height_m: f64,
+    pub relief_left: f64,
     pub age_gyr: f64,
 }
 
@@ -444,7 +448,9 @@ pub struct ScarpInfo {
     /// Strike at the midpoint, degrees clockwise from north.
     pub strike_deg: f64,
     pub length_km: f64,
+    /// As it formed, and the share of it the rain has left.
     pub height_m: f64,
+    pub relief_left: f64,
     pub age_gyr: f64,
 }
 
@@ -547,7 +553,7 @@ fn atmosphere_info(graph: &ParamGraph, out: &FinishOutput) -> Option<AtmosphereI
     })
 }
 
-fn trough_info(t: &crate::stages::plume::Trough, epoch: f64) -> TroughInfo {
+fn trough_info((t, &left): (&crate::stages::plume::Trough, &f32), epoch: f64) -> TroughInfo {
     let (lon, lat) = crate::grid::lon_lat_from_direction(t.midpoint());
     TroughInfo {
         lat_deg: lat.to_degrees(),
@@ -555,6 +561,7 @@ fn trough_info(t: &crate::stages::plume::Trough, epoch: f64) -> TroughInfo {
         length_km: t.length / 1e3,
         width_km: t.width / 1e3,
         depth_m: t.depth,
+        relief_left: left as f64,
         age_gyr: epoch - t.end_gyr.min(epoch),
     }
 }
@@ -2593,7 +2600,8 @@ pub fn export(
         scarps: out
             .scarps
             .iter()
-            .map(|s| {
+            .zip(&out.relief_left.scarps)
+            .map(|(s, &left)| {
                 let (lon, lat) = crate::grid::lon_lat_from_direction(s.midpoint());
                 ScarpInfo {
                     lat_deg: lat.to_degrees(),
@@ -2601,6 +2609,7 @@ pub fn export(
                     strike_deg: (90.0 - s.midpoint_heading().to_degrees()).rem_euclid(360.0),
                     length_km: s.length / 1e3,
                     height_m: s.height,
+                    relief_left: left as f64,
                     age_gyr: out.epoch_time_gyr - s.time_gyr,
                 }
             })
@@ -2634,13 +2643,15 @@ pub fn export(
         ridges: out
             .ridges
             .iter()
-            .map(|r| {
+            .zip(&out.relief_left.ridges)
+            .map(|(r, &left)| {
                 let (lon, lat) = crate::grid::lon_lat_from_direction(r.midpoint());
                 RidgeInfo {
                     lat_deg: lat.to_degrees(),
                     lon_deg: lon.to_degrees(),
                     length_km: r.length / 1e3,
                     height_m: r.height + r.crest,
+                    relief_left: left as f64,
                     age_gyr: out.epoch_time_gyr - r.time_gyr,
                 }
             })
@@ -2687,11 +2698,13 @@ pub fn export(
         canyons: out
             .canyons
             .iter()
+            .zip(&out.relief_left.canyons)
             .map(|t| trough_info(t, out.epoch_time_gyr))
             .collect(),
         graben: out
             .graben
             .iter()
+            .zip(&out.relief_left.graben)
             .map(|t| trough_info(t, out.epoch_time_gyr))
             .collect(),
         resurfacing_age_gyr: out

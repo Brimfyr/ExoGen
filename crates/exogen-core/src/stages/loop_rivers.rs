@@ -568,7 +568,7 @@ pub fn erode(
         (&water.shed, &water.gain),
         (graph.f64("body.radius"), water.density, level),
         (hold, crust, mantle, k2),
-        carried,
+        (carried, None),
         (span, (span / LOOP_FLUVIAL_STEP_YR).ceil().max(1.0) as usize),
         true,
     );
@@ -720,6 +720,7 @@ fn fossil_erode(
         (shed_fine.as_slice(), gain_fine.as_slice()),
         (radius, worn.density, sea_level),
         (hold, crust, mantle, k2),
+        None,
         None,
     );
     (erosion, debris)

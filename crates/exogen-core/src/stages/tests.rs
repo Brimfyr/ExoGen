@@ -325,6 +325,81 @@ fn mars_s_body() {
     ]);
 }
 
+/// Pluto's run, read by the checks of its ices.
+#[test]
+#[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
+fn pluto_s_body() {
+    let body = Body::of("Pluto");
+    crate::testkit::checks(&[
+        ("the_ice_s_margins: Pluto", &|| check_ice_margins(&body)),
+        ("pluto_s_nitrogen_lies_in_its_hollows", &|| {
+            pluto_s_nitrogen_lies_in_its_hollows(&body)
+        }),
+    ]);
+}
+
+/// F474: Pluto's nitrogen lies in the deep ground of its low latitudes (Bertrand et al. 2018), like
+/// water: each pool level, its shore where the ground rises through it, and no cliffs. Until M128
+/// it stood in slabs over a kilometre high beside bare ground that lay lower.
+fn pluto_s_nitrogen_lies_in_its_hollows(body: &Body) {
+    let out = &body.out.finish;
+    let grid = out.grid;
+    let cap = out.caps.iter().find(|c| c.ice.species == "N2").unwrap();
+    let ice = cap.thickness.as_slice();
+    let top = out.layers.height();
+    let top = top.as_slice();
+    let areas = grid.face_areas();
+    let area = |k: usize| areas[k % areas.len()];
+    let lat = |k: usize| grid.center(grid.cell(k))[2].asin().to_degrees().abs();
+    let mean = |cells: &[usize], of: &dyn Fn(usize) -> f64| {
+        let (sum, all) = cells
+            .iter()
+            .fold((0.0, 0.0), |(s, a), &k| (s + of(k) * area(k), a + area(k)));
+        sum / all
+    };
+    let low: Vec<usize> = (0..grid.cell_count()).filter(|&k| lat(k) < 45.0).collect();
+    let (iced, bare): (Vec<usize>, Vec<usize>) = low.iter().partition(|&&k| ice[k] > 1.0);
+    let ground = |k: usize| (top[k] - out.layers.ice.as_slice()[k]) as f64;
+    let (under, beside) = (mean(&iced, &ground), mean(&bare, &ground));
+    let held: f64 = (0..grid.cell_count())
+        .map(|k| ice[k] as f64 * area(k))
+        .sum();
+    let there: f64 = low.iter().map(|&k| ice[k] as f64 * area(k)).sum();
+    // Four cells in from its shores, some 15 km: how far its surface stands clear of the higher of
+    // the two bare cells outside, as far as its own thickness holds it up. Those by the ground's
+    // shape, which is what the ice is drawn over: on a map this small, valleys narrower than the
+    // cells it flows on lie beside it, behind a ridge as narrow, and hold none.
+    let bed: Vec<f32> = top.iter().zip(ice).map(|(t, i)| t - i).collect();
+    let shape = crate::shares::shape_of(&grid, &bed, &vec![1.0; bed.len()]);
+    let mut clear = Vec::new();
+    for &k in &iced {
+        let c = grid.cell(k);
+        for (di, dj) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+            let at = |n: i32| grid.index(grid.neighbor(c, n * di, n * dj));
+            let bare = (1..=2).all(|n| ice[at(n)] <= 1.0);
+            if bare && (1..=4).all(|n| ice[at(-n)] > 1.0) {
+                let (within, one, two) = (at(-4), at(1), at(2));
+                clear.push(ice[within].min(top[within] - shape[one].max(shape[two])));
+            }
+        }
+    }
+    clear.sort_by(f32::total_cmp);
+    let at = |q: f64| clear[((clear.len() - 1) as f64 * q) as usize];
+    println!(
+        "nitrogen on ground at {under:.0} m, bare ground at {beside:.0}; {:.2} of it within 45 degrees of the equator; at {} shores it stands clear of the ground outside by {:.0} m at a tenth, {:.0} at a hundredth and {:.0} at most",
+        there / held,
+        clear.len(),
+        at(0.9),
+        at(0.99),
+        at(1.0)
+    );
+    assert!(there > 0.7 * held);
+    assert!(under < beside - 500.0, "{under} {beside}");
+    // Over 15 km its flow holds up some 66 m. At a hundredth it stands 58 m clear, and 144 with an
+    // ice sheet's steep margin. M127's stood over 590 m at a quarter of its shores.
+    assert!(clear.len() > 100 && at(0.99) < 100.0, "{}", at(0.99));
+}
+
 /// F472: the sediment on the craters' floors as later stamps leave it. A crater's cavity takes what
 /// lay there and brings its own, its ejecta leave what they fall on, lava takes it, and a stamp
 /// that only bends the ground moves nothing.
@@ -376,7 +451,50 @@ fn early_wet_mars_s_body() {
         ("early_wet_mars_s_craters_are_worn_or_fresh", &|| {
             early_wet_mars_s_craters_are_worn_or_fresh(&body)
         }),
+        ("early_wet_mars_s_old_faults_are_worn", &|| {
+            early_wet_mars_s_old_faults_are_worn(&body)
+        }),
     ]);
+}
+
+/// F475: the rain has taken some of every kind of fault that stood in it on Early-wet Mars, the
+/// more the longer it stood there, and nothing of what formed after it. The ground cannot show
+/// this by itself: volcanoes and lava have come over most places where the old ones lie.
+fn early_wet_mars_s_old_faults_are_worn(body: &Body) {
+    let out = &body.out.finish;
+    let rains = &body.out.loop_output.rain.rains;
+    let (began, ended) = (rains[0].from, rains[rains.len() - 1].to);
+    let left = &out.relief_left;
+    let graben = out.graben.iter().map(|g| (g.start_gyr, g.end_gyr));
+    let ridges = out.ridges.iter().map(|r| (r.time_gyr, r.time_gyr));
+    let scarps = out.scarps.iter().map(|s| (s.time_gyr, s.time_gyr));
+    for (name, times, left) in [
+        ("graben", graben.collect::<Vec<_>>(), &left.graben),
+        ("ridges", ridges.collect(), &left.ridges),
+        ("scarps", scarps.collect(), &left.scarps),
+    ] {
+        assert_eq!(times.len(), left.len());
+        let mean = |of: &dyn Fn(f64, f64) -> bool| -> (f64, usize) {
+            let all = times
+                .iter()
+                .zip(left)
+                .filter(|((from, to), _)| of(*from, *to));
+            let (sum, n) = all.fold((0.0, 0), |(s, n), (_, &l)| (s + l as f64, n + 1));
+            (sum / n as f64, n)
+        };
+        let half = 0.5 * (began + ended);
+        let (first, n1) = mean(&|_, to| to <= half);
+        let (second, n2) = mean(&|_, to| to > half && to <= ended);
+        let (after, n3) = mean(&|from, _| from >= ended);
+        println!(
+            "{name}: the rain left {first:.3} of the {n1} from its first half or before it, {second:.3} of the {n2} from its second and {after:.3} of the {n3} since"
+        );
+        assert!(n2 > 100 && n3 > 100, "{name}: {n1} {n2} {n3}");
+        assert_eq!(after, 1.0, "{name}");
+        assert!(second < 0.97, "{name}: {second}");
+        // It has no scarps from so early.
+        assert!(n1 < 20 || first < 0.7 * second, "{name}: {first} {second}");
+    }
 }
 
 /// F471, F472: Early-wet Mars's craters keep the mark of its rains. Those from after them are fresh.

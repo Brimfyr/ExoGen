@@ -328,6 +328,8 @@ pub struct FinishOutput {
     pub shields: Vec<plume::Shield>,
     pub canyons: Vec<plume::Trough>,
     pub graben: Vec<plume::Trough>,
+    /// What the rain has left of the canyons', graben's, ridges' and scarps' relief (F475).
+    pub relief_left: ReliefLeft,
     /// The ring faults of the basins whose collapse broke the lithosphere (F69), as drawn.
     pub rings: Vec<rings::RingSystem>,
     /// The resurfacing event if it lies before the epoch, and the coronae and domes
@@ -510,7 +512,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 282;
+pub const FINISH_VERSION: u64 = 283;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -1481,6 +1483,16 @@ fn held_up(load: Option<&[f32]>, lifted: Option<&[f32]>) -> Option<Vec<f32>> {
 
 /// What one stamp of the finishing pass produces: the writes, a record for the sidecar
 /// when the crater is large enough, and the lava smear a flood's pass took out.
+/// The share the rain has left of the relief of each canyon, graben, ridge and scarp that the
+/// finish draws, in the order of their lists (F475).
+#[derive(Clone, Debug)]
+pub struct ReliefLeft {
+    pub canyons: Vec<f32>,
+    pub graben: Vec<f32>,
+    pub ridges: Vec<f32>,
+    pub scarps: Vec<f32>,
+}
+
 type WaveOutput = (
     StampOutput,
     Option<CraterRecord>,
@@ -2256,6 +2268,12 @@ pub fn finish(
         Replay(usize),
         FossilRivers,
     }
+    let mut relief_left = ReliefLeft {
+        canyons: vec![1.0; canyons.len()],
+        graben: vec![1.0; graben.len()],
+        ridges: vec![1.0; ridges.len()],
+        scarps: vec![1.0; scarps.len()],
+    };
     let mut events: Vec<(f64, u8, u64, Event)> = Vec::with_capacity(
         loop_craters.len()
             + scarps.len()
@@ -2586,10 +2604,10 @@ pub fn finish(
         }
         // Stamps in a wave have disjoint footprints: compute them in parallel against the
         // state before the wave, then apply them in order.
-        let outputs: Vec<Option<WaveOutput>> = wave
+        let outputs: Vec<(Option<WaveOutput>, f32)> = wave
             .par_iter()
             .map(|&ei| {
-                with_stamper(&grid, |stamper| match &events[ei].3 {
+                let mut drawn = with_stamper(&grid, |stamper| match &events[ei].3 {
                     Event::Loop(li) => {
                         if std::env::var_os("EXOGEN_SKIP_LOOP_RESTORE").is_some() {
                             return None;
@@ -3145,10 +3163,32 @@ pub fn finish(
                         Some((out, record, None))
                     }
                     Event::FossilRivers => None,
-                })
+                });
+                // What the rain since has left of a canyon, a graben, a ridge or a scarp (F475).
+                let stood = match &events[ei].3 {
+                    Event::Canyon(k) => Some(canyons[*k].slopes()),
+                    Event::Graben(k) => Some(graben[*k].slopes()),
+                    Event::Ridge(k) => Some(ridges[*k].slopes()),
+                    Event::Scarp(k) => Some(scarps[*k].slopes()),
+                    _ => None,
+                };
+                let left = match (&rain, stood, &mut drawn) {
+                    (Some(rain), Some((size, since)), Some((out, ..))) => {
+                        rain.weather(out, &layers, &grid, size, &since)
+                    }
+                    _ => 1.0,
+                };
+                (drawn, left)
             })
             .collect();
-        for (&ei, output) in wave.iter().zip(outputs) {
+        for (&ei, (output, left)) in wave.iter().zip(outputs) {
+            match &events[ei].3 {
+                Event::Canyon(k) => relief_left.canyons[*k] = left,
+                Event::Graben(k) => relief_left.graben[*k] = left,
+                Event::Ridge(k) => relief_left.ridges[*k] = left,
+                Event::Scarp(k) => relief_left.scarps[*k] = left,
+                _ => {}
+            }
             let Some((out, record, taken)) = output else {
                 continue;
             };
@@ -3532,6 +3572,7 @@ pub fn finish(
         shields,
         canyons,
         graben,
+        relief_left,
         rings: ring_systems,
         resurfacing,
         coronae: rock_coronae,

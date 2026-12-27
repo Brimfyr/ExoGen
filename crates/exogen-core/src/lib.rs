@@ -27,6 +27,7 @@ pub mod ground;
 pub mod insolation;
 pub mod mantle;
 pub mod moisture;
+mod multigrid;
 pub mod noise;
 pub mod orbital;
 pub mod params;

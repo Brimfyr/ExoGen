@@ -294,6 +294,12 @@ impl Trough {
         self.points[self.points.len() / 2]
     }
 
+    /// Its depth and the length of its walls' slopes as they lie back, m, and when its parts
+    /// opened, as the rain wears it (F475).
+    pub fn slopes(&self) -> ((f64, f64), Vec<f64>) {
+        ((self.depth, 0.25 * self.width), trough_times(self, 5))
+    }
+
     pub fn cap_radius(&self, body_radius: f64) -> f64 {
         (0.5 * self.length + 1.5 * self.width) / body_radius
     }
@@ -519,6 +525,29 @@ pub fn rise_progress(rise: &Rise, t: f64) -> f64 {
 /// Growth of a trough by a time, 0 to 1.
 pub fn trough_progress(trough: &Trough, t: f64) -> f64 {
     smooth(t, trough.start_gyr, trough.end_gyr)
+}
+
+/// Times by which a trough had grown each of `parts` even parts of its depth, taken at their
+/// middles: when it formed, for one that opened at once (F475).
+pub fn trough_times(trough: &Trough, parts: usize) -> Vec<f64> {
+    if trough.end_gyr <= trough.start_gyr {
+        return vec![trough.start_gyr];
+    }
+    let when = |share: f64| {
+        let (mut lo, mut hi) = (trough.start_gyr, trough.end_gyr);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if trough_progress(trough, mid) < share {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    (0..parts)
+        .map(|k| when((k as f64 + 0.5) / parts as f64))
+        .collect()
 }
 
 /// The lava a shield's rise had brought it by a time, m³ (F164), between the ends of the
@@ -4734,6 +4763,34 @@ mod tests {
             assert_eq!(shield_failed(age, s), 0.0);
         }
         assert!(venus.shields.iter().any(|s| s.failure.is_some()));
+    }
+
+    /// F475. The parts of a trough's depth are as old as it was when it had grown them.
+    #[test]
+    fn a_trough_opens_part_by_part() {
+        let mut t = Trough {
+            points: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            spacing: 1e6,
+            length: 1e6,
+            width: 1e5,
+            depth: 5e3,
+            flank: 0.0,
+            tip_rate: 0.0,
+            tilt: 0.0,
+            start_gyr: 0.4,
+            end_gyr: 2.0,
+            id: 1,
+            kind: TroughKind::Rift,
+            segments: Vec::new(),
+        };
+        let times = trough_times(&t, 5);
+        println!("{times:.3?}");
+        for (k, &when) in times.iter().enumerate() {
+            assert!((trough_progress(&t, when) - (0.1 + 0.2 * k as f64)).abs() < 1e-6);
+        }
+        assert!((times[2] - 1.2).abs() < 1e-6);
+        t.end_gyr = t.start_gyr;
+        assert_eq!(trough_times(&t, 5), [0.4]);
     }
 
     /// F473: what rivers cut from a volcano its lava puts back once it is full, no more of it than

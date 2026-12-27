@@ -213,12 +213,14 @@ pub fn convected(over: &Overturning, surface: &[f64], deep: &[f64]) -> Vec<f64> 
 /// the step's start, down and up the places in turn, until no place moves by more than
 /// OCEAN_ADVECT_TOLERANCE K, OCEAN_ADVECT_SWEEPS times at most. A place `held` keeps its
 /// temperature, a sea under its ice at its freezing point, and gathers the heat brought it
-/// instead, m³ K. Returns the places' new temperatures and the heat the held places gathered.
+/// instead, m³ K, until that comes to what melts its ice, so many K of its own water. From there
+/// its water mixes with what flows through it as an open sea's does, and what heat is left goes on
+/// with the flow (F477). Returns the places' new temperatures and the heat the held places gathered.
 pub fn advect(
     faces: &[(usize, usize, f64)],
     (up, deep, warmth): (&[f64], &[f64], &[f64]),
     water: &[f64],
-    held: &[bool],
+    held: &[Option<f64>],
     temps: &[f64],
     dt: f64,
 ) -> (Vec<f64>, Vec<f64>) {
@@ -246,11 +248,17 @@ pub fn advect(
     for sweep in 0..OCEAN_ADVECT_SWEEPS {
         let mut most = 0.0f64;
         let mut visit = |p: usize| {
-            if held[p] || water[p] <= 0.0 {
+            if water[p] <= 0.0 {
                 return;
             }
             let brought: f64 = into(p).iter().map(|&(q, f)| f * after[q]).sum();
-            let v = (water[p] * temps[p] + dt * (brought + given(p))) / (water[p] + dt * taken[p]);
+            let ends = |start: f64| {
+                (water[p] * start + dt * (brought + given(p))) / (water[p] + dt * taken[p])
+            };
+            let v = match held[p] {
+                Some(melts) => ends(temps[p] - melts).max(temps[p]),
+                None => ends(temps[p]),
+            };
             most = most.max((v - after[p]).abs());
             after[p] = v;
         };
@@ -265,7 +273,7 @@ pub fn advect(
     }
     let brought = (0..n)
         .map(|p| {
-            if !held[p] {
+            if held[p].is_none() || after[p] > temps[p] {
                 return 0.0;
             }
             let carried: f64 = into(p)
@@ -657,7 +665,7 @@ mod tests {
             assert!(faces.contains(face), "{face:?}");
         }
         let water = vec![1e3; n];
-        let held = vec![false; n];
+        let held = vec![None; n];
         let temps = vec![290.0; n];
         let none = vec![0.0; n];
         let (after, _) = advect(
@@ -719,7 +727,8 @@ mod tests {
         let water = [1e6; 5];
         let kept: f64 = warmth.iter().sum();
         let dt = 0.1;
-        for held in [[false; 5], [false, false, true, false, false]] {
+        let iced = Some(f64::INFINITY);
+        for held in [[None; 5], [None, None, iced, None, None]] {
             let (after, brought) = advect(
                 &over.faces,
                 (&over.up, &deep, &warmth),
@@ -732,10 +741,10 @@ mod tests {
                 .map(|p| water[p] * (after[p] - locked[p]) + brought[p])
                 .sum();
             assert!(change.abs() < 1e-6 * kept * dt, "{change}");
-            assert!(held[2] == (brought[2] != 0.0), "{brought:?}");
+            assert!(held[2].is_some() == (brought[2] != 0.0), "{brought:?}");
             assert!(after[0] > locked[0] && after[1] > locked[1], "{after:?}");
             assert!(after[3] < locked[3] && after[4] < locked[4], "{after:?}");
-            assert!(held[2] || after[2] < locked[2], "{after:?}");
+            assert!(held[2].is_some() || after[2] < locked[2], "{after:?}");
         }
         // Side by side.
         let shift = |faces: &[(usize, usize, f64)]| -> Vec<(usize, usize, f64)> {
@@ -785,7 +794,7 @@ mod tests {
         assert!((deep[0] - 294.4).abs() < 1e-5, "{}", deep[0]);
         // Its heat through a short step: what the mixed layers gain, the water beneath gives.
         let water = [1e6; 5];
-        let held = [false; 5];
+        let held = [None; 5];
         let dt = 10.0;
         let none = [0.0; 5];
         let (after, brought) = advect(
@@ -807,7 +816,7 @@ mod tests {
         assert!(brought.iter().all(|&b| b == 0.0));
         assert!(after[0] < surface[0] && after[1] > surface[1], "{after:?}");
         // A place held at its freezing point gathers the heat brought it instead.
-        let held = [true, false, false, false, false];
+        let held = [Some(f64::INFINITY), None, None, None, None];
         let none = [0.0; 5];
         let (after, brought) = advect(
             &over.faces,
@@ -842,8 +851,8 @@ mod tests {
         water[n - 1] = 1e12;
         let mut temps = vec![280.0; n];
         (temps[0], temps[n - 1]) = (272.0, 300.0);
-        let mut held = vec![false; n];
-        held[0] = true;
+        let mut held = vec![None; n];
+        held[0] = Some(f64::INFINITY);
         let none = vec![0.0; n];
         let dt = 86_400.0;
         let (after, brought) = advect(&faces, (&none, &none, &none), &water, &held, &temps, dt);
@@ -859,6 +868,45 @@ mod tests {
             brought[0]
         );
         assert!(brought[1..].iter().all(|&b| b == 0.0));
+    }
+
+    /// F477: a sliver of water under ice, with a current of 9 K warmer water through it 864 times over
+    /// in the step, gathers that warmth as far as it melts its ice. Then it stands no warmer than
+    /// the water that came, and what is left goes on to the sea past it. Ice that needs more than the
+    /// current brings stays, its water at its freezing point. No heat is made or lost.
+    #[test]
+    fn a_current_melts_ice_and_leaves_no_water_warmer_than_itself() {
+        let faces = [(0, 1, 1e6), (1, 2, 1e6)];
+        let water = [1e14, 1e8, 1e12];
+        let temps = [280.0, 271.0, 274.0];
+        let (dt, none) = (86_400.0, [0.0; 3]);
+        let through = 1e6 * dt;
+        let brings = through * (temps[0] - temps[1]) / water[1];
+        for (melts, opens) in [
+            (0.5, true),
+            (0.5 * brings, true),
+            (0.99 * brings, true),
+            (1.01 * brings, false),
+            (10.0 * brings, false),
+        ] {
+            let held = [None, Some(melts), None];
+            let (after, brought) = advect(&faces, (&none, &none, &none), &water, &held, &temps, dt);
+            println!("ice worth {melts:.0} K of {brings:.0}: {after:?}, gathered {brought:?}");
+            assert_eq!(after[1] > temps[1], opens, "{after:?}");
+            assert!(after[1] <= temps[0], "{after:?}");
+            // What came with the water, less what left with it, is in the water and the ice.
+            let ice = if opens { melts * water[1] } else { brought[1] };
+            let kept = water[1] * (after[1] - temps[1]) + ice;
+            let came = through * (temps[0] - after[1]);
+            assert!(
+                (kept - came).abs() < 1e-6 * came.max(water[1]),
+                "{kept} {came}"
+            );
+            assert!(opens || (ice / water[1] - brings).abs() < 1e-6 * brings);
+            let past = water[2] * (after[2] - temps[2]);
+            let given = through * (after[1] - after[2]);
+            assert!((past - given).abs() < 1e-6 * given.abs().max(water[2]));
+        }
     }
 
     /// F272: trades and westerlies over a basin between two meridional coasts turn a gyre

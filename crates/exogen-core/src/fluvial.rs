@@ -73,7 +73,10 @@ pub fn erodibility(density: f64, gravity: f64, strength: f64) -> f64 {
 /// none is left, the last spreading what no sea has room for over all the sea it reached. Where
 /// the sea has `waves` under gravity `g`, each step's mouths' load is laid along their coasts as
 /// their waves carry it before it is built out (F429). Through today's climate's span,
-/// FLUVIAL_SPAN_YR in FLUVIAL_STEPS steps (`erode_over`).
+/// FLUVIAL_SPAN_YR in FLUVIAL_STEPS steps (`erode_over`). What glaciers have `brought` to where
+/// they end on the land, m³ at each cell, their water carries on with the rivers' own from the
+/// first step (F476).
+#[allow(clippy::too_many_arguments)]
 pub fn erode(
     grid: CubeSphere,
     layers: &mut LayerSet,
@@ -82,6 +85,7 @@ pub fn erode(
     liquid: (f64, f64, f64),
     lithosphere: (f64, f64, f64, f64),
     waves: Option<(&crate::waves::Waves, f64)>,
+    brought: Option<&[f64]>,
 ) -> Erosion {
     let span = (FLUVIAL_SPAN_YR, FLUVIAL_STEPS);
     erode_over(
@@ -91,7 +95,7 @@ pub fn erode(
         water,
         liquid,
         lithosphere,
-        waves,
+        (waves, brought),
         span,
         false,
     )
@@ -112,7 +116,7 @@ pub fn erode_over(
     water: (&[f32], &[f32]),
     (radius, density, sea_level): (f64, f64, f64),
     (hold, crust, mantle, k2): (f64, f64, f64, f64),
-    waves: Option<(&crate::waves::Waves, f64)>,
+    (waves, brought): (Option<(&crate::waves::Waves, f64)>, Option<&[f64]>),
     (span, steps): (f64, usize),
     rising: bool,
 ) -> Erosion {
@@ -150,7 +154,8 @@ pub fn erode_over(
     let mut wet = sea.to_vec();
     // The seas a load filled to their level: land for the steps after, whatever they sink.
     let mut filled = vec![false; n];
-    let mut pending = vec![0.0f64; n];
+    let mut pending = brought.map_or_else(|| vec![0.0f64; n], <[f64]>::to_vec);
+    let brought: f64 = pending.iter().sum();
     // The level the sea stands at, and the liquid in it, m³.
     let mut sea_level = sea_level;
     let liquid: f64 = if rising && laying {
@@ -332,6 +337,7 @@ pub fn erode_over(
     }
     // Of what the floor took, what lies over the level where no sea had room left.
     out.floor -= out.over;
+    out.carried_on -= brought;
     out.to_sea = reached - out.carried_on;
     if std::env::var_os("EXOGEN_DEBUG").is_some() {
         eprintln!(
@@ -940,6 +946,7 @@ mod tests {
                 (radius, 1_000.0, 0.0),
                 (hold, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
                 None,
+                None,
             );
             let fell = land_mean(&start) - land_mean(&layers);
             let share = fell / ((moved.cut - moved.laid) / land);
@@ -1004,7 +1011,7 @@ mod tests {
                 (&runoff, &gain),
                 (2e6, 1_000.0, 0.0),
                 (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
-                None,
+                (None, None),
                 (span, steps),
                 false,
             )
@@ -1059,7 +1066,7 @@ mod tests {
             (&runoff, &gain),
             (2e6, 1_000.0, 0.0),
             (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
-            None,
+            (None, None),
             (5e7, 1),
             true,
         );
@@ -1117,7 +1124,7 @@ mod tests {
                     (&runoff, &gain),
                     (radius, 1_000.0, level),
                     (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
-                    None,
+                    (None, None),
                     (1e8 / calls as f64, 20 / calls),
                     true,
                 );
@@ -1181,7 +1188,7 @@ mod tests {
                 (&runoff, &gain),
                 (radius, 1_000.0, 0.0),
                 (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
-                None,
+                (None, None),
                 (5e7, 1),
                 rising,
             );
@@ -1338,6 +1345,7 @@ mod tests {
             (radius, 1_000.0, 0.0),
             (2e6, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
             None,
+            None,
         );
         let after = route(&layers);
         println!(
@@ -1488,6 +1496,7 @@ mod tests {
             (2e6, 1_000.0, 0.0),
             (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
             None,
+            None,
         );
         println!("{moved:?}");
         assert!(moved.to_sea > 0.0 && moved.floor > 0.0);
@@ -1497,6 +1506,55 @@ mod tests {
             "{moved:?}"
         );
         assert!(moved.sank > 0.0);
+    }
+
+    /// F476. What glaciers bring to where they end on the land the rivers carry on with what they cut
+    /// themselves, all of it to the sea or a lake, and leave no heap where it was brought.
+    #[test]
+    fn the_rivers_carry_on_what_glaciers_bring() {
+        let grid = CubeSphere::new(48);
+        let top = [0.0, 0.0, 1.0];
+        let noise = crate::noise::GradientNoise::new(7);
+        let from_top = |d: [f64; 3]| dot(d, top).clamp(-1.0, 1.0).acos();
+        let (island, sea) = ground(grid, |d| {
+            1_000.0 - 2_000.0 * from_top(d) + 200.0 * noise.fbm(d, 60.0, 3, 2.0, 0.5)
+        });
+        let n = grid.cell_count();
+        let (runoff, gain) = (vec![2e-5f32; n], vec![-1e-6f32; n]);
+        // Where it lies it would stand some 500 m high.
+        let brought: Vec<f64> = (0..n)
+            .map(|k| from_top(grid.center(grid.cell(k))))
+            .map(|r| if (0.18..0.22).contains(&r) { 2e12 } else { 0.0 })
+            .collect();
+        let given: f64 = brought.iter().sum();
+        let run = |brought: Option<&[f64]>| {
+            let mut layers = island.clone();
+            let moved = erode(
+                grid,
+                &mut layers,
+                &sea,
+                (&runoff, &gain),
+                (2e6, 1_000.0, 0.0),
+                (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
+                None,
+                brought,
+            );
+            (moved, layers.height())
+        };
+        let ((alone, bare), (moved, after)) = (run(None), run(Some(&brought)));
+        let heap = (0..n)
+            .filter(|&k| brought[k] > 0.0)
+            .map(|k| after.as_slice()[k] - bare.as_slice()[k])
+            .fold(f32::MIN, f32::max);
+        let kept = moved.laid + moved.to_sea - moved.cut;
+        println!(
+            "of {given:.3e} m³ brought {:.9} came to the lakes and the sea, {:.3} more to the sea; {heap:.0} m where it was brought",
+            kept / given,
+            (moved.to_sea - alone.to_sea) / given
+        );
+        assert!((kept / given - 1.0).abs() < 1e-6, "{moved:?}");
+        assert!((moved.floor + moved.over - moved.to_sea).abs() < 1e-9 * moved.to_sea);
+        assert!(moved.to_sea > alone.to_sea && heap < 100.0, "{heap}");
     }
 
     /// A pitted island whose slope holds a hollow `wide` radians across, 300 m below the sea's
@@ -1530,6 +1588,7 @@ mod tests {
             (&runoff, &gain),
             (2e6, 1_000.0, 0.0),
             (hold, DENSITY_CRUST_ROCK, DENSITY_ROCK, earth_k2()),
+            None,
             None,
         );
         let h = layers.height();
@@ -1700,7 +1759,7 @@ mod tests {
                 (&runoff, &gain),
                 (2e6, 1_000.0, 0.0),
                 (2e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, k_earth),
-                None,
+                (None, None),
                 (1e4, 1),
                 false,
             )

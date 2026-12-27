@@ -2994,6 +2994,11 @@ pub const TRAP_HEIGHT_LEVELS: usize = 7;
 /// through at most CYCLE_SPIN_UP_YEARS cycles, the frost its air lays coming to its own over
 /// decades of its years, before its places run from them.
 pub const CYCLE_SPIN_UP_YEARS: usize = 100;
+/// F474: how much higher, in scale heights, one in TRAP_RISE_APART of the climate's cells each way
+/// runs its traps again, to find what height does to them.
+pub const TRAP_RISE: f64 = 0.25;
+pub const TRAP_RISE_APART: u32 = 4;
+
 /// F259, F427: the traps' table the caps are laid by reaches TRAP_HEADROOM m over the finer
 /// grid's highest ground, the caps' own heights over it.
 pub const TRAP_HEADROOM: f64 = 10_000.0;
@@ -3250,7 +3255,7 @@ pub const GLACIER_NH3_K_COND: f64 = 1.5;
 /// - Positive-degree-day ice melt factor 8 mm w.e. K^-1 day^-1 (Braithwaite 1995; Hock 2003);
 ///   fallback accumulation rate at 255 K where no precipitation field is supplied, m ice/yr.
 /// - Equilibration horizons (working-liquid ice sheets 50 kyr; fixed-inventory volatile caps
-///   1 Myr) stepped with geometrically growing implicit M-matrix backward-Euler steps.
+///   1 Myr) stepped with geometrically growing implicit backward-Euler steps.
 /// - Bassis and Walker (2012) brittle ice-cliff yield strength 1 MPa -> max calving freeboard
 ///   tau_y / (rho_i g) (~111 m on Earth); minimum coastal glacier thickness 1 m for calving/shelf.
 /// - Herman et al. (2015, Science) glacial erosion law e_dot = K_g u_s^2 with K_g = 2.7e-7
@@ -3266,8 +3271,6 @@ pub const GLACIER_FALLBACK_ACCUM_M_YR: f64 = 0.25;
 pub const GLACIER_MELT_SPAN_YR: f64 = 5.0e4;
 pub const GLACIER_VOLATILE_SPAN_YR: f64 = 1.0e6;
 pub const GLACIER_SIA_STEPS: usize = 48;
-pub const GLACIER_SIA_CG_ITERS: usize = 200;
-pub const GLACIER_SIA_TOL: f64 = 1e-7;
 pub const GLACIER_ICE_CLIFF_YIELD: f64 = 1.0e6;
 pub const GLACIER_CALVING_MIN_ICE_M: f64 = 1.0;
 pub const GLACIER_SHELF_SPAN_YR: f64 = 2.0e3;
@@ -3279,8 +3282,16 @@ pub const GLACIER_SHELF_REACH: f64 = 1.0e5;
 pub const GLACIER_SHELF_MOST_DIFFUSIVITY: f64 = 1.0e4;
 pub const GLACIER_EROSION_COEFF: f64 = 2.7e-7;
 pub const GLACIER_EROSION_SPAN_YR: f64 = 1.0e6;
-pub const GLACIER_EROSION_STEPS: usize = 4;
+/// F476: 32 rounds come within 1% of what 64 cut of the Earth-like's bed and 2% of their deepest
+/// trough. Four, as until M128, come within 5% and 10%.
+pub const GLACIER_EROSION_STEPS: usize = 32;
 pub const GLACIER_EROSION_MAX_SPEED_M_YR: f64 = 300.0;
+/// F476: how steeply a glacier's bed may rise along its way, as a share of how steeply the ice's
+/// surface falls over it. Water that climbs out of a hollow more steeply cools under its freezing
+/// point as the weight on it lessens. It freezes, shuts its own channels, and drops what it carries,
+/// and the hollow deepens no more (Alley et al. 1998 and 2003, as later papers quote them). It
+/// begins at 1.2 for water full of air and 1.7 for pure water. A stated value between them.
+pub const GLACIER_CLIMB: f64 = 1.5;
 /// F446: 2D Shallow Shelf Approximation (SSA) sea-glacier solver (Weertman 1957; Goodman and
 /// Pierrehumbert 2003; Pollard and Kasting 2005): minimum regularized strain rate, s^-1;
 /// minimum basal drag speed, m/s (ensures SPD on landless aquaplanets); outer Picard passes,

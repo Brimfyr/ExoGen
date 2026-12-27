@@ -11,17 +11,19 @@
 //!    ("sea glaciers", Weertman 1957; Goodman and Pierrehumbert 2003; Pollard and Kasting 2005).
 //! 3. **2D Spherical Shallow-Ice Approximation (SIA)** for grounded ice sheets, valley glaciers,
 //!    lobate margins, N2/CO2/CH4/NH3 glaciers, and collapsed-atmosphere night-to-day return flow
-//!    (Glen 1955; Weertman 1957; Jarosch et al. 2013; Turbet et al. 2017), solved via an
-//!    unconditionally positive, strictly mass-conserving M-matrix backward-Euler scheme on the
-//!    equiangular cubesphere.
+//!    (Glen 1955; Weertman 1957; Turbet et al. 2017), solved on the equiangular cubesphere by
+//!    backward-Euler steps implicit in the ice's surface, each cell holding no less than none
+//!    (F474).
 //! 4. **Coastal calving fronts & floating ice shelves**: open-water coasts act as Dirichlet
 //!    calving sinks bounded by Bassis and Walker's (2012) brittle ice-cliff freeboard limit,
 //!    while frozen-bay coasts feed grounding-line flux into Weertman-spreading floating shelves.
-//! 5. **Warm-based sliding glacial erosion & moraines**: subglacial abrasion scaled by sliding
-//!    velocity squared (Herman et al. 2015) and rock strength carves U-shaped troughs and
-//!    overdeepened coastal fjords down toward flotation while routing eroded till along ice flow
-//!    to deposit terminal/lateral moraines and marine morainal banks with exact mass conservation.
+//! 5. **Warm-based sliding glacial erosion**: subglacial abrasion scaled by sliding velocity
+//!    squared (Herman et al. 2015) and rock strength carves U-shaped troughs and overdeepened
+//!    coastal fjords down toward flotation. What it grinds off is carried along the ice's surface
+//!    to where the ice ends, whole (F476).
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::f64::consts::{PI, TAU};
 
 use rayon::prelude::*;
@@ -29,6 +31,7 @@ use rayon::prelude::*;
 use crate::constants::*;
 use crate::geom::angle_between;
 use crate::grid::CubeSphere;
+use crate::multigrid::Symmetric;
 
 /// Seconds per Julian Earth year.
 const YEAR_S: f64 = 365.25 * 86_400.0;
@@ -288,6 +291,18 @@ impl Rheology {
             0.0
         };
         (d_def, d_slide)
+    }
+
+    /// The stress at which a sheet of the ice spreads as fast as its surface is renewed, Pa
+    /// (F474): the plastic stress its flow stands for. A sheet L from middle to margin, whose
+    /// surface gains and loses `renewal` m/s, passes renewal L at its slope through its
+    /// thickness H, 2 A tau^n H² / (n + 2), and stands H² = 2 tau L / (rho g) high, so that
+    /// tau^(n + 1) = (n + 2) renewal rho g / (4 A), however wide it is. Ice sheets' come to some
+    /// 100 kPa, as measured, and soft nitrogen's to some hundreds of pascals.
+    pub fn spreading_stress(&self, renewal: f64, gravity: f64, fluidity: f64) -> f64 {
+        let n = self.n;
+        ((n + 2.0) * renewal.max(0.0) * self.density * gravity / (4.0 * fluidity.max(1e-300)))
+            .powf(1.0 / (n + 1.0))
     }
 
     /// Maximum mechanically sustainable subaerial calving ice-cliff freeboard height, m
@@ -776,6 +791,32 @@ pub fn annual_mass_balance(
     (acc_m_yr - melt_m_yr) / YEAR_S
 }
 
+/// How much higher an ice's surface is taken to read how its growth falls with height, m.
+const SURFACE_STEP: f64 = 100.0;
+
+/// The most rounds in which the cells that hold ice are told from the bare, and how close to what
+/// they hold each round comes, m a step.
+const HELD_ROUNDS: usize = 24;
+const HELD_SHORT: f64 = 2e-3;
+
+/// The most passes in which a step's flow and its ice come to agree, the most in each of the last
+/// steps, and how little of the ice a pass must move for them to.
+const FLOW_PASSES: usize = 3;
+const FLOW_LAST_STEPS: usize = 4;
+const FLOW_LAST_PASSES: usize = 20;
+const FLOW_SETTLED: f64 = 1e-4;
+
+/// F474. The most a step may change what a place gains or melts, by the height its ice comes to,
+/// m of ice, and the shortest step it is shortened to for that, years.
+const MELT_STRAYS: f64 = 100.0;
+const MELT_SHORTEST_YR: f64 = 5.0;
+
+/// The least share of what an edge passed that a pass takes it for passing next.
+const FLOW_LEAST: f64 = 1e-6;
+
+/// The conductance that counts for nothing, as a share of what a step's own time gives a cell.
+const FLOW_FAINT: f64 = 1e-2;
+
 /// An undirected finite-volume edge connecting two adjacent cubesphere cells `a < b`.
 #[derive(Clone, Copy, Debug)]
 struct SiaEdge {
@@ -786,6 +827,9 @@ struct SiaEdge {
     /// Finite-volume conductance `L_ab / d_ab` (dimensionless), with `L_ab = 0.5*(A_a + A_b)/d_ab`.
     geom: f64,
 }
+
+/// What an ice gives or takes at its surface, for ice `h` m thick on each cell (F474).
+pub type AtSurface<'a> = &'a (dyn Fn(&[f64]) -> Vec<f64> + Sync);
 
 /// Mass-balance forcing for grounded SIA glacier equilibration (F447).
 pub enum SiaBalance<'a> {
@@ -803,16 +847,19 @@ pub enum SiaBalance<'a> {
         lapse_rate: f64,
         t_melt: f64,
     },
-    /// Closed volatile inventory (`wanted_volume` m^3) with linear frost growth rate `rate[k]`
-    /// (m ice / s): equilibrium offset `g0` solved at each step so total ice volume stays exact
-    /// (Pluto N2, Mars CO2, collapsed tidally locked CO2 nightside).
-    FixedLinear { rate: &'a [f64], wanted_volume: f64 },
+    /// Closed volatile inventory (`wanted_volume` m^3) with linear frost growth rate `rate`
+    /// (m ice / s) at the ice's own surface: equilibrium offset `g0` solved at each step so total
+    /// ice volume stays exact (Pluto N2, Mars CO2, collapsed tidally locked CO2 nightside).
+    FixedLinear {
+        rate: AtSurface<'a>,
+        wanted_volume: f64,
+    },
     /// Closed volatile inventory (`wanted_volume` m^3) driven by Ingersoll (1970) log saturation
-    /// vapour pressure `ln_p_sat[k]` (ln Pa) at exchange factor `exchange_m_s_pa` (m ice / s / Pa):
-    /// equilibrium air vapour pressure `p_air` solved at each step so total ice volume stays exact
-    /// (Mars H2O, Pluto CH4).
+    /// vapour pressure `ln_p_sat` (ln Pa) at the ice's own surface, at exchange factor
+    /// `exchange_m_s_pa` (m ice / s / Pa): equilibrium air vapour pressure `p_air` solved at each
+    /// step so total ice volume stays exact (Mars H2O, Pluto CH4).
     FixedVapour {
-        ln_p_sat: &'a [f64],
+        ln_p_sat: AtSurface<'a>,
         exchange_m_s_pa: f64,
         wanted_volume: f64,
     },
@@ -855,14 +902,16 @@ pub struct SiaResult {
 pub struct GlacialErosion {
     /// Net thickness eroded from each cell, m (>= 0).
     pub cut: Vec<f64>,
-    /// Net till/moraine thickness deposited on each cell (land moraines and marine banks), m (>= 0).
-    pub moraine: Vec<f64>,
+    /// What the ice brings to each cell it ends beside, bare land or sea, m^3 (F476).
+    pub brought: Vec<f64>,
+    /// How thick the ice is that brings its load to the sea, by what each front brings, m.
+    pub front: f64,
     /// Total volume of rock/regolith eroded, m^3.
     pub total_cut: f64,
-    /// Total volume deposited as terrestrial moraines, m^3.
-    pub total_moraine_land: f64,
-    /// Total volume deposited as marine morainal banks on the seafloor, m^3.
-    pub total_moraine_sea: f64,
+    /// Total volume brought to where the ice ends on land, m^3.
+    pub total_brought_land: f64,
+    /// Total volume brought to where it ends in the sea, m^3.
+    pub total_brought_sea: f64,
     /// Maximum single-cell glacial trough incision depth, m.
     pub deepest_cut: f64,
     /// Maximum basal sliding velocity encountered, m/yr.
@@ -964,9 +1013,14 @@ impl SiaMesh {
         self.area.len()
     }
 
-    /// Equilibrate grounded SIA ice thickness `H` (seeded from `initial_h`) over `cfg.span_yr`
-    /// using an unconditionally positive, mass-conserving M-matrix backward-Euler scheme with
-    /// Jarosch et al. (2013) upwind thickness and bed-slope splitting.
+    /// Equilibrate grounded SIA ice thickness `H` (seeded from `initial_h`) over `cfg.span_yr`,
+    /// each step implicit in the ice's surface, its thickness at the edge between two cells the
+    /// higher surface's, and no cell holding less than none (F474).
+    ///
+    /// Until M128 a step let ice go by its thickness on one hand and by the slope of its bed on
+    /// the other (Jarosch et al. 2013). The two only cancel over a level surface while the ice
+    /// keeps the thickness it had, so soft ice in a deep hollow stood hundreds of metres higher
+    /// in one cell than in the next, and in places in towers.
     #[allow(clippy::too_many_arguments)]
     pub fn solve(
         &self,
@@ -994,16 +1048,14 @@ impl SiaMesh {
             };
         }
 
-        // Mildly growing time steps summing exactly to `span_yr * YEAR_S`: resolves initial slope
-        // adjustment and valley channeling while keeping late-stage step sizes modest so nonlinear
-        // semi-implicit SIA flow tracks exact steady state without Picard oscillation.
+        // Mildly growing time steps summing exactly to `span_yr * YEAR_S`, short while the ice
+        // first finds its slopes and valleys.
         let total_s = cfg.span_yr * YEAR_S;
         let steps = cfg.steps.max(1);
         let dts = geometric_steps(total_s, steps, 1.08);
 
         let mut w_diff = vec![0.0f64; ne];
-        let mut c_a2b = vec![0.0f64; ne];
-        let mut c_b2a = vec![0.0f64; ne];
+        let mut passed = vec![0.0f64; ne];
         let mut sink_diag = vec![0.0f64; n];
         let mut diag = vec![0.0f64; n];
         let mut rhs = vec![0.0f64; n];
@@ -1014,15 +1066,6 @@ impl SiaMesh {
         let mut active_cells: Vec<usize> = Vec::new();
         let mut active_edges: Vec<usize> = Vec::new();
 
-        // Reusable BiCGSTAB scratch vectors.
-        let mut r = vec![0.0f64; n];
-        let mut r0 = vec![0.0f64; n];
-        let mut p = vec![0.0f64; n];
-        let mut v = vec![0.0f64; n];
-        let mut s_vec = vec![0.0f64; n];
-        let mut t_vec = vec![0.0f64; n];
-        let mut y = vec![0.0f64; n];
-        let mut z = vec![0.0f64; n];
         let mut x = vec![0.0f64; n];
 
         let freeboard_ratio = if cfg.liquid_density > cfg.rheology.density {
@@ -1031,8 +1074,35 @@ impl SiaMesh {
             0.0
         };
         let mut mb_step = vec![0.0f64; n];
+        // How much less the ice of each cell grows for each metre its surface rises, 1/s.
+        let mut falls = vec![0.0f64; n];
+        // What a working liquid's ice gains or melts at a cell with `h` m of it there, m of ice a
+        // second.
+        let melting = |k: usize, h: f64| -> f64 {
+            let SiaBalance::OpenPdd {
+                t_mean,
+                t_max,
+                precip,
+                lapse_rate,
+                t_melt,
+            } = balance
+            else {
+                return 0.0;
+            };
+            let cool = (*lapse_rate * h).max(0.0);
+            annual_mass_balance(
+                t_mean[k] - cool,
+                t_max[k] - cool,
+                precip[k],
+                cfg.rheology.density,
+                *t_melt,
+            )
+        };
+        let melts = matches!(balance, SiaBalance::OpenPdd { .. });
+        // The longest step such an ice may take now, s.
+        let mut pace = f64::INFINITY;
 
-        for &dt_raw in &dts {
+        for (at, &dt_raw) in dts.iter().enumerate() {
             // Keep mass balance and SIA flow on the same physical clock `dt`; sub-step only when
             // fixed-vapour saturation rates would overturn the cap in a single step.
             let dt_cap = match balance {
@@ -1044,6 +1114,7 @@ impl SiaMesh {
                     exchange_m_s_pa,
                     ..
                 } => {
+                    let ln_p_sat = ln_p_sat(&h);
                     let (mut max_h, mut cap_hi_ln) = (0.0f64, f64::NEG_INFINITY);
                     for k in 0..n {
                         if !sea[k] && h[k] > 1e-3 && ln_p_sat[k].is_finite() {
@@ -1068,8 +1139,11 @@ impl SiaMesh {
             } else {
                 1
             };
-            let dt = (dt_raw / n_sub as f64).min(dt_cap.max(dt_raw / 4.0));
-            for _sub in 0..n_sub {
+            let whole = (dt_raw / n_sub as f64).min(dt_cap.max(dt_raw / 4.0));
+            let mut left = whole * n_sub as f64;
+            while left > 1e-9 * dt_raw {
+                let dt = whole.min(left).min(pace);
+                let flowed = if melts { passed.clone() } else { Vec::new() };
                 // 1. Prepare coupled mass-balance forcing `mb_step[k]` (m ice / s):
                 //    - `Open(rate)`: direct snowfall (+) and PDD melt (-) coupled implicitly
                 //      simultaneously with SIA flow so steady state satisfies `div(q) = M` with
@@ -1091,27 +1165,14 @@ impl SiaMesh {
                             }
                         }
                     }
-                    SiaBalance::OpenPdd {
-                        t_mean,
-                        t_max,
-                        precip,
-                        lapse_rate,
-                        t_melt,
-                    } => {
+                    SiaBalance::OpenPdd { .. } => {
                         implicit_mb = true;
                         for k in 0..n {
                             if sea[k] {
                                 mb_step[k] = 0.0;
                                 h[k] = 0.0;
                             } else {
-                                let cool = (*lapse_rate * h[k]).max(0.0);
-                                mb_step[k] = annual_mass_balance(
-                                    t_mean[k] - cool,
-                                    t_max[k] - cool,
-                                    precip[k],
-                                    cfg.rheology.density,
-                                    *t_melt,
-                                );
+                                mb_step[k] = melting(k, h[k]);
                             }
                         }
                     }
@@ -1120,26 +1181,33 @@ impl SiaMesh {
                         wanted_volume,
                     } => {
                         implicit_mb = true;
+                        // F474. Each cell's ice grows by the height and the slope of its own
+                        // surface, and the higher it has grown the less.
+                        let now = rate(&h);
+                        let higher: Vec<f64> = h.iter().map(|h| h + SURFACE_STEP).collect();
+                        let above = rate(&higher);
                         let (mut sum_a, mut sum_ra, mut vol_now) = (0.0, 0.0, 0.0);
                         for k in 0..n {
-                            if !sea[k] && h[k] > 1e-3 && rate[k].is_finite() {
+                            if !sea[k] && h[k] > 1e-3 && now[k].is_finite() {
                                 let a = self.area[k];
                                 sum_a += a;
-                                sum_ra += a * rate[k];
+                                sum_ra += a * now[k];
                                 vol_now += a * h[k];
                             }
                         }
                         if sum_a > 0.0 {
                             let g0 = sum_ra / sum_a + (vol_now - *wanted_volume) / (dt * sum_a);
                             for k in 0..n {
-                                mb_step[k] = if sea[k] || !rate[k].is_finite() {
-                                    0.0
+                                if sea[k] || !now[k].is_finite() {
+                                    (mb_step[k], falls[k]) = (0.0, 0.0);
                                 } else {
-                                    rate[k] - g0
-                                };
+                                    falls[k] = ((now[k] - above[k]) / SURFACE_STEP).max(0.0);
+                                    mb_step[k] = now[k] - g0;
+                                }
                             }
                         } else {
                             mb_step.fill(0.0);
+                            falls.fill(0.0);
                         }
                     }
                     SiaBalance::FixedVapour {
@@ -1150,7 +1218,7 @@ impl SiaMesh {
                         h = self.apply_fixed_vapour(
                             &h,
                             sea,
-                            ln_p_sat,
+                            &ln_p_sat(&h),
                             *exchange_m_s_pa,
                             *wanted_volume,
                             0.5 * dt,
@@ -1176,11 +1244,10 @@ impl SiaMesh {
                         active_cells.push(k);
                     } else {
                         x[k] = 0.0;
-                        y[k] = 0.0;
-                        z[k] = 0.0;
                     }
                 }
                 if active_cells.is_empty() {
+                    left -= dt;
                     continue;
                 }
                 active_edges.clear();
@@ -1189,21 +1256,38 @@ impl SiaMesh {
                     if (active[a] && active[b]) || (active[a] && sea[b]) || (active[b] && sea[a]) {
                         active_edges.push(ei);
                     } else {
-                        w_diff[ei] = 0.0;
-                        c_a2b[ei] = 0.0;
-                        c_b2a[ei] = 0.0;
+                        (w_diff[ei], passed[ei]) = (0.0, 0.0);
                     }
                 }
 
-                // 3. Nonlinear backward-Euler SIA step solved by power-law damped Picard iteration
-                //    (exact 1-step root for power-law drainage D ~ H^(n+2) |grad s|^(n-1), strictly
-                //    monotone and free of coastal checkerboard flip-flop; final `h = x` is the exact
-                //    mass-conserving M-matrix solution).
+                // 3. One backward-Euler step, implicit in the ice's surface (F474). The conductances
+                //    are the flow law's at the surface as it stands, found again until they and
+                //    the ice agree, and each cell holds no less than none.
                 let inv_dt = 1.0 / dt;
-                let w_drain = 1.0 / (2.0 * cfg.rheology.n + 2.0);
+                // A sheet's conductance goes as its thickness to the power 2 n + 1, slope and
+                // all, and its thickness as the inverse of its conductance. So each pass goes
+                // 1 / (2 n + 2) of the way in the logarithm, which for such a sheet is the whole.
+                // An edge that would pass nothing goes the same way, or thin ice on a slope would
+                // drain at one pass and stand dammed at the next. One that passed next to nothing,
+                // against what its cells hold, starts afresh.
+                let settle = 1.0 / (2.0 * cfg.rheology.n + 2.0);
+                let toward = |before: f64, now: f64, holds: f64| {
+                    if before > FLOW_FAINT * holds * inv_dt {
+                        before * (now / before).max(FLOW_LEAST).powf(settle)
+                    } else {
+                        now
+                    }
+                };
+                // Ice on its way need not be exact, and what is short of it comes with the next
+                // steps. Where it comes to rest must be.
+                let passes = if steps - at <= FLOW_LAST_STEPS {
+                    FLOW_LAST_PASSES
+                } else {
+                    FLOW_PASSES
+                };
                 h_eval.copy_from_slice(&h);
-                let picard_passes = 4usize;
-                for pass in 0..picard_passes {
+                let mut offset = 0.0f64;
+                for pass in 0..passes {
                     for k in 0..n {
                         surf[k] = if sea[k] {
                             if cfg.sea_level.is_finite() {
@@ -1218,6 +1302,7 @@ impl SiaMesh {
                     // Exact 2D rotationally isotropic cell surface gradient |grad s|_k:
                     // on a 4-neighbor quad mesh, sqrt(0.5 * sum_nb ((s_k - s_nb)/d)^2) == |grad s|
                     // identically at all orientations (eliminating grid-diagonal viscosity bias).
+                    // Bare ground that stands over the ice beside it is no slope of its surface.
                     for &k in &active_cells {
                         let sk = surf[k];
                         let mut g2 = 0.0f64;
@@ -1228,6 +1313,9 @@ impl SiaMesh {
                             } else {
                                 surf[j]
                             };
+                            if !sea[j] && h_eval[j] <= 0.0 && sj > sk {
+                                continue;
+                            }
                             let sl = (sk - sj) / self.edges[ei as usize].dist;
                             g2 += sl * sl;
                         }
@@ -1237,7 +1325,7 @@ impl SiaMesh {
                     for &k in &active_cells {
                         sink_diag[k] = 0.0;
                     }
-                    type EdgeWeight = (usize, f64, f64, f64, Option<(usize, f64)>);
+                    type EdgeWeight = (usize, f64, Option<(usize, f64)>);
                     let edge_weights: Vec<EdgeWeight> = active_edges
                         .par_iter()
                         .map(|&ei| {
@@ -1245,13 +1333,13 @@ impl SiaMesh {
                             let (a, b) = (e.a as usize, e.b as usize);
                             let (sea_a, sea_b) = (sea[a], sea[b]);
                             if sea_a && sea_b {
-                                return (ei, 0.0, 0.0, 0.0, None);
+                                return (ei, 0.0, None);
                             }
                             if sea_a || sea_b {
                                 let (land, ocean) = if sea_a { (b, a) } else { (a, b) };
                                 let hl = h_eval[land];
                                 if hl <= 1e-6 {
-                                    return (ei, 0.0, 0.0, 0.0, None);
+                                    return (ei, 0.0, None);
                                 }
                                 let s_sea = if cfg.sea_level.is_finite() {
                                     cfg.sea_level
@@ -1265,7 +1353,7 @@ impl SiaMesh {
                                 };
                                 let ds = (bed[land] + hl - s_sea).max(0.0);
                                 if ds <= 0.0 {
-                                    return (ei, 0.0, 0.0, 0.0, None);
+                                    return (ei, 0.0, None);
                                 }
                                 let slope = (ds / e.dist).max(grad_s[land]);
                                 let (dd, dsl) = cfg.rheology.sia_diffusivity(
@@ -1277,21 +1365,18 @@ impl SiaMesh {
                                 );
                                 let d_tot = dd + dsl;
                                 let alpha = e.geom * (d_tot / hl) * ds;
-                                return (ei, 0.0, 0.0, 0.0, Some((land, alpha)));
+                                return (ei, 0.0, Some((land, alpha)));
                             }
 
-                            // Interior land-land edge: Jarosch (2013) upwind thickness + M-matrix split.
-                            let (sa, sb) = (surf[a], surf[b]);
-                            let (up, dn, up_is_a) = if sa >= sb {
-                                (a, b, true)
-                            } else {
-                                (b, a, false)
-                            };
-                            let h_up = h_eval[up];
+                            // Between two cells of land the ice of the higher surface flows, as
+                            // much of it as stands over the higher of their beds: over a sill,
+                            // not the pool behind it.
+                            let (up, dn) = if surf[a] >= surf[b] { (a, b) } else { (b, a) };
+                            let h_up = h_eval[up].min(surf[up] - bed[dn]);
                             if h_up <= 1e-6 {
-                                return (ei, 0.0, 0.0, 0.0, None);
+                                return (ei, 0.0, None);
                             }
-                            let ds = (surf[up] - surf[dn]).max(0.0);
+                            let ds = surf[up] - surf[dn];
                             let slope = (0.5 * (grad_s[up] + grad_s[dn])).max(ds / e.dist);
                             let (dd, dsl) = cfg.rheology.sia_diffusivity(
                                 h_up,
@@ -1300,55 +1385,28 @@ impl SiaMesh {
                                 t_surf[up],
                                 cfg.heat_flux,
                             );
-                            let d_tot = dd + dsl;
-                            if d_tot <= 0.0 || !d_tot.is_finite() {
-                                return (ei, 0.0, 0.0, 0.0, None);
-                            }
-                            let db = bed[up] - bed[dn];
-                            if db >= 0.0 {
-                                let w = e.geom * d_tot;
-                                let c = e.geom * (d_tot / h_up) * db;
-                                if up_is_a {
-                                    (ei, w, c, 0.0, None)
-                                } else {
-                                    (ei, w, 0.0, c, None)
-                                }
-                            } else {
-                                let dh = (h_up - h_eval[dn]).max(ds);
-                                let theta = (ds / dh).clamp(0.0, 1.0);
-                                let w = theta * e.geom * d_tot;
-                                (ei, w, 0.0, 0.0, None)
-                            }
+                            let w = e.geom * (dd + dsl);
+                            (ei, if w.is_finite() { w } else { 0.0 }, None)
                         })
                         .collect();
 
-                    for (ei, w, cab, cba, coast_sink) in edge_weights {
-                        w_diff[ei] = w;
-                        c_a2b[ei] = cab;
-                        c_b2a[ei] = cba;
-                        if let Some((land, alpha)) = coast_sink {
-                            sink_diag[land] += alpha;
+                    for (ei, w, coast_sink) in edge_weights {
+                        // An edge at a coast has its sink in place of a conductance.
+                        let now = coast_sink.map_or(w, |(_, alpha)| alpha);
+                        // From what it passed at the last pass, or as the last step ended.
+                        let taken = toward(passed[ei], now, self.area[self.edges[ei].a as usize]);
+                        passed[ei] = taken;
+                        if let Some((land, _)) = coast_sink {
+                            w_diff[ei] = 0.0;
+                            sink_diag[land] += taken;
+                        } else {
+                            w_diff[ei] = taken;
                         }
                     }
 
-                    // Assemble diagonal and RHS on active cells (RHS fixed at step-start `h`).
-                    // Positive mass balance enters the RHS; negative ablation/sublimation enters
-                    // the M-matrix diagonal as `A * (-mb) / h_eval` on passes >= 1 (or whenever
-                    // `h_eval > 0`), giving exact simultaneous flux-ablation equilibrium `div(q)=M`
-                    // with strict M-matrix positivity and zero post-flow glacier-tongue slicing.
+                    // What each cell loses for each metre it holds, and what it had and gains.
                     for &k in &active_cells {
-                        let mut d = self.area[k] * inv_dt + sink_diag[k];
-                        for &(_, ei) in &self.adj[self.row_ptr[k]..self.row_ptr[k + 1]] {
-                            let e = self.edges[ei as usize];
-                            let w = w_diff[ei as usize];
-                            let c_out = if e.a as usize == k {
-                                c_a2b[ei as usize]
-                            } else {
-                                c_b2a[ei as usize]
-                            };
-                            d += w + c_out;
-                        }
-                        let mut acc = 0.0;
+                        let mut r = self.area[k] * inv_dt * h[k];
                         if implicit_mb {
                             let m = match balance {
                                 SiaBalance::OpenPdd {
@@ -1367,60 +1425,80 @@ impl SiaMesh {
                                         *t_melt,
                                     )
                                 }
-                                _ => mb_step[k],
+                                // As its own surface's rise or fall through the step leaves it.
+                                _ => mb_step[k] + falls[k] * h[k] - offset,
                             };
-                            if m > 0.0 {
-                                acc = self.area[k] * m;
-                            } else if m < 0.0 && (pass > 0 || h_eval[k] > 1e-3) {
-                                d += self.area[k] * (-m) / h_eval[k].max(1e-3);
-                            }
+                            r += self.area[k] * m;
                         }
-                        diag[k] = d;
-                        rhs[k] = self.area[k] * inv_dt * h[k] + acc;
+                        diag[k] = self.area[k] * (inv_dt + falls[k]) + sink_diag[k];
+                        rhs[k] = r;
                         x[k] = h_eval[k];
                     }
-
-                    self.solve_m_matrix(
+                    self.solve_held(
                         &active_cells,
-                        &w_diff,
-                        &c_a2b,
-                        &c_b2a,
-                        &diag,
-                        &rhs,
+                        &mut w_diff,
+                        (bed, &diag, &rhs),
+                        HELD_SHORT * inv_dt,
                         &mut x,
-                        (
-                            &mut r, &mut r0, &mut p, &mut v, &mut s_vec, &mut t_vec, &mut y, &mut z,
-                        ),
                     );
-                    if pass + 1 < picard_passes {
-                        let mut max_rel = 0.0f64;
-                        for &k in &active_cells {
-                            let xk = x[k].max(0.0);
-                            let hk = h_eval[k];
-                            let next = if xk < hk && hk > 1e-6 {
-                                // Power-law geometric under-relaxation: exact 1-pass contraction
-                                // for stiff H^(2n+2) drainage without overshoot or oscillation.
-                                hk.powf(1.0 - w_drain) * xk.max(1e-9).powf(w_drain)
-                            } else {
-                                0.5 * (hk + xk)
-                            };
-                            if hk > 1.0 || xk > 1.0 {
-                                max_rel = max_rel.max((xk - hk).abs() / hk.max(xk).max(1.0));
-                            }
-                            h_eval[k] = next;
-                        }
-                        if pass > 0 && max_rel < 2e-3 {
-                            break;
+                    for &ei in &active_edges {
+                        if w_diff[ei] > 0.0 {
+                            passed[ei] = w_diff[ei];
                         }
                     }
+                    // A closed inventory keeps its volume: what the air takes everywhere is found
+                    // with the ice.
+                    let mut off = 0.0f64;
+                    if let SiaBalance::FixedLinear { wanted_volume, .. } = balance {
+                        let (mut held, mut gains) = (0.0, 0.0);
+                        for &k in &active_cells {
+                            held += self.area[k] * x[k];
+                            if x[k] > 0.0 {
+                                gains += self.area[k] / (inv_dt + falls[k]);
+                            }
+                        }
+                        if gains > 0.0 {
+                            offset += (held - *wanted_volume) / gains;
+                        }
+                        off = (held / wanted_volume - 1.0).abs();
+                    }
+                    // How much of the ice the pass has moved.
+                    let (mut moved, mut all) = (0.0f64, 0.0f64);
+                    for &k in &active_cells {
+                        moved += self.area[k] * (x[k] - h_eval[k]).abs();
+                        all += self.area[k] * x[k];
+                        h_eval[k] = x[k];
+                    }
+                    if pass > 0 && moved <= FLOW_SETTLED * all && off < 1e-6 {
+                        break;
+                    }
                 }
+                // F474. Ice that comes over ground that melts fast lies high and cold on it, and
+                // melts no more. In too long a step it floods out over such ground like water, stays,
+                // and ends in a wall. So a step that changes what any place gains or melts by more
+                // than MELT_STRAYS is taken again half as long.
+                if melts {
+                    let strays = active_cells
+                        .par_iter()
+                        .map(|&k| (melting(k, x[k]) - mb_step[k]).abs() * dt)
+                        .reduce(|| 0.0, f64::max);
+                    if strays > MELT_STRAYS && dt > MELT_SHORTEST_YR * YEAR_S {
+                        pace = 0.5 * dt;
+                        passed = flowed;
+                        continue;
+                    }
+                    if strays < 0.25 * MELT_STRAYS {
+                        pace = pace.max(2.0 * dt);
+                    }
+                }
+                left -= dt;
                 for &k in &active_cells {
                     h[k] = x[k].max(0.0);
                 }
 
                 // 4. Post-flow mass balance:
                 //    - `Open` and `FixedLinear` already coupled mass balance implicitly inside
-                //      the M-matrix solve; `FixedLinear` rescales softly to `wanted_volume` only
+                //      the step's own solve; `FixedLinear` rescales softly to `wanted_volume` only
                 //      when bare-ground condensation or margin ablation shifts total volume.
                 //    - `FixedVapour`: second Strang half-step (`0.5 * dt`).
                 match balance {
@@ -1448,7 +1526,7 @@ impl SiaMesh {
                         h = self.apply_fixed_vapour(
                             &h,
                             sea,
-                            ln_p_sat,
+                            &ln_p_sat(&h),
                             *exchange_m_s_pa,
                             *wanted_volume,
                             0.5 * dt,
@@ -1458,8 +1536,8 @@ impl SiaMesh {
             }
         }
 
-        // Remove sub-tolerance BiCGSTAB residual dust outside true glacier margins before final
-        // volume conservation so sub-millimetre solver tails do not light up optical frost cover.
+        // Remove what the solver leaves short of nothing outside true glacier margins, before final
+        // volume conservation, so that sub-millimetre tails do not light up optical frost cover.
         let peak_h = h.iter().copied().fold(0.0f64, f64::max);
         let dust = (1e-7 * peak_h).min(1e-4);
         if dust > 0.0 {
@@ -1661,19 +1739,11 @@ impl SiaMesh {
 
         let ne = self.edges.len();
         let mut w_diff = vec![0.0f64; ne];
-        let zero_c = vec![0.0f64; ne];
         let mut sink_diag = vec![0.0f64; n];
-        let mut diag = vec![0.0f64; n];
-        let mut rhs = vec![0.0f64; n];
-        let mut r = vec![0.0f64; n];
-        let mut r0 = vec![0.0f64; n];
-        let mut p = vec![0.0f64; n];
-        let mut v = vec![0.0f64; n];
-        let mut s_vec = vec![0.0f64; n];
-        let mut t_vec = vec![0.0f64; n];
-        let mut y = vec![0.0f64; n];
-        let mut z = vec![0.0f64; n];
-        let mut x = vec![0.0f64; n];
+        let mut place = vec![0u32; n];
+        for (i, &k) in frozen_cells.iter().enumerate() {
+            place[k] = i as u32;
+        }
 
         for &dt in &dts {
             let inv_dt = 1.0 / dt;
@@ -1718,44 +1788,51 @@ impl SiaMesh {
                     }
                 }
             }
+            let mut system = Symmetric::default();
             for &k in &frozen_cells {
                 let mut d = self.area[k] * inv_dt + sink_diag[k];
-                for &(_, ei) in &self.adj[self.row_ptr[k]..self.row_ptr[k + 1]] {
-                    d += w_diff[ei as usize];
+                for &(nb, ei) in &self.adj[self.row_ptr[k]..self.row_ptr[k + 1]] {
+                    let w = w_diff[ei as usize];
+                    if w > 0.0 {
+                        d += w;
+                        system.tie(place[nb as usize], w);
+                    }
                 }
-                diag[k] = d;
-                rhs[k] = self.area[k] * inv_dt * hs[k];
-                x[k] = hs[k];
+                system.end_row(d);
             }
-            self.solve_m_matrix(
-                &frozen_cells,
-                &w_diff,
-                &zero_c,
-                &zero_c,
-                &diag,
-                &rhs,
-                &mut x,
-                (
-                    &mut r, &mut r0, &mut p, &mut v, &mut s_vec, &mut t_vec, &mut y, &mut z,
-                ),
+            let each = |of: &dyn Fn(usize) -> f64| -> Vec<f64> {
+                frozen_cells.iter().map(|&k| of(k)).collect()
+            };
+            let mut next = each(&|k| hs[k]);
+            system.solve(
+                &each(&|k| self.area[k] * inv_dt * hs[k]),
+                &each(&|k| self.area[k] * inv_dt * HELD_SHORT),
+                &mut next,
             );
-            for &k in &frozen_cells {
-                hs[k] = x[k].clamp(0.0, h_float_max[k]);
+            for (&k, h) in frozen_cells.iter().zip(next) {
+                hs[k] = h.clamp(0.0, h_float_max[k]);
             }
         }
         hs
     }
 
-    /// Warm-based sliding glacial erosion, overdeepened coastal fjords, and exact mass-conserving
-    /// till transport into terminal/lateral moraines and marine morainal banks (F447; Herman et
-    /// al. 2015).
+    /// Warm-based sliding glacial erosion and overdeepened coastal fjords (F447; Herman et al.
+    /// 2015).
     ///
     /// Runs `GLACIER_EROSION_STEPS` coupled rounds totaling `span_yr`: each round cuts bedrock by
     /// `K_g * (S_ref / S_c) * u_s^2 * dt` (zero on cold-based beds, bounded by marine flotation
-    /// depth to carve submerged fjords without detaching the glacier), routes every cubic metre of
-    /// eroded rock along the ice-surface downhill flux DAG into ablation-zone / terminus moraines
-    /// or adjacent seafloor banks, and updates `bed` and `h` slightly between rounds so fast
-    /// outlet streams focus into widening U-shaped troughs.
+    /// depth to carve submerged fjords without detaching the glacier) and updates `bed` and `h`
+    /// slightly between rounds so fast outlet streams focus into widening U-shaped troughs.
+    ///
+    /// A bed that rises along the ice's way is cut no steeper than GLACIER_CLIMB times the fall of
+    /// the ice's surface over it (F476). Water that climbs more steeply freezes and drops what it
+    /// carries. Until M128 a round was held to half the ice's thickness and no more. A trough draws
+    /// in ice as it deepens and slides the faster for it, so more rounds dug deeper, to 12 km.
+    ///
+    /// All it cuts it carries down the ice's surface to the bare land or the sea beside the ice's
+    /// end, and tells how much came to each cell there (F476). Until M128 it heaped it there and in
+    /// the hollows of the ice's surface, a million years' load of a glacier in one cell, and piles
+    /// up to 16 km high stood about the Earth-like's ice.
     #[allow(clippy::too_many_arguments)]
     pub fn erode(
         &self,
@@ -1772,15 +1849,19 @@ impl SiaMesh {
     ) -> GlacialErosion {
         let n = self.cell_count();
         let mut total_cut_cell = vec![0.0f64; n];
-        let mut total_moraine_cell = vec![0.0f64; n];
+        // What the ice brings to where it ends, m³, and of what it brings to the sea how thick the
+        // ice is that brings it.
+        let mut brought = vec![0.0f64; n];
+        let mut afloat = (0.0f64, 0.0f64);
         let mut fastest_m_yr = 0.0f64;
         if span_yr <= 0.0 || steps == 0 || cfg.gravity <= 0.0 {
             return GlacialErosion {
                 cut: total_cut_cell,
-                moraine: total_moraine_cell,
+                brought,
+                front: 0.0,
                 total_cut: 0.0,
-                total_moraine_land: 0.0,
-                total_moraine_sea: 0.0,
+                total_brought_land: 0.0,
+                total_brought_sea: 0.0,
                 deepest_cut: 0.0,
                 fastest_sliding_m_yr: 0.0,
             };
@@ -1815,9 +1896,8 @@ impl SiaMesh {
                 })
                 .collect();
 
-            // 1. Local basal sliding speed and Herman et al. (2015) subglacial erosion depth.
-            let mut cut_step = vec![0.0f64; n];
-            let mut any_cut = false;
+            // 1. Local basal sliding speed and what it would cut by Herman et al. (2015).
+            let mut wants = vec![0.0f64; n];
             for k in 0..n {
                 if sea[k] || h[k] <= 1.0 {
                     continue;
@@ -1836,109 +1916,106 @@ impl SiaMesh {
                 );
                 let u_m_yr = (u_s * YEAR_S).min(GLACIER_EROSION_MAX_SPEED_M_YR);
                 fastest_m_yr = fastest_m_yr.max(u_m_yr);
-                if u_m_yr <= 1e-6 {
-                    continue;
+                if u_m_yr > 1e-6 {
+                    wants[k] = k_g * u_m_yr * u_m_yr * dt_yr;
                 }
-                let mut e = k_g * u_m_yr * u_m_yr * dt_yr;
-                // Self-limiting cap: never carve deeper than half the glacier thickness in one round.
-                e = e.min(0.5 * h[k]);
+            }
+
+            // The troughs its fast ice cuts are narrower than a cell, and a cell a little deeper than
+            // those beside it draws in their ice and digs the faster. So that the grid does not
+            // choose where they lie, every other cell along a coast, the cells about each that slide
+            // share what they would cut (F476).
+            let wants: Vec<f64> = (0..n)
+                .into_par_iter()
+                .map(|k| {
+                    if wants[k] <= 0.0 {
+                        return 0.0;
+                    }
+                    let c = self.grid.cell(k);
+                    let (mut sum, mut all) = (0.0, 0.0);
+                    for (di, dj) in (-1..=1).flat_map(|di| (-1..=1).map(move |dj| (di, dj))) {
+                        let by = wants[self.grid.index(self.grid.neighbor(c, di, dj))];
+                        if by > 0.0 {
+                            let weight = f64::from((2 - i32::abs(di)) * (2 - i32::abs(dj)));
+                            sum += weight * by;
+                            all += weight;
+                        }
+                    }
+                    sum / all
+                })
+                .collect();
+
+            // 2. It cuts no deeper than its water can climb out again with what it grinds off
+            //    (F476): from the ice's ends in, so that a trough deepens with its way out.
+            let iced: Vec<bool> = (0..n).map(|k| !sea[k] && h[k] > 1e-6).collect();
+            let falls = self.drained(&surf, &iced);
+            let mut order: Vec<usize> = (0..n).filter(|&k| iced[k]).collect();
+            order.sort_by(|&a, &b| falls[b].total_cmp(&falls[a]).then(a.cmp(&b)));
+            let mut cut_step = vec![0.0f64; n];
+            let mut after = bed.to_vec();
+            for &k in order.iter().rev().filter(|&&k| wants[k] > 0.0) {
+                let mut floor = self.adj[self.row_ptr[k]..self.row_ptr[k + 1]]
+                    .iter()
+                    .map(|&(to, _)| to as usize)
+                    .filter(|&to| falls[to] < falls[k])
+                    .map(|to| after[to] - GLACIER_CLIMB * (falls[k] - falls[to]))
+                    .fold(f64::INFINITY, f64::min);
                 // Marine fjord flotation floor: a tidewater glacier carves below sea level down to
                 // its flotation depth `sea_level - (rho_i / rho_w) * H`, then lifts off.
                 if cfg.sea_level.is_finite() {
-                    let b_floor = cfg.sea_level - float_ratio * h[k];
-                    let room = (bed[k] - b_floor).max(0.0);
-                    e = e.min(room);
+                    floor = floor.max(cfg.sea_level - float_ratio * h[k]);
                 }
-                if e > 0.0 {
-                    cut_step[k] = e;
-                    any_cut = true;
-                }
+                cut_step[k] = wants[k].min((bed[k] - floor).max(0.0));
+                after[k] = bed[k] - cut_step[k];
             }
-            if !any_cut {
+            if cut_step.iter().all(|&c| c <= 0.0) {
                 break;
             }
 
-            // 2. Route eroded till strictly down the ice-surface flux DAG to ablation margins,
-            //    termini, or coastal seafloor banks (exact volume conservation).
-            let mut order: Vec<usize> = (0..n).filter(|&k| !sea[k] && h[k] > 1e-6).collect();
-            order.sort_by(|&a, &b| surf[b].total_cmp(&surf[a]).then(a.cmp(&b)));
-
-            let mut sed_vol = vec![0.0f64; n];
-            for k in 0..n {
-                sed_vol[k] = cut_step[k] * self.area[k];
-            }
-            let mut dep_vol = vec![0.0f64; n];
+            // 3. Carry what it grinds off down the ice's surface to where the ice ends, on land or
+            //    in the sea (F476).
+            let mut load: Vec<f64> = (0..n).map(|k| cut_step[k] * self.area[k]).collect();
             for &k in &order {
-                let carry = sed_vol[k];
-                if carry <= 0.0 {
+                let carried = std::mem::take(&mut load[k]);
+                if carried <= 0.0 {
                     continue;
                 }
-                sed_vol[k] = 0.0;
-                // Collect downhill outgoing ice fluxes (into iced land, bare land terminus, or sea).
-                let mut outs: [(usize, f64); 8] = [(0, 0.0); 8];
-                let mut n_out = 0usize;
-                let mut sum_q = 0.0f64;
-                for &(nb, ei) in &self.adj[self.row_ptr[k]..self.row_ptr[k + 1]] {
-                    let j = nb as usize;
-                    let ds = surf[k] - surf[j];
-                    if ds > 0.0 && n_out < outs.len() {
-                        let q = self.edges[ei as usize].geom * ds;
-                        outs[n_out] = (j, q);
-                        n_out += 1;
-                        sum_q += q;
-                    }
-                }
-                if sum_q <= 0.0 {
-                    // Local ice-surface depression: deposit locally.
-                    dep_vol[k] += carry;
+                let ways = self.adj[self.row_ptr[k]..self.row_ptr[k + 1]]
+                    .iter()
+                    .map(|&(to, e)| {
+                        let fall = (falls[k] - falls[to as usize]).max(0.0);
+                        (to as usize, self.edges[e as usize].geom * fall)
+                    });
+                let all: f64 = ways.clone().map(|(_, flux)| flux).sum();
+                if all <= 0.0 {
+                    // Ice over the whole body ends nowhere.
+                    brought[k] += carried;
                     continue;
                 }
-                // In the ablation zone (`M < 0`), slow/stagnant margins drop lateral/recessional
-                // moraines (`35%`), while fast-sliding actively abrading troughs (`cut_step > 0`)
-                // sweep nearly all till (`95%`) down to the terminus or coastal marine bank so
-                // outlet glaciers carve clean overdeepened fjords.
-                let drop_share = if mass_balance[k] < 0.0 {
-                    if cut_step[k] > 1e-6 { 0.05 } else { 0.35 }
-                } else {
-                    0.0
-                };
-                let dropped = carry * drop_share;
-                dep_vol[k] += dropped;
-                let pass = carry - dropped;
-                for &(j, q) in &outs[..n_out] {
-                    let frac = pass * (q / sum_q);
-                    if sea[j] || h[j] <= 1e-6 {
-                        // Glacier terminus (bare land moraine) or calving/shelf front (marine bank).
-                        dep_vol[j] += frac;
+                for (to, flux) in ways {
+                    let part = carried * flux / all;
+                    if iced[to] {
+                        load[to] += part;
                     } else {
-                        sed_vol[j] += frac;
+                        brought[to] += part;
+                        if sea[to] {
+                            afloat = (afloat.0 + part * h[k], afloat.1 + part);
+                        }
                     }
-                }
-            }
-            // Any residual till left on cells not visited stays where it is (exact conservation).
-            for k in 0..n {
-                if sed_vol[k] > 0.0 {
-                    dep_vol[k] += sed_vol[k];
                 }
             }
 
-            // 3. Apply bed carving and moraine deposition to `bed`, keeping ice surface continuous
-            //    while thickening the trough ice slightly as the valley overdeepens.
+            // 4. Lower the bed. The ice fills what it carves before it next flows.
             for k in 0..n {
                 let c = cut_step[k];
-                let m = dep_vol[k] / self.area[k].max(1.0);
                 if c > 0.0 {
                     bed[k] -= c;
-                    h[k] += c; // ice fills the newly carved trough before next flow adjustment
+                    h[k] += c;
                     total_cut_cell[k] += c;
-                }
-                if m > 0.0 {
-                    bed[k] += m;
-                    total_moraine_cell[k] += m;
                 }
             }
 
-            // 4. Short SIA relaxation between rounds so ice funnels into the deepening troughs.
+            // 5. Short SIA relaxation between rounds so ice funnels into the deepening troughs.
             if round + 1 < steps {
                 let res = self.solve(bed, sea, sea_frozen, t_surf, h, &relax_bal, &relax_cfg);
                 h.copy_from_slice(&res.thickness);
@@ -1946,28 +2023,57 @@ impl SiaMesh {
         }
 
         let mut total_cut = 0.0;
-        let mut total_moraine_land = 0.0;
-        let mut total_moraine_sea = 0.0;
+        let mut total_brought_land = 0.0;
+        let mut total_brought_sea = 0.0;
         let mut deepest_cut = 0.0f64;
         for k in 0..n {
             total_cut += total_cut_cell[k] * self.area[k];
             deepest_cut = deepest_cut.max(total_cut_cell[k]);
-            let mv = total_moraine_cell[k] * self.area[k];
             if sea[k] {
-                total_moraine_sea += mv;
+                total_brought_sea += brought[k];
             } else {
-                total_moraine_land += mv;
+                total_brought_land += brought[k];
             }
         }
         GlacialErosion {
             cut: total_cut_cell,
-            moraine: total_moraine_cell,
+            brought,
+            front: afloat.0 / afloat.1.max(1e-30),
             total_cut,
-            total_moraine_land,
-            total_moraine_sea,
+            total_brought_land,
+            total_brought_sea,
             deepest_cut,
             fastest_sliding_m_yr: fastest_m_yr,
         }
+    }
+
+    /// The ice's `surf` with its hollows filled to where they spill, m, so that from every iced
+    /// cell a way leads down to where the ice ends (F476).
+    fn drained(&self, surf: &[f64], iced: &[bool]) -> Vec<f64> {
+        let beside = |k: usize| {
+            self.adj[self.row_ptr[k]..self.row_ptr[k + 1]]
+                .iter()
+                .map(|&(to, _)| to as usize)
+        };
+        let mut falls = surf.to_vec();
+        let mut open = iced.to_vec();
+        // The lowest first.
+        let mut front: BinaryHeap<(Reverse<u64>, usize)> = BinaryHeap::new();
+        let rank = |s: f64| Reverse((s + 1e6).max(0.0).to_bits());
+        for k in 0..surf.len() {
+            if !iced[k] && beside(k).any(|to| iced[to]) {
+                front.push((rank(surf[k]), k));
+            }
+        }
+        while let Some((_, k)) = front.pop() {
+            for to in beside(k) {
+                if std::mem::take(&mut open[to]) {
+                    falls[to] = surf[to].max(falls[k] + 1e-6);
+                    front.push((rank(falls[to]), to));
+                }
+            }
+        }
+        falls
     }
 
     /// Total grounded ice volume, m^3.
@@ -2069,211 +2175,133 @@ impl SiaMesh {
         next
     }
 
-    /// Solve the strictly diagonally dominant M-matrix linear system `M x = rhs` on `active_cells`
-    /// via right-Jacobi-preconditioned BiCGSTAB with monotone damped-Jacobi fallback on breakdown.
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn solve_m_matrix(
+    /// F474. The ice each of `cells` holds, m, where what it had and gains, `had`, meets what it
+    /// loses for each metre it holds, `loses`, and what the conductances `w` of its edges pass from
+    /// the higher surface over `bed` to the lower, and none holds less than none. `x` is a first
+    /// guess and the answer, good to `short` m³/s per m² of each cell.
+    ///
+    /// Cells that would come out below none are left bare, and taken in where the ice about them
+    /// brings more than they lose; one that is brought ice and passes on more has its `w` slowed.
+    /// Bare ground that stands over the ice beside it sends it none. The rest is a symmetric
+    /// system, solved by conjugate gradients.
+    fn solve_held(
         &self,
-        active_cells: &[usize],
-        w_diff: &[f64],
-        c_a2b: &[f64],
-        c_b2a: &[f64],
-        diag: &[f64],
-        rhs: &[f64],
+        cells: &[usize],
+        w: &mut [f64],
+        (bed, loses, had): (&[f64], &[f64], &[f64]),
+        short: f64,
         x: &mut [f64],
-        (r, r0, p, v, s_vec, t_vec, y, z): (
-            &mut [f64],
-            &mut [f64],
-            &mut [f64],
-            &mut [f64],
-            &mut [f64],
-            &mut [f64],
-            &mut [f64],
-            &mut [f64],
-        ),
     ) {
-        let apply_one = |k: usize, vec_in: &[f64]| -> f64 {
-            let mut sum = diag[k] * vec_in[k];
-            for &(nb, ei) in &self.adj[self.row_ptr[k]..self.row_ptr[k + 1]] {
-                let e = self.edges[ei as usize];
-                let w = w_diff[ei as usize];
-                let c_in = if e.a as usize == k {
-                    c_b2a[ei as usize]
-                } else {
-                    c_a2b[ei as usize]
-                };
-                sum -= (w + c_in) * vec_in[nb as usize];
-            }
-            sum
-        };
-        let apply = |vec_in: &[f64], out: &mut [f64]| {
-            if active_cells.len() >= 2048 {
-                let vals: Vec<f64> = active_cells
-                    .par_iter()
-                    .map(|&k| apply_one(k, vec_in))
-                    .collect();
-                for (&k, val) in active_cells.iter().zip(vals) {
-                    out[k] = val;
-                }
-            } else {
-                for &k in active_cells {
-                    out[k] = apply_one(k, vec_in);
-                }
-            }
-        };
-
-        // Zero scratch vectors on any inactive cells once via active-neighbor safety:
-        // inactive edges already have zero conductance, and resetting x outside active ensures
-        // no stale value can ever bleed across an active boundary.
-        let mut best_x: Vec<f64> = active_cells.iter().map(|&k| x[k]).collect();
-        apply(x, v);
-        let mut rhs_norm2 = 0.0;
-        let mut r_norm2 = 0.0;
-        for &k in active_cells {
-            r[k] = rhs[k] - v[k];
-            r0[k] = r[k];
-            p[k] = 0.0;
-            v[k] = 0.0;
-            y[k] = 0.0;
-            z[k] = 0.0;
-            rhs_norm2 += rhs[k] * rhs[k];
-            r_norm2 += r[k] * r[k];
-        }
-        let tol2 = GLACIER_SIA_TOL * GLACIER_SIA_TOL * rhs_norm2.max(1e-30);
-        if r_norm2 <= tol2 {
-            return;
-        }
-        let mut best_r2 = r_norm2;
-
-        let mut rho = 1.0;
-        let mut alpha = 1.0;
-        let mut omega = 1.0;
-        let mut converged = false;
-
-        for _ in 0..GLACIER_SIA_CG_ITERS {
-            let mut rho_new = 0.0;
-            for &k in active_cells {
-                rho_new += r0[k] * r[k];
-            }
-            if rho_new.abs() <= 1e-300 || !rho_new.is_finite() {
-                break;
-            }
-            let beta = (rho_new / rho) * (alpha / omega);
-            if !beta.is_finite() {
-                break;
-            }
-            for &k in active_cells {
-                p[k] = r[k] + beta * (p[k] - omega * v[k]);
-                y[k] = if diag[k] > 0.0 { p[k] / diag[k] } else { 0.0 };
-            }
-            apply(y, v);
-            let mut r0v = 0.0;
-            for &k in active_cells {
-                r0v += r0[k] * v[k];
-            }
-            if r0v.abs() <= 1e-300 || !r0v.is_finite() {
-                break;
-            }
-            alpha = rho_new / r0v;
-            if !alpha.is_finite() {
-                break;
-            }
-            let mut s_norm2 = 0.0;
-            for &k in active_cells {
-                s_vec[k] = r[k] - alpha * v[k];
-                s_norm2 += s_vec[k] * s_vec[k];
-            }
-            if s_norm2 <= tol2 {
-                for &k in active_cells {
-                    x[k] += alpha * y[k];
-                }
-                return;
-            }
-            if s_norm2 < best_r2 {
-                best_r2 = s_norm2;
-                for (slot, &k) in best_x.iter_mut().zip(active_cells) {
-                    *slot = x[k] + alpha * y[k];
-                }
-            }
-            for &k in active_cells {
-                z[k] = if diag[k] > 0.0 {
-                    s_vec[k] / diag[k]
+        let edges = |k: usize| self.adj[self.row_ptr[k]..self.row_ptr[k + 1]].iter();
+        // What a bare cell would have left of all that the ice about it brings.
+        let left_over = |k: usize, x: &[f64], w: &[f64]| -> f64 {
+            let brings = edges(k).map(|&(nb, ei)| {
+                let nb = nb as usize;
+                let over = bed[nb] + x[nb] - bed[k];
+                if x[nb] > 0.0 && over > 0.0 {
+                    w[ei as usize] * over
                 } else {
                     0.0
-                };
-            }
-            apply(z, t_vec);
-            let mut ts = 0.0;
-            let mut tt = 0.0;
-            for &k in active_cells {
-                ts += t_vec[k] * s_vec[k];
-                tt += t_vec[k] * t_vec[k];
-            }
-            if tt <= 1e-300 || !tt.is_finite() {
-                break;
-            }
-            omega = ts / tt;
-            if !omega.is_finite() {
-                break;
-            }
-            let mut r2 = 0.0;
-            for &k in active_cells {
-                x[k] += alpha * y[k] + omega * z[k];
-                r[k] = s_vec[k] - omega * t_vec[k];
-                r2 += r[k] * r[k];
-            }
-            rho = rho_new;
-            if r2 < best_r2 {
-                best_r2 = r2;
-                for (slot, &k) in best_x.iter_mut().zip(active_cells) {
-                    *slot = x[k];
                 }
-            }
-            if r2 <= tol2 {
-                converged = true;
-                break;
-            }
-            if omega.abs() <= 1e-300 || r2 > 1e8 * best_r2.max(tol2) {
-                break;
-            }
+            });
+            had[k] + brings.sum::<f64>()
+        };
+        // Which of an iced cell's edges pass ice: all but those to bare ground over it.
+        let passing = |k: usize, x: &[f64], holds: &[bool]| -> u32 {
+            edges(k).enumerate().fold(0, |on, (e, &(nb, _))| {
+                let nb = nb as usize;
+                let shut = !holds[nb] && bed[nb] >= bed[k] + x[k];
+                on | (u32::from(!shut) << e)
+            })
+        };
+        let (mut iced, mut bare): (Vec<usize>, Vec<usize>) = cells
+            .iter()
+            .partition(|&&k| x[k] > 0.0 || left_over(k, x, w) > 0.0);
+        for &k in cells {
+            x[k] = x[k].max(0.0);
         }
-
-        if converged {
-            return;
+        let mut holds = vec![false; self.cell_count()];
+        for &k in &iced {
+            holds[k] = true;
         }
-        // Restore lowest-residual iterate and polish with guaranteed-convergent M-matrix
-        // Gauss-Seidel sweeps (monotone, unconditionally positive, never diverges).
-        for (&k, &bx) in active_cells.iter().zip(&best_x) {
-            x[k] = if bx.is_finite() {
-                bx.max(0.0)
-            } else {
-                (rhs[k] / diag[k].max(1e-30)).max(0.0)
-            };
-        }
-        for sweep in 0..80 {
-            let mut max_rel = 0.0f64;
-            for &k in active_cells {
-                let mut off = 0.0;
-                for &(nb, ei) in &self.adj[self.row_ptr[k]..self.row_ptr[k + 1]] {
-                    let e = self.edges[ei as usize];
-                    let w = w_diff[ei as usize];
-                    let c_in = if e.a as usize == k {
-                        c_b2a[ei as usize]
-                    } else {
-                        c_a2b[ei as usize]
-                    };
-                    off += (w + c_in) * x[nb as usize];
-                }
-                if diag[k] > 0.0 {
-                    let next = ((rhs[k] + off) / diag[k]).max(0.0);
-                    let diff = (next - x[k]).abs();
-                    if next > 1e-6 {
-                        max_rel = max_rel.max(diff / next);
+        // An edge once shut stays so until the flow is found again, or two could take turns.
+        let mut on = vec![u32::MAX; self.cell_count()];
+        let mut place = vec![0u32; self.cell_count()];
+        let (mut gains, mut now, mut within) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..HELD_ROUNDS {
+            for &k in &iced {
+                on[k] &= passing(k, x, &holds);
+            }
+            // The iced cells by themselves, in the grid's order.
+            iced.sort_unstable();
+            for (i, &k) in iced.iter().enumerate() {
+                place[k] = i as u32;
+            }
+            let mut system = Symmetric::default();
+            for &k in &iced {
+                let (mut diag, mut gain) = (loses[k], had[k]);
+                for (e, &(nb, ei)) in edges(k).enumerate() {
+                    let (nb, w) = (nb as usize, w[ei as usize]);
+                    if holds[nb] || on[k] >> e & 1 == 1 {
+                        diag += w;
+                        gain -= w * (bed[k] - bed[nb]);
                     }
-                    x[k] = next;
+                    if holds[nb] && w > 0.0 {
+                        system.tie(place[nb], w);
+                    }
+                }
+                system.end_row(diag);
+                gains.push(gain);
+                now.push(x[k]);
+                within.push(short * self.area[k]);
+            }
+            system.solve(&gains, &within, &mut now);
+            for (&k, v) in iced.iter().zip(&now) {
+                x[k] = *v;
+            }
+            for list in [&mut gains, &mut now, &mut within] {
+                list.clear();
+            }
+            // Which cells change sides, and which edges.
+            let (emptied, mut kept): (Vec<usize>, Vec<usize>) =
+                iced.iter().partition(|&&k| x[k] <= 0.0);
+            let (filled, mut still): (Vec<usize>, Vec<usize>) =
+                bare.iter().partition(|&&k| left_over(k, x, w) > 0.0);
+            // A cell that comes out below none either has nothing coming in, and is bare, or passes
+            // on more than it is brought, by a flow found for more ice than it holds. That flow is
+            // then slowed to half of what comes in.
+            let mut slowed = Vec::new();
+            for &k in &emptied {
+                x[k] = 0.0;
+                let coming = left_over(k, x, w);
+                if coming > 0.0 {
+                    let down = |&(nb, _): &(u32, u32)| bed[k] - bed[nb as usize] - x[nb as usize];
+                    let out: f64 = edges(k).map(|e| w[e.1 as usize] * down(e).max(0.0)).sum();
+                    let share = if out > 0.0 {
+                        (0.5 * coming / out).min(0.5)
+                    } else {
+                        0.5
+                    };
+                    slowed.extend(edges(k).filter(|e| down(e) > 0.0).map(|e| (e.1, share)));
+                    kept.push(k);
+                } else {
+                    holds[k] = false;
+                    still.push(k);
                 }
             }
-            if sweep >= 4 && max_rel < GLACIER_SIA_TOL {
+            for (ei, share) in slowed {
+                w[ei as usize] *= share;
+            }
+            for &k in &filled {
+                holds[k] = true;
+            }
+            let same = emptied.is_empty() && filled.is_empty() && {
+                let shuts = |&k: &usize| on[k] & !passing(k, x, &holds) != 0;
+                !iced.iter().any(shuts)
+            };
+            iced = [kept, filled].concat();
+            bare = still;
+            if same {
                 break;
             }
         }
@@ -2730,12 +2758,27 @@ mod tests {
             best
         };
 
+        // Where along one column of cells the ice ends, closer than to a cell: near its margin
+        // the square of its thickness falls in a straight line.
+        let ends_at = |h: &[f64], lon_center: f64| -> f64 {
+            let i = ((lon_center + 45.0) / 90.0 * 48.0) as u32;
+            let row = |j: u32| {
+                let k = grid.index(crate::grid::Cell { face: 0, i, j });
+                let (_, lat) = crate::grid::lon_lat_from_direction(grid.center(grid.cell(k)));
+                (lat.to_degrees(), h[k])
+            };
+            let j = (24..47).find(|&j| row(j).1 > 20.0).unwrap();
+            let ((lat, last), (above, inner)) = (row(j), row(j + 1));
+            let on = last * last / (inner * inner - last * last).max(1e-9);
+            lat - on.clamp(0.0, 1.0) * (above - lat)
+        };
+
         let h_valley = build_case(true);
         let h_smooth = build_case(false);
         let lat_val = min_lat_in_lon(&h_valley, 0.0);
         let lat_ridge = min_lat_in_lon(&h_valley, 18.0);
-        let lat_smooth_0 = min_lat_in_lon(&h_smooth, 0.0);
-        let lat_smooth_18 = min_lat_in_lon(&h_smooth, 18.0);
+        let lat_smooth_0 = ends_at(&h_smooth, 0.0);
+        let lat_smooth_18 = ends_at(&h_smooth, 18.0);
         let protrusion = lat_ridge - lat_val;
         println!(
             "lobate margin: valley reaches {lat_val:.1}° N vs ridge {lat_ridge:.1}° N (protrusion {protrusion:.1}°); smooth slope {lat_smooth_0:.1}° vs {lat_smooth_18:.1}°"
@@ -2938,10 +2981,11 @@ mod tests {
     }
 
     /// F447: warm-based sliding glacier (T_b -> T_m) carves a trough and overdeepens a coastal
-    /// fjord below sea level down toward flotation while conserving 100% of eroded rock into
-    /// land moraines and marine banks; an identical cold-based glacier erodes exact zero.
+    /// fjord below sea level down toward flotation; an identical cold-based glacier erodes exact
+    /// zero. F476: all it cuts it brings to the bare land and the sea beside its ends, none of it
+    /// left in a hollow of its surface on the way.
     #[test]
-    fn warm_based_sliding_carves_trough_fjord_and_conserves_moraine_mass() {
+    fn warm_based_sliding_carves_a_fjord_and_brings_its_rock_to_the_ice_s_ends() {
         let grid = CubeSphere::new(32);
         let radius = 6.371e6_f64;
         let mesh = SiaMesh::new(grid, radius);
@@ -2955,21 +2999,29 @@ mod tests {
         let mut h_warm = vec![0.0; n];
         let mut mb = vec![0.0; n];
         for k in 0..n {
-            let lat_deg = grid.center(grid.cell(k))[2].asin().to_degrees();
+            let d = grid.center(grid.cell(k));
+            let lat_deg = d[2].asin().to_degrees();
             if lat_deg >= 74.0 {
                 // Gentle coastal plain rising from 15 m near shore to 800 m inland.
                 bed_warm[k] = 15.0 + (lat_deg - 74.0) * 50.0;
-                h_warm[k] = 1_800.0;
+                // A hollow in the ice's surface on its way out.
+                let hollow = angle_between(d, [0.17, 0.05, 0.984]) < 0.05;
+                h_warm[k] = if hollow { 900.0 } else { 1_800.0 };
                 mb[k] = if lat_deg > 78.0 {
                     0.4 / YEAR_S
                 } else {
                     -0.2 / YEAR_S
                 };
+            } else if d[1] > 0.0 {
+                // Bare land on one side, where the ice melts as it comes.
+                bed_warm[k] = 15.0;
+                mb[k] = -3.0 / YEAR_S;
             } else {
                 bed_warm[k] = -1_500.0;
                 sea[k] = true;
             }
         }
+        let cap: Vec<bool> = h_warm.iter().map(|&h| h > 0.0).collect();
         let cfg = SiaConfig {
             gravity: g,
             heat_flux: 0.08,
@@ -2995,27 +3047,31 @@ mod tests {
             1.0e6,
             6,
         );
-        let mass_ratio = (res_warm.total_moraine_land + res_warm.total_moraine_sea)
+        let mass_ratio = (res_warm.total_brought_land + res_warm.total_brought_sea)
             / res_warm.total_cut.max(1e-30);
+        let inside = (0..n).filter(|&k| cap[k] && h_warm[k] > 1.0 && res_warm.brought[k] > 0.0);
         let overdeepened = (0..n).filter(|&k| !sea[k] && bed_warm[k] < 0.0).count();
         println!(
-            "warm erosion: cut {:.0} km³, deepest {:.0} m, max slide {:.1} m/yr, land moraine {:.0} km³, marine bank {:.0} km³, mass ratio {:.12}, fjord cells below sea level {overdeepened}",
+            "warm erosion: cut {:.0} km³, deepest {:.0} m, max slide {:.1} m/yr, to the land {:.0} km³, to the sea {:.0} km³ by ice {:.0} m thick, mass ratio {:.12}, fjord cells below sea level {overdeepened}",
             res_warm.total_cut / 1e9,
             res_warm.deepest_cut,
             res_warm.fastest_sliding_m_yr,
-            res_warm.total_moraine_land / 1e9,
-            res_warm.total_moraine_sea / 1e9,
+            res_warm.total_brought_land / 1e9,
+            res_warm.total_brought_sea / 1e9,
+            res_warm.front,
             mass_ratio,
         );
         assert!(res_warm.total_cut > 0.0 && res_warm.deepest_cut > 50.0);
-        assert!(res_warm.total_moraine_sea > 0.0 && res_warm.total_moraine_land > 0.0);
+        assert!(res_warm.total_brought_sea > 0.0 && res_warm.total_brought_land > 0.0);
+        assert!((100.0..2_500.0).contains(&res_warm.front));
+        assert_eq!(inside.count(), 0, "rock left under the ice");
         assert!(
             overdeepened > 0,
             "coastal glacier should overdeepen fjord below sea level"
         );
         assert!(
             (mass_ratio - 1.0).abs() < 1e-9,
-            "glacial till conservation failed: ratio {mass_ratio}"
+            "of what it cut {mass_ratio} came to its ends"
         );
 
         // Cold-based polar glacier (T_surf = 200 K, frozen to bed): exact zero sliding & erosion.
@@ -3043,6 +3099,136 @@ mod tests {
         assert_eq!(res_cold.total_cut, 0.0);
         assert_eq!(res_cold.deepest_cut, 0.0);
         assert_eq!(res_cold.fastest_sliding_m_yr, 0.0);
+    }
+
+    /// F476. A glacier cuts its trough no deeper than its water can climb out of, whatever the ice
+    /// would grind off, and no deeper for being cut in more rounds.
+    #[test]
+    fn a_trough_is_no_deeper_than_its_water_can_climb_out_of() {
+        let grid = CubeSphere::new(64);
+        let radius = 3.0e6_f64;
+        let mesh = SiaMesh::new(grid, radius);
+        let n = mesh.cell_count();
+        // Ice over high ground with a valley in it, that ends on a plain where it melts.
+        let mut bed = vec![100.0; n];
+        let mut ice = vec![0.0; n];
+        let mut gain = vec![-4.0 / YEAR_S; n];
+        let (sea, frozen) = (vec![false; n], vec![false; n]);
+        for k in 0..n {
+            let d = grid.center(grid.cell(k));
+            let within = 0.35 - d[2].acos();
+            if within > 0.0 {
+                let valley = (-(d[1] / 0.03).powi(2)).exp() * f64::from(d[0] > 0.0);
+                bed[k] = 500.0 + 2_000.0 * within - 400.0 * valley;
+                ice[k] = 900.0 + 5_000.0 * within + 400.0 * valley;
+                gain[k] = 0.4 / YEAR_S;
+            }
+        }
+        let cfg = SiaConfig {
+            gravity: 9.81,
+            heat_flux: 0.08,
+            sea_level: f64::NAN,
+            liquid_density: SEA_WATER_DENSITY,
+            rheology: Rheology::water(),
+            span_yr: 1.0e4,
+            steps: 12,
+            max_volume: None,
+        };
+        let top = vec![268.0; n];
+        let surface: Vec<f64> = bed.iter().zip(&ice).map(|(b, h)| b + h).collect();
+        let run = |rounds: usize| {
+            let (mut bed, mut h) = (bed.clone(), ice.clone());
+            // Rock a fifth as strong, so that the ice would cut far deeper than it can.
+            let strength = 0.2 * CLIFF_ROCK_STRENGTH;
+            let cut = mesh.erode(
+                &mut bed, &sea, &frozen, &top, &mut h, &gain, &cfg, strength, 1.0e6, rounds,
+            );
+            (cut, bed)
+        };
+        // In one round, before the ice has moved, each place against the ways its ice leaves it by.
+        let (once, after) = run(1);
+        let mut held = 0;
+        for k in (0..n).filter(|&k| once.cut[k] > 0.0) {
+            let deepest = mesh.adj[mesh.row_ptr[k]..mesh.row_ptr[k + 1]]
+                .iter()
+                .map(|&(to, _)| to as usize)
+                .filter(|&to| surface[to] < surface[k])
+                .map(|to| after[to] - GLACIER_CLIMB * (surface[k] - surface[to]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(after[k] >= deepest - 1e-6, "{} under {deepest}", after[k]);
+            held += usize::from(after[k] < deepest + 1e-6);
+        }
+        let (some, _) = run(16);
+        let (more, _) = run(32);
+        println!(
+            "{held} places cut as deep as their water climbs from; 16 rounds {:.0} km³ and {:.0} m at most, 32 {:.0} and {:.0}",
+            some.total_cut / 1e9,
+            some.deepest_cut,
+            more.total_cut / 1e9,
+            more.deepest_cut
+        );
+        assert!(held > 10, "{held}");
+        assert!((some.total_cut / more.total_cut - 1.0).abs() < 0.1);
+        assert!((some.deepest_cut / more.deepest_cut - 1.0).abs() < 0.1);
+    }
+
+    /// F476. An ice sheet that ends along a straight coast cuts it evenly, and not in a comb of
+    /// troughs at every other cell, whose places only the grid would have chosen.
+    #[test]
+    fn a_straight_coast_is_not_cut_into_a_comb() {
+        let grid = CubeSphere::new(64);
+        let mesh = SiaMesh::new(grid, 1.6e6);
+        let n = mesh.cell_count();
+        let (mut bed, mut ice, mut sea) = (vec![-800.0; n], vec![0.0; n], vec![true; n]);
+        let gain = vec![0.4 / YEAR_S; n];
+        let inland = |k: usize| {
+            let c = grid.cell(k);
+            (c.face == 0 && c.i >= 20).then_some(c.i as f64 - 19.5)
+        };
+        for k in 0..n {
+            if let Some(x) = inland(k) {
+                // Ground that differs by up to 20 m from one cell to the next.
+                bed[k] = 200.0 + 0.04 * ((k * 7_919) % 1_001) as f64 - 20.0;
+                ice[k] = 700.0 * x.sqrt();
+                sea[k] = false;
+            }
+        }
+        let cfg = SiaConfig {
+            gravity: 9.81,
+            heat_flux: 0.08,
+            sea_level: 0.0,
+            liquid_density: SEA_WATER_DENSITY,
+            rheology: Rheology::water(),
+            span_yr: 1.0e4,
+            steps: 12,
+            max_volume: None,
+        };
+        let cut = mesh.erode(
+            &mut bed,
+            &sea,
+            &vec![false; n],
+            &vec![262.0; n],
+            &mut ice,
+            &gain,
+            &cfg,
+            CLIFF_ROCK_STRENGTH,
+            GLACIER_EROSION_SPAN_YR,
+            GLACIER_EROSION_STEPS,
+        );
+        // Along the coast, in each of the first rows inland: how far a cell is cut from the mean of
+        // the two beside it.
+        for row in 20..24 {
+            let at = |j: u32| cut.cut[grid.index(crate::grid::Cell { face: 0, i: row, j })];
+            let along: Vec<f64> = (12..52).map(at).collect();
+            let mean = along.iter().sum::<f64>() / along.len() as f64;
+            let odd = along
+                .windows(3)
+                .map(|w| (w[1] - 0.5 * (w[0] + w[2])).powi(2))
+                .sum::<f64>();
+            let odd = (odd / (along.len() - 2) as f64).sqrt();
+            println!("row {row}: {mean:.0} m cut, {odd:.0} m from cell to cell");
+            assert!(mean > 20.0 && odd < 0.1 * mean, "{row}: {odd} of {mean}");
+        }
     }
 
     /// F447 (Turbet et al. 2017; Pluto N2): at Pluto's 38 K, solid N2 relaxes dramatically faster
@@ -3144,7 +3330,7 @@ mod tests {
             &t_locked,
             &init_night,
             &SiaBalance::FixedLinear {
-                rate: &rate,
+                rate: &|_: &[f64]| rate.clone(),
                 wanted_volume: wanted_vol,
             },
             &cfg_co2,
@@ -3171,5 +3357,337 @@ mod tests {
             (res_co2.volume - wanted_vol).abs() / wanted_vol < 1e-6,
             "CO2 volume conservation failed"
         );
+    }
+
+    /// F474. Nitrogen that grows the less the higher it stands shares itself between two like
+    /// hollows, though all of it began in one, and lies all but level in each. By the height
+    /// of the ground alone it stayed where it was and nothing said how high it might pile.
+    #[test]
+    fn soft_ice_shares_itself_between_like_hollows() {
+        let grid = CubeSphere::new(32);
+        let mesh = SiaMesh::new(grid, 1.1883e6);
+        let n = grid.cell_count();
+        // Bowls 2.5 km deep and 24 degrees across on the equator, one in the middle of a face
+        // of the cube and one over an edge, in level ground.
+        let centres =
+            [0.0f64, 135.0].map(|lon| crate::grid::direction_from_lon_lat(lon.to_radians(), 0.0));
+        let within = |k: usize, h: usize| {
+            angle_between(centres[h], grid.center(grid.cell(k))).to_degrees() / 12.0
+        };
+        let bed: Vec<f64> = (0..n)
+            .map(|k| {
+                let cut = |h: usize| (1.0 - within(k, h).powi(2)).max(0.0);
+                -2_500.0 * (cut(0) + cut(1))
+            })
+            .collect();
+        // Half a millimetre a year less for each kilometre up, as on Pluto, and all of it to
+        // begin with in the first bowl.
+        let rate = |h: &[f64]| -> Vec<f64> {
+            let growth = |k: usize| -5e-7 * (bed[k] + h[k]) / YEAR_S;
+            (0..n).map(growth).collect()
+        };
+        let fill: Vec<f64> = (0..n)
+            .map(|k| {
+                if within(k, 0) < 1.0 {
+                    (-200.0 - bed[k]).max(0.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let wanted: f64 = fill.iter().zip(&mesh.area).map(|(h, a)| h * a).sum();
+        let rheology = Rheology::n2();
+        let dry = vec![false; n];
+        let cold = vec![38.0; n];
+        let run = |span_yr: f64| {
+            let cfg = SiaConfig {
+                gravity: 0.62,
+                heat_flux: 0.0021,
+                sea_level: f64::NAN,
+                liquid_density: rheology.density,
+                rheology,
+                span_yr,
+                steps: 48,
+                max_volume: None,
+            };
+            let balance = SiaBalance::FixedLinear {
+                rate: &rate,
+                wanted_volume: wanted,
+            };
+            mesh.solve(&bed, &dry, &dry, &cold, &fill, &balance, &cfg)
+        };
+        let share = |ice: &[f64], h: usize| {
+            let own = (0..n).filter(|&k| within(k, h) < 1.2);
+            own.map(|k| ice[k] * mesh.area[k]).sum::<f64>() / wanted
+        };
+        let (young, old) = (run(5e5), run(4e7));
+        let shares = [&young, &old].map(|r| [share(&r.thickness, 0), share(&r.thickness, 1)]);
+        println!("of the ice, by hollow: {shares:.3?} after half a million years and 40");
+        assert!((old.volume / wanted - 1.0).abs() < 1e-6);
+        assert!(shares[0][0] > 0.8 && shares[0][1] > 0.0, "{shares:?}");
+        assert!((shares[1][0] - 0.5).abs() < 0.03, "{shares:?}");
+        assert!((shares[1][1] - 0.5).abs() < 0.03, "{shares:?}");
+        for h in 0..2 {
+            let deep = (0..n).filter(|&k| within(k, h) < 1.0 && old.thickness[k] > 300.0);
+            let (low, high) = deep
+                .map(|k| bed[k] + old.thickness[k])
+                .fold((f64::MAX, f64::MIN), |(a, b), s| (a.min(s), b.max(s)));
+            println!("its surface in one from {low:.0} to {high:.0} m");
+            assert!(high - low < 60.0, "{low} to {high}");
+        }
+    }
+
+    /// A run of nitrogen on `bed` with nothing gained or lost, over `span_yr`.
+    fn nitrogen_left(mesh: &SiaMesh, bed: &[f64], ice: &[f64], span_yr: f64) -> SiaResult {
+        let n = mesh.cell_count();
+        let rheology = Rheology::n2();
+        let cfg = SiaConfig {
+            gravity: 0.62,
+            heat_flux: 0.0021,
+            sea_level: f64::NAN,
+            liquid_density: rheology.density,
+            rheology,
+            span_yr,
+            steps: 48,
+            max_volume: None,
+        };
+        let (dry, still) = (vec![false; n], vec![0.0; n]);
+        let cold = vec![38.0; n];
+        let balance = SiaBalance::Open(&still);
+        mesh.solve(bed, &dry, &dry, &cold, ice, &balance, &cfg)
+    }
+
+    /// F474. Ice passes a sill by what stands over it, however deep the pool behind. Nitrogen 1.7 km
+    /// deep, its surface 300 m over a way out 120 km long, creeps out by the flow law at some 0.7 mm
+    /// a year: next to nothing in a thousand years, and most of it in ten million. By its whole
+    /// depth it would go 1,600 times as fast.
+    #[test]
+    fn ice_leaves_a_pool_by_what_stands_over_its_sill() {
+        let grid = CubeSphere::new(32);
+        let mesh = SiaMesh::new(grid, 1.1883e6);
+        let n = grid.cell_count();
+        // A round pool, and round it ground at the sill's height that falls away beyond.
+        let away =
+            |k: usize| angle_between([0.0, 0.0, 1.0], grid.center(grid.cell(k))).to_degrees();
+        let bed: Vec<f64> = (0..n)
+            .map(|k| match away(k) {
+                a if a < 14.0 => -1_440.0,
+                a => (-(a - 20.0) * 100.0).clamp(-2_000.0, 0.0),
+            })
+            .collect();
+        let ice: Vec<f64> = (0..n)
+            .map(|k| if away(k) < 14.0 { 1_740.0 } else { 0.0 })
+            .collect();
+        let held = |r: &SiaResult| -> f64 {
+            let pool = (0..n).filter(|&k| away(k) < 14.0);
+            let (sum, area) = pool.fold((0.0, 0.0), |(s, a), k| {
+                let over = bed[k] + r.thickness[k];
+                (s + mesh.area[k] * over, a + mesh.area[k])
+            });
+            sum / area / 300.0
+        };
+        let left = [1e3, 1e7].map(|span| held(&nitrogen_left(&mesh, &bed, &ice, span)));
+        println!(
+            "of its 300 m over the sill it keeps {left:.4?} after a thousand years and ten million"
+        );
+        assert!(left[0] > 0.98 && left[0] <= 1.0 + 1e-6, "{left:?}");
+        assert!(left[1] < 0.6 && left[1] > 0.1, "{left:?}");
+    }
+
+    /// F474. Soft ice poured over rough ground runs down into its hollows and lies level in them.
+    /// None is made and none is lost, though steep bare ground stands all about it.
+    #[test]
+    fn soft_ice_on_rough_ground_neither_grows_nor_shrinks() {
+        let grid = CubeSphere::new(48);
+        let mesh = SiaMesh::new(grid, 1.1883e6);
+        let n = grid.cell_count();
+        let bed: Vec<f64> = (0..n)
+            .map(|k| {
+                let [x, y, z] = grid.center(grid.cell(k));
+                let waves = (17.0 * x + 3.0 * y).sin() * (13.0 * y - 5.0 * z).cos();
+                900.0 * waves + 600.0 * (31.0 * z + 11.0 * x).sin()
+            })
+            .collect();
+        // Over a third of the ground, across an edge and a corner of the cube.
+        let ice: Vec<f64> = (0..n)
+            .map(|k| {
+                let [x, y, z] = grid.center(grid.cell(k));
+                if x + y + z > 0.8 { 500.0 } else { 0.0 }
+            })
+            .collect();
+        let before: f64 = ice.iter().zip(&mesh.area).map(|(h, a)| h * a).sum();
+        let after = nitrogen_left(&mesh, &bed, &ice, 1e7);
+        let drift = after.volume / before - 1.0;
+        let mut steps: Vec<f64> = mesh
+            .edges
+            .iter()
+            .map(|e| (e.a as usize, e.b as usize))
+            .filter(|&(a, b)| after.thickness[a].min(after.thickness[b]) > 500.0)
+            .map(|(a, b)| (bed[a] + after.thickness[a] - bed[b] - after.thickness[b]).abs())
+            .collect();
+        steps.sort_by(f64::total_cmp);
+        println!(
+            "volume off by {drift:.1e}; between {} deep neighbours the surface steps by {:.2} m in the middle and {:.1} at most",
+            steps.len(),
+            steps[steps.len() / 2],
+            steps[steps.len() - 1]
+        );
+        assert!(drift.abs() < 1e-6, "{drift}");
+        assert!(steps.len() > 200);
+        assert!(steps[steps.len() - 1] < 30.0, "{}", steps[steps.len() - 1]);
+        assert!(after.thickness.iter().all(|h| *h >= 0.0));
+    }
+
+    /// F474. The stress an ice's flow stands for: an ice sheet's is the 50 to 150 kPa measured
+    /// under those of the Earth (Cuffey and Paterson 2010), and with it the height Vialov's law
+    /// gives; Pluto's nitrogen's is some hundreds of pascals.
+    #[test]
+    fn each_ice_stands_at_the_stress_its_flow_stands_for() {
+        let water = Rheology::water();
+        let sheet =
+            |t: f64, a_m_yr: f64| water.spreading_stress(a_m_yr / YEAR_S, 9.81, water.fluidity(t));
+        let (cold, warm) = (sheet(248.0, 0.05), sheet(263.0, 0.3));
+        let n2 = Rheology::n2();
+        let soft = n2.spreading_stress(3e-4 / YEAR_S, 0.62, n2.fluidity(38.0));
+        println!(
+            "a cold sheet stands at {:.0} kPa, a warm one at {:.0}, nitrogen at {soft:.0} Pa",
+            cold / 1e3,
+            warm / 1e3
+        );
+        assert!((50e3..200e3).contains(&cold) && (50e3..150e3).contains(&warm));
+        assert!((100.0..600.0).contains(&soft));
+        // A round sheet 500 km from middle to margin, by its stress and by Vialov's law.
+        let (l, a, t) = (5e5f64, 0.2 / YEAR_S, 253.0);
+        let rg = water.density * 9.81;
+        let by_stress = (2.0 * water.spreading_stress(a, 9.81, water.fluidity(t)) * l / rg).sqrt();
+        let gamma = 2.0 * water.fluidity(t) / 5.0 * rg.powi(3);
+        let vialov = 2f64.powf(0.25) * (a / gamma).powf(0.125) * l.sqrt();
+        assert!(
+            (by_stress / vialov - 1.0).abs() < 0.12,
+            "{by_stress} {vialov}"
+        );
+    }
+
+    /// F474. An ice sheet that melts at its edge comes to hold as much in one run as in many short
+    /// ones end to end, and thins toward its edge. Ice that floods over ground that melts fast lies
+    /// high and cold on it and stays. In long steps such a sheet grew too large, and on the
+    /// Earth-like it ended in a wall 4 km high.
+    #[test]
+    fn a_melting_ice_sheet_ends_in_no_wall() {
+        let grid = CubeSphere::new(48);
+        let mesh = SiaMesh::new(grid, 2.5e6);
+        let n = mesh.cell_count();
+        // A plain about the pole with a small sheet there to begin with, and beyond 25 degrees
+        // warmer by ten, as the ground beside a great ice sheet is.
+        let away = |k: usize| {
+            let up = grid.center(grid.cell(k))[2];
+            up.clamp(-1.0, 1.0).acos().to_degrees()
+        };
+        let sea: Vec<bool> = (0..n).map(|k| away(k) > 50.0).collect();
+        let bed: Vec<f64> = sea
+            .iter()
+            .map(|&s| if s { -3_000.0 } else { 300.0 })
+            .collect();
+        let mean: Vec<f64> = (0..n)
+            .map(|k| 256.0 + 0.3 * away(k) + 10.0 * f64::from(away(k) > 25.0))
+            .collect();
+        let warmest: Vec<f64> = mean.iter().map(|t| t + 14.0).collect();
+        let top: Vec<f64> = mean.iter().map(|t| t.min(273.15)).collect();
+        let (frozen, snow) = (vec![false; n], vec![500.0; n]);
+        let run = |pieces: usize| {
+            let cfg = SiaConfig {
+                gravity: 9.81,
+                heat_flux: 0.07,
+                sea_level: 0.0,
+                liquid_density: SEA_WATER_DENSITY,
+                rheology: Rheology::water(),
+                span_yr: GLACIER_MELT_SPAN_YR / pieces as f64,
+                steps: GLACIER_SIA_STEPS,
+                max_volume: None,
+            };
+            let melts = SiaBalance::OpenPdd {
+                t_mean: &mean,
+                t_max: &warmest,
+                precip: &snow,
+                lapse_rate: 6.3e-3,
+                t_melt: 273.16,
+            };
+            let mut ice: Vec<f64> = (0..n)
+                .map(|k| 900.0 * (12.0 - away(k)).max(0.0).sqrt())
+                .collect();
+            for _ in 0..pieces {
+                let flowed = mesh.solve(&bed, &sea, &frozen, &top, &ice, &melts, &cfg);
+                ice = flowed.thickness;
+            }
+            // The most any place's ice stands over bare land beside it.
+            let mut edge = 0.0f64;
+            for e in &mesh.edges {
+                let (a, b) = (e.a as usize, e.b as usize);
+                for (k, j) in [(a, b), (b, a)] {
+                    if !sea[k] && !sea[j] && ice[j] <= 1.0 {
+                        edge = edge.max(ice[k]);
+                    }
+                }
+            }
+            (mesh.total_volume(&ice), edge)
+        };
+        let ((one, edge), (many, _)) = (run(1), run(40));
+        println!(
+            "{:.3} million km³ in one run, {:.3} in forty, its edge {edge:.0} m at most",
+            one / 1e15,
+            many / 1e15
+        );
+        assert!((one / many - 1.0).abs() < 0.01);
+        assert!(edge < 1_500.0, "{edge}");
+    }
+
+    /// F474. An ice that comes and goes faster than a step is long still ends in balance: over
+    /// ground 2 km high and low, all of it at one trap, whichever way it began.
+    #[test]
+    fn ice_that_comes_and_goes_fast_ends_in_balance() {
+        let grid = CubeSphere::new(24);
+        let mesh = SiaMesh::new(grid, 3.39e6);
+        let n = grid.cell_count();
+        let bed: Vec<f64> = (0..n)
+            .map(|k| {
+                let [x, y, z] = grid.center(grid.cell(k));
+                2_000.0 * (5.0 * x + y).sin() * (4.0 * z - y).cos()
+            })
+            .collect();
+        // 1 m a year less for each kilometre up, in steps of up to 80,000 years; ice so cold that
+        // it hardly flows.
+        let rate =
+            |h: &[f64]| -> Vec<f64> { (0..n).map(|k| -1e-3 * (bed[k] + h[k]) / YEAR_S).collect() };
+        let top = -300.0;
+        let settled: Vec<f64> = bed.iter().map(|b| (top - b).max(0.0)).collect();
+        let wanted: f64 = settled.iter().zip(&mesh.area).map(|(h, a)| h * a).sum();
+        let whole: f64 = mesh.area.iter().sum();
+        let cfg = SiaConfig {
+            gravity: 3.73,
+            heat_flux: 0.0,
+            sea_level: f64::NAN,
+            liquid_density: Rheology::water().density,
+            rheology: Rheology::water(),
+            span_yr: 1.0e6,
+            steps: 48,
+            max_volume: None,
+        };
+        let dry = vec![false; n];
+        let cold = vec![120.0; n];
+        let even = vec![wanted / whole; n];
+        let balance = SiaBalance::FixedLinear {
+            rate: &rate,
+            wanted_volume: wanted,
+        };
+        let out = mesh.solve(&bed, &dry, &dry, &cold, &even, &balance, &cfg);
+        let off = out
+            .thickness
+            .iter()
+            .zip(&settled)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, f64::max);
+        println!("the farthest from balance is {off:.2} m");
+        assert!((out.volume / wanted - 1.0).abs() < 1e-6);
+        assert!(off < 5.0, "{off}");
     }
 }

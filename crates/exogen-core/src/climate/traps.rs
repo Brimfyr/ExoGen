@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Brimfyr
 
 use super::*;
+use crate::grid::projection::sample_monotone;
 
 /// A volatile's ice that can lie on the ground (F240): its gas, its colour and the albedo
 /// that is its colour's mean.
@@ -64,6 +65,18 @@ pub struct Traps {
     /// gas's its growth, the others' the saturation pressure over them); none where each of
     /// the climate's cells runs its own.
     pub rows: Option<Rows>,
+    /// How each ice's traps stand by height (F474), by its gas, where each of the climate's
+    /// cells runs its own.
+    pub by_height: Vec<(&'static str, ByHeight)>,
+}
+
+/// An ice's traps by height on the climate's grid (F474), the lower the colder: its trap at the
+/// datum, the growth it lacks, kg/m² a year, or the logarithm of the vapour that keeps it, and
+/// what each metre up adds.
+#[derive(Clone, Debug)]
+pub struct ByHeight {
+    pub datum: Vec<f32>,
+    pub rise: Vec<f32>,
 }
 
 /// The traps' table on the latitudes' rows (F427): the levels and each ice's values.
@@ -301,6 +314,21 @@ impl EnergyBalance {
                 })
                 .collect(),
         };
+        // Where each cell runs its own year, one in TRAP_RISE_APART each way runs it again a
+        // little higher up, for what height does to it, which is much the same from place to
+        // place (F474).
+        let apart = CubeSphere::new((grid.face_size() / TRAP_RISE_APART).max(1));
+        let higher: Vec<(usize, TrapCell)> = match &levels {
+            None if downscale.scale_height > 0.0 => (0..apart.cell_count())
+                .map(|a| {
+                    let k = grid.index(grid.locate(apart.center(apart.cell(a))).0);
+                    let cell = &places[k];
+                    let thin = cell.thin * (-TRAP_RISE).exp();
+                    (k, cell_at(cell.lat, cell.lon, thin))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut traps = Traps {
             growth: None,
             vapour: Vec::new(),
@@ -309,6 +337,7 @@ impl EnergyBalance {
                 levels: levels.clone(),
                 values: Vec::new(),
             }),
+            by_height: Vec::new(),
         };
         for ice in ices {
             let own = frost.filter(|f| f.species == ice.species);
@@ -320,6 +349,30 @@ impl EnergyBalance {
             let hottest: Vec<f64> = runs.iter().map(|r| r.1).collect();
             if let Some(rows) = traps.rows.as_mut() {
                 rows.values.push((ice.species, values.clone()));
+            }
+            if !higher.is_empty() {
+                let trap = |value: f64, thin: f64| match own {
+                    Some(_) => -value,
+                    None => (value.max(1e-300) / thin).ln(),
+                };
+                // What a scale height up adds, there and then everywhere.
+                let adds: Vec<f32> = higher
+                    .par_iter()
+                    .map(|(k, there)| {
+                        let up = self.trap_value(ground, cycle, there, ice).0;
+                        let here = trap(values[*k], places[*k].thin);
+                        ((trap(up, there.thin) - here) / TRAP_RISE) as f32
+                    })
+                    .collect();
+                let (datum, rise) = (places.iter().zip(&values).enumerate())
+                    .map(|(k, (here, &value))| {
+                        let d = grid.center(grid.cell(k));
+                        let adds = sample_monotone(&apart, &adds, d) as f64;
+                        let datum = trap(value, here.thin) + adds * here.thin.ln();
+                        (datum as f32, (adds / downscale.scale_height) as f32)
+                    })
+                    .unzip();
+                (traps.by_height).push((ice.species, ByHeight { datum, rise }));
             }
             let read = |values: &[f64], c: crate::grid::Cell, d: [f64; 3], log: bool| {
                 let k = grid.index(c);

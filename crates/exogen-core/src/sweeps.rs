@@ -379,7 +379,7 @@ mod tests {
                     (&runoff, &gain),
                     (radius, density, 0.0),
                     (2.0e5, DENSITY_CRUST_ROCK, DENSITY_ROCK, k2),
-                    None,
+                    (None, None),
                     (100.0, 1),
                     false,
                 );

@@ -3,12 +3,10 @@
 
 use super::*;
 
-/// M79: the seas' currents through a step keep their heat: what the open seas gain and what
-/// the places under ice gather comes to nothing over the body, where the wind drives the
-/// surface water from a cold equator toward warmer seas, its return water overturning into
-/// each colder sea it comes under, and from them into ice toward the poles.
-#[test]
-fn the_seas_currents_keep_their_heat_through_a_step() {
+/// Seas on a layout of 19 latitudes and 8 longitudes, warmest at 60 degrees and under `ice` kg/m² of
+/// ice past 70, and the currents an easterly wind drives in them from a cold equator toward the
+/// warmer seas and the ice.
+fn windy_seas(ice: f64) -> (Layout, Ocean, Vec<Run>, crate::currents::Currents) {
     let (n_lat, n_lon) = (19, 8);
     let n = n_lat * n_lon;
     let (dphi, dlon) = (PI / (n_lat - 1) as f64, TAU / n_lon as f64);
@@ -46,7 +44,7 @@ fn the_seas_currents_keep_their_heat_through_a_step() {
         sea.t = 272.0 + 23.0 * (at / 60.0).min(1.0);
         (sea.surface, sea.deep) = (sea.t, sea.t);
         if at > 70.0 {
-            sea.ice = 500.0;
+            sea.ice = ice;
         }
     }
     let radius = 6.371e6;
@@ -67,6 +65,17 @@ fn the_seas_currents_keep_their_heat_through_a_step() {
         ekman_east,
         ekman_north,
     };
+    (layout, ocean, runs, currents)
+}
+
+/// M79: the seas' currents through a step keep their heat: what the open seas gain and what
+/// the places under ice gather comes to nothing over the body, where the wind drives the
+/// surface water from a cold equator toward warmer seas, its return water overturning into
+/// each colder sea it comes under, and from them into ice toward the poles.
+#[test]
+fn the_seas_currents_keep_their_heat_through_a_step() {
+    let (layout, ocean, mut runs, currents) = windy_seas(500.0);
+    let (n, radius) = (runs.len(), currents.radius);
     let before: Vec<f64> = runs.iter().map(|r| r.sea.as_ref().unwrap().t).collect();
     let held: Vec<bool> = runs
         .iter()
@@ -95,6 +104,54 @@ fn the_seas_currents_keep_their_heat_through_a_step() {
     assert!(convected > 0.1 * moved, "{convected} {moved}");
     assert!(inflow.iter().any(|&f| f > 0.0));
     assert!(kept.abs() < 1e-6 * moved, "{kept} {moved}");
+}
+
+/// F477: a year runs under the currents of the year before it, when a place may have held more sea.
+/// Slivers of sea under ice, with a whole sea's current through them some hundred times over in a step
+/// of four days: none comes to stand warmer than the warmest water about, now or after sixty steps,
+/// freezing over again in between. Until M128 a sliver kept all the heat that passed through it in a
+/// step, stood hundreds of kelvin over its freezing point, and gave that to the water beside it.
+#[test]
+fn a_sliver_of_sea_under_ice_stands_no_warmer_than_its_current() {
+    let (mut layout, ocean, mut runs, currents) = windy_seas(20.0);
+    // Every place past 70 degrees, where the ice lies.
+    let sliver = |p: usize| p / 8 < 2 || p / 8 > 16;
+    for (_, place) in (layout.places.iter_mut().enumerate()).filter(|(p, _)| sliver(*p)) {
+        place.sea = 3e-5;
+    }
+    let warmest = |runs: &[Run]| {
+        let temps = runs.iter().map(|r| r.sea.as_ref().unwrap().t);
+        temps.fold(f64::MIN, f64::max)
+    };
+    let (first, dt) = (warmest(&runs), 4.0 * 86_400.0);
+    let mut melted = 0;
+    for _ in 0..60 {
+        let mut inflow = vec![0.0; runs.len()];
+        let iced: Vec<bool> = runs
+            .iter()
+            .map(|r| r.sea.as_ref().unwrap().ice > 0.0)
+            .collect();
+        sea_currents(&layout, &mut runs, (&currents, dt), &ocean, &mut inflow);
+        for (p, r) in runs.iter_mut().enumerate() {
+            let sea = r.sea.as_mut().unwrap();
+            // What is left under its ice melts it from below, as the sea's own step has it.
+            sea.ice -= inflow[p] * dt / ocean.latent;
+            if sea.ice < 0.0 {
+                sea.t = ocean.freezing - sea.ice * ocean.latent / ocean.capacity;
+                (sea.ice, sea.surface) = (0.0, sea.t);
+            }
+            assert!(sea.t <= first + 1e-9, "{p}: {} from {first}", sea.t);
+            melted += usize::from(iced[p] && sea.ice <= 0.0);
+            // The polar night freezes the slivers over again.
+            if sliver(p) {
+                (sea.t, sea.surface, sea.ice) = (ocean.freezing, ocean.freezing, 20.0);
+            }
+        }
+        let now = warmest(&runs);
+        assert!(now <= first + 1e-9, "{now} from {first}");
+    }
+    println!("slivers melted {melted} times, the warmest water {first:.2} K");
+    assert!(melted > 100, "{melted}");
 }
 
 /// M59: the ground a frost leaves bare within a step takes the rest of it settled under
@@ -4028,7 +4085,9 @@ fn the_caps_hold_the_air(year: &Year, laid: &[crate::stages::caps::Cap]) {
 /// F240: a basin traps better than a height: the higher pressure of its air raises the
 /// frost's point, so that Mars's carbon dioxide ice 5 km down grows more than 5 km up,
 /// and its water there needs less vapour in the air (the trapping that gathers Pluto's
-/// nitrogen in Sputnik Planitia, Bertrand and Forget 2016).
+/// nitrogen in Sputnik Planitia, Bertrand and Forget 2016). F474: what a place on level ground
+/// says of its traps 5 km down and up is what they are there, to a tenth of what the ten
+/// kilometres change, and what a place 5 km down or up says of its own height is what they are.
 fn a_basin_traps_better_than_a_height(year: &Year) {
     let traps = year.traps_over(|lon| 5000.0 * lon.sin());
     let (_, growth) = traps.growth.as_ref().expect("Mars's CO2 ice");
@@ -4039,6 +4098,31 @@ fn a_basin_traps_better_than_a_height(year: &Year) {
     let (low, high) = (at(vapour, 80.0, -90.0), at(vapour, 80.0, 90.0));
     println!("H2O at 80° north needs {low:.2e} Pa 5 km down, {high:.2e} 5 km up");
     assert!(low < high, "H2O {low} down, {high} up");
+    let grid = growth.grid();
+    let level = year.traps();
+    for (species, field) in [("CO2", growth), ("H2O", vapour)] {
+        let trap = |lon: f64| {
+            let v = at(field, 80.0, lon);
+            if species == "CO2" { -v } else { v.ln() }
+        };
+        let said = |of: &Traps, lon: f64, height: f64| {
+            let found = of.by_height.iter().find(|b| b.0 == species);
+            let by = &found.expect("traps by height").1;
+            let d = direction_from_lon_lat(f64::to_radians(lon), 80f64.to_radians());
+            let k = grid.index(grid.locate(d).0);
+            by.datum[k] as f64 + by.rise[k] as f64 * height
+        };
+        let (down, up) = (trap(-90.0), trap(90.0));
+        for (name, of, close) in [("level ground", level, 0.1), ("its own", &traps, 0.01)] {
+            let (low, high) = (said(of, -90.0, -5000.0), said(of, 90.0, 5000.0));
+            println!("{species}: {down:.3} and {up:.3} found, {low:.3} and {high:.3} by {name}");
+            let off = (low - down).abs().max((high - up).abs());
+            assert!(
+                off < close * (up - down),
+                "{species} by {name} off by {off}"
+            );
+        }
+    }
 }
 
 /// A tidally locked ocean world (F244, F249, F250): the Earth-like as TRAPPIST-1e in the

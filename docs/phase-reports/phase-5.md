@@ -21,10 +21,101 @@ The findings continue Phase 4F's numbering from F234.
 | **[M125 · Titan's sand](#the-hundred-and-twenty-fifth-milestone-titans-sand-and-the-winds-near-the-equator) · Complete** | An organic source of sand, and the winds near the equator, before any verdict on its dunes. | Titan's haze makes 371,000 km³ of sand, as much as its dunes hold. Storms carry it east, and most of what lies dry gathers in belts at 16° S and 14° N. More than half still fills hollows of old craters that lie below its sea's level. |
 | **[M126 · A faster wind](#the-hundred-and-twenty-sixth-milestone-a-faster-wind) · Complete** | Cut what M125 added to the wind's running time, with the maps as they were. | Titan's wind step takes half the processor time, 9,056 s where it took 18,184. All eight worlds keep M125's maps, with 0.002% of Titan's sand and 0.06% of the Earth-like's dust elsewhere. |
 | **[M127 · Craters in the rain](#the-hundred-and-twenty-seventh-milestone-rain-and-sediment-wear-the-craters-down) · Complete** | Wear craters by the rain that has fallen on them since they formed, and bury them in the rivers' sediment. | Four craters of known age on Earth come out about as deep as they are, with nothing fitted. Mars keeps 291 recognisable craters over 100 km, where the real one has some 305. Titan keeps 10 over 50 km, where M126 had 168 and the real one has 25. |
+| **[M128 · Ice that finds its level](#the-hundred-and-twenty-eighth-milestone-ice-that-finds-its-level) · Complete** | Let nitrogen lie level, end each ice in its natural slope, send what glaciers grind off on with the water, and wear canyons and faults by the rain. | Pluto's nitrogen stands at most 18 m clear of the ground outside it along 99% of its shore, where it stood up to 1,591. No heap of rubble over 1 km is left beside the Earth-like's ice, where 920 map pixels stood that high. Its ice holds 60% more than the Earth's. |
 
 M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-twenty-eighth milestone. Ice that finds its level
+
+**27 December 2026 · F474 to F477, F447, F462.** The user went over every map of M127 by eye. On Pluto and Triton the nitrogen ice had edges that ran straight for hundreds of kilometres and turned at 45 or 90 degrees. On Early-wet Mars the great canyons looked as if no rain had ever touched them. Both were faults, and older than M127. The finish advances to version 283.
+
+**Nitrogen runs level (F474).** Nitrogen ice is so soft that a pile of it should spread until it lies nearly flat, as Pluto's Sputnik Planitia does. In the model it stood in slabs over a kilometre high beside bare ground that lay lower. Three things kept it there.
+
+- **It grew by the height of the ground beneath it.** The air is thinner higher up, so ice grows more slowly there. Since M117 the model had read that at the bare ground and not at the top of the ice. A pile never grew worse for being tall, and the coldest hollow took all of it.
+- **Its flow never came to rest.** Each step split what flows into two parts that cancel only while the ice keeps the thickness it had. Neighbouring cells came to stand hundreds of metres apart, and in places in towers. Pluto's false spire of 12 km, which M127 reported, was one.
+- **Its margin was drawn as steep as an ice sheet's.** Water ice holds some hundred kilopascals before it gives way, soft nitrogen a few hundred pascals. Each ice now ends at the stress its own flow stands for.
+
+The new step finds the ice's surface and its flow together, and no cell can lose more than it holds. A round sheet of water ice still stands within 8% of the height theory gives it.
+
+| How the nitrogen lies, at full size | M127 | M128 |
+|---|---|---|
+| Pluto: 15 km in from its edge, the share of the shore where it stands over 300 m clear of the bare ground outside | 50% | none |
+| Pluto: how far it stands clear at the hundredth of the shore where it stands highest | 1,591 m | 18 m |
+| Triton: the same | 1,819 m | 55 m |
+| Pluto: how rough its surface is from one map pixel to the next, where it is 300 to 600 m thick | 267 m | 15 m |
+| Pluto: how much its edge favours the grid's lines, and with them their diagonals (0 none, 1 all) | -0.20, 0.16, by chance ±0.06 | 0.03, -0.01, by chance ±0.02 |
+| Triton: the same | -0.19, 0.13, by chance ±0.04 | -0.03, 0.03, by chance ±0.01 |
+
+The bare ground's own contours score up to 0.03 by the same measure.
+
+**Thick ice hides what lies under it.** The flow ran over a smoothed copy of the ground, and the ice was then set on the real one. So every bump a cell or two wide stood on top of the ice, on every world. TRAPPIST-1e's ice sheets, over a kilometre thick, showed the ground through them as if it lay bare. Now the ice settles over the real ground as far as its strength lets it, and Pluto's nitrogen plain is flat, with bare mountains standing out of it.
+
+**Every world with air read its first ices at the wrong height.** The finish lays its ices three times while it settles a world's climate. The first two read the cold traps at the climate's own coarse cells, each at one height. It came to light when the new start, with no height to go by, piled Pluto's methane 198 km high. All three now read each trap at the ice's own surface.
+
+**A world that keeps one side to its star had its ice in the wrong place.** The last laying averages the traps over the turning of the seasons, latitude by latitude, and it ran them under the star's own meridian. On a locked world that is noon, all round, so carbon dioxide froze at the poles and not on the dark side. No preset showed it. A small cold world made for the test now has all of its ice on its night side. This matters for most planets of small stars, which are thought to be locked.
+
+**The search for the flow is fast on any world.** Deep soft ice ties its cells together millions of times more strongly than thin ice does, and the solver needed thousands of steps for one answer. A world with twenty times Pluto's nitrogen would have taken hours for each laying. The new one (a multigrid) needs 5 to 30 steps, however large the ice.
+
+**A cap laid on cold ground ends in a curve.** Mars's water is too cold to flow far, so its caps keep the shape they start with. That shape was laid over whole cells, each in or out, and its edge ran along their sides. The old flow blurred it by accident. The new one did not, and the caps' rims came out with small, evenly spaced notches. The edge now lies inside the cells, where the ground stops being cold enough.
+
+**An ice sheet that melts ends in a slope.** On the first Earth-like of this milestone the southern ice sheet ended in a wall 4.5 km high. In a step of thousands of years the ice flooded over warm ground like water. By the next step it lay so high and cold there that it no longer melted. A step that jumps too far is now taken again half as long, and the sheet thins out toward its edge, as ice sheets do. It is also larger: 85 m of water over the whole globe, where M127 had 29 and the real Earth has some 53.
+
+**Glaciers' rock goes on with the water (F476).** A glacier grinds rock off its bed and carries it to where it ends. The model had heaped a million years of it there in a single cell. M127's Earth-like had towers of it up to 9 km high about its ice, and with this milestone's thicker ice they reached 16. The rock now goes where it goes on Earth. On land the rivers carry it off. In the sea it builds wide fans outward from where the ice comes afloat, like the one off northern Norway that begins 500 m down and ends past 3,000.
+
+| Beside the Earth-like's ice | M127 | M128 |
+|---|---|---|
+| Map pixels that stand over 1 km above those about them | 920 | 0 |
+| The highest of them | 9.3 km | 0.9 km |
+
+Two more faults of the same glaciers came to light. Their troughs had no floor: the finer the steps, the deeper they dug, to 12 km. A trough now goes no deeper than its water can climb out of with its load. And a coast was cut into a comb, a trough at every other cell, by the grid alone. Cells beside each other now share what they cut.
+
+**Rain wears every landform (F475).** M127 let rain wear craters. The finish still drew canyons, graben, ridges and scarps as they had formed, whatever had fallen on them since. They now wear by the same law, and a canyon by parts, for it opens over a billion years. On Early-wet Mars 30% of the graben, 7% of the scarps and 2% of the ridges are worn, all of them older than the end of its rain. The graben from its first half billion years keep a fifth of their relief, the ridges an eighth. Its great canyons opened later and stay sharp, so to the eye it changes little. The same world a little nearer its star stayed wet for more than a billion years longer. Its canyons keep just under half their depth, and half of its graben are all but gone.
+
+**A sliver of sea could boil (F477).** The full run of the tests found a fault older than this milestone. On the tests' small Earth-like the last climate filled with impossible temperatures, and its solvers then ran on for three hours. Where a place holds only a sliver of sea, a whole sea's current can still pass through it, more than a hundred times over in one step of four days. If the sliver lay under ice, the model let it keep all the heat that passed. It melted and came to 298 K, froze over, came to 380 and then to 636, and gave that to the air and the seas about it. Now the ice melts first, and from there the water mixes with what flows through it. No water ends up warmer than the water that came.
+
+**On the worlds.** Everything against M127, with the same seeds and settings.
+
+| World | Before | After |
+|---|---|---|
+| Pluto | All its nitrogen in one slab west of its middle, up to 12 km thick in a false spire | In its basins, craters and troughs, level, and at most 3.8 km thick. Its methane now makes most of its caps in the north. In the south it leaves a film some millimetres thick over parts of a belt at 25 to 35° S, drawn as bright ice. |
+| Triton | A ragged slab round its south pole | A cap with a natural edge, and level pools in the southern craters and basins |
+| The Earth-like | Towers of rubble up to 9 km high beside its ice. Its glaciers cut 4.3 km deep. | No towers and no walls. Its ice holds 85 m of water for 29 and covers 3.3% of the body for 1.9. Its troughs are at most 3.3 km deep. |
+| TRAPPIST-1e | 32 map pixels stand over 1 km above those about them beside its ice | None do. The great river under its star used to end in a lake 2 million km² wide. It now crosses a low divide to the sea in the west, and the lake is dry. |
+| Early-wet Mars | Its oldest faults as sharp as its youngest | Worn where rain fell on them. 1,034 recognisable craters over 50 km for 1,027. Its ice lies smooth in the northern hollows. |
+| The same Mars at 1.15 AU | The same | Half of its faults are all but gone, and its canyons keep just under half their depth. |
+| Mars | 24% of its water ice in the south, and 1,379 recognisable craters over 50 km | 4%, and 1,377 craters. Its caps lie level and end in a curve. |
+| Mars under ten times its air | Its cap copies every bump of the ground under it | The same cap in the same place, level and smooth. No rain ever fell on this world. |
+| Titan, Venus | | The same to the bit on every map |
+
+**Checks.** Each new law is tried where the answer is known: a round ice sheet against theory's height, a deep pool behind a sill, nitrogen poured over rough ground, a cap in a round cold spot, a straight coast under sliding ice, an ice sheet that melts in one run and in forty, and a sliver of sea in a strong current. Fifty deliberate mistakes were planted in the new code, and each fails the check meant for it. Three got past at first, and their checks are stricter for it. The whole-body tier passes 732 of 732 in 57 minutes, and the own-clouds tier 2 of 2. On the whole-body tier's first run two of 730 failed. One was the sliver of sea above. The other was a new check that compared Pluto's pools with valleys too narrow for the ice to see. Clippy is clean in all three configurations, also in the version CI uses.
+
+**Cost.** In processor seconds at full size, before and after:
+
+| World | M127 | M128 |
+|---|---|---|
+| The Earth-like | 9,209 | 9,225 |
+| TRAPPIST-1e | 8,940 | 8,472 |
+| Early-wet Mars | 14,453 | 14,383 |
+| The same Mars at 1.15 AU | 17,313 | 17,003 |
+| Mars under ten times its air | 8,428 | 8,589 |
+| Mars | 9,767 | 10,158 |
+| Titan | 7,017 | 7,886 |
+| Triton | 5,839 | 5,043 |
+| Venus | 5,551 | 5,357 |
+| Pluto | 4,084 | 3,339 |
+
+Titan did exactly the same work both times, so its 12% is what else this machine was doing, and the other figures are good to no better than that.
+
+**Still open.**
+
+- **Mars's southern ice.** 96% of Mars's polar water now lies in the north, where M127 had 76% and the real planet has less than half. On level ground the model's two poles are nearly a tie, so the north's lower ground decides. The real southern ice is an old deposit that dust has kept through the swings of the planet's tilt. Phase 5E brings both.
+- **The Earth-like's ice sheet.** It holds 60% more than the Earth's ice does, and it is still growing when its 50,000 years are over.
+- **Its edge on land is too smooth.** The user noticed that the ice had lost its lobes. M127's lobes followed neither the ground nor the warmth nor the snow, so they were chance. But real ice sheets do have lobes and streams, for ice slides faster over soft, wet ground and down troughs. The model's slides by its warmth alone. This is now in the plan.
+- **Glaciers' valleys are too wide.** They are about 100 km across, because the ice flows on cells of 39 km. Real fjords are some kilometres wide. The fans they build on the sea floor are as round as the rivers' deltas, the largest some 1,000 km out from the coast. A mouth that wanders may mend both.
+- **Narrow troughs on Pluto.** In a trough narrower than the 7 km cells its ice flows on, nitrogen stands up to 400 m higher in one place than in the next and breaks into beads. A hollow that narrow holds none, even beside a pool that stands higher.
+- **The law of the glaciers' cut** was measured on one glacier. For many glaciers and for ice sheets, [Cook et al. (2020)](https://pmc.ncbi.nlm.nih.gov/articles/PMC7005307/) advise another, which would cut more on the whole and less in the fastest places.
 
 ## The hundred-and-twenty-seventh milestone. Rain and sediment wear the craters down
 

@@ -954,6 +954,8 @@ pub(super) fn sea_transport(
 /// what it brings over what it holds, so that where the currents meet the land a sea of one
 /// temperature stays at it; a sea under ice stands at its freezing point, and the heat the
 /// water brings it melts its ice from below, adding to each place's `inflow`, W/m² of its sea.
+/// Ice that this melts through within the step leaves an open sea, no warmer than the water that
+/// came to it (F477).
 /// The mixed layer's Ekman flow carries its heat too, and where it diverges the water it takes
 /// from beneath brings the return water's (M77), which stands at the surface's temperature
 /// where its water went down, its balance carried from step to step, and no warmer than the sea
@@ -1003,7 +1005,12 @@ pub(super) fn sea_currents(
     let (deep, _) = crate::currents::returning(&over, &temps, &start);
     // Where it comes under a colder sea it overturns into it (M79).
     let warmth = crate::currents::convected(&over, &temps, &deep);
-    let held: Vec<bool> = iced.iter().map(|i| *i == Some(true)).collect();
+    // What melts its ice and the snow on it, K of its mixed layer.
+    let held: Vec<Option<f64>> = runs
+        .iter()
+        .map(|r| r.sea.as_ref().filter(|s| s.ice > 0.0))
+        .map(|s| s.map(|s| (s.ice + s.snow) * ocean.latent / ocean.capacity))
+        .collect();
     let before = temps;
     let (temps, brought) = crate::currents::advect(
         &faces,
@@ -1026,6 +1033,12 @@ pub(super) fn sea_currents(
         }
         match (r.sea.as_mut(), iced[p]) {
             (Some(sea), Some(false)) => (sea.t, sea.surface) = (temps[p], temps[p]),
+            (Some(sea), Some(true)) if temps[p] > before[p] => {
+                // With what the diffusion had brought its ice.
+                let t = temps[p] + std::mem::take(&mut inflow[p]) * dt / ocean.capacity;
+                (sea.t, sea.surface, sea.tops) = (t, t, [t, t]);
+                (sea.ice, sea.snow) = (0.0, 0.0);
+            }
             (Some(_), Some(true)) if area[p] * places[p].sea > 0.0 => {
                 inflow[p] += brought[p] * heat / (dt * area[p] * places[p].sea);
             }
