@@ -150,6 +150,7 @@ impl Links {
                 few: Few::new(f, any),
                 on: Line::new(f + 2 * more),
                 path: [vec![(0, [0; 4]); more], vec![(0, [0; 4]); more]],
+                far: vec![0.0; 2 * more],
             })
             .collect()
     }
@@ -160,7 +161,9 @@ impl Links {
     /// few cells on into the faces at both ends, so that it knows what lies there. `cell`
     /// gives all that decides what a cell does. `swap` is what it sends its twin per unit of its
     /// level, empty with one layer. `near` is what it keeps near its level, as in
-    /// [`Law::keeps`]. `now(cell, level, arrivals)` then takes the place of its level.
+    /// [`Law::keeps`]. `now(cell, level, arrivals)` then takes the place of its level, and says
+    /// whether it met a bend, as in [`Law::next`]. Then the line was drawn for another part of its
+    /// law, and all of it is solved again from there.
     ///
     /// Blocks of lines run side by side, two to a face, each reading the others as they
     /// stood before, so threads cannot change the answer. `passes` names the ways to go: along
@@ -172,7 +175,7 @@ impl Links {
         (levels, passes): (&mut [f64], &[(bool, bool)]),
         cell: impl Fn(usize) -> C + Sync,
         near: impl Fn(&C, f64) -> (f64, f64) + Sync,
-        now: impl Fn(&C, f64, f64) -> f64 + Sync,
+        now: impl Fn(&C, f64, f64) -> (f64, bool) + Sync,
     ) {
         let (f, wide) = (self.face, self.wide());
         let more = BEYOND.min(f);
@@ -196,6 +199,7 @@ impl Links {
                         few,
                         on,
                         path,
+                        far,
                     } = room;
                     let (face, first) = (block * wide / f, block * wide % f);
                     let at = |line: usize, m: usize| {
@@ -336,11 +340,50 @@ impl Links {
                         }
                         let beyond = on.beside.len() - 1;
                         on.beside[beyond] += over(k, out);
-                        on.solve();
-                        let own = on.level[own.clone()].iter().zip(&on.arrives[own.clone()]);
-                        for ((level, cell), (_, &arrives)) in levels.iter_mut().zip(cells).zip(own)
-                        {
-                            *level = now(cell, *level, arrives);
+                        for (far, (q, _)) in far.iter_mut().zip(path.iter().flatten()) {
+                            *far = old[*q];
+                        }
+                        for turn in 0..=AGAIN {
+                            on.solve();
+                            let mut bent = false;
+                            let arrives = &on.arrives[own.clone()];
+                            for ((level, cell), &arrives) in
+                                levels.iter_mut().zip(cells).zip(arrives)
+                            {
+                                let (next, bends) = now(cell, *level, arrives);
+                                *level = next;
+                                bent |= bends;
+                            }
+                            // Two cells across an edge of the cube are in a line of each face. Both
+                            // lines have to find the same for them, or neither comes to rest.
+                            let there = (0..more).rev().chain(more + f..2 * more + f);
+                            let there = there.zip(path.iter().flatten()).zip(far.iter_mut());
+                            for ((m, (q, _)), far) in there {
+                                let (next, bends) = now(&cell(*q), *far, on.arrives[m]);
+                                *far = next;
+                                bent |= bends;
+                            }
+                            if !bent || turn == AGAIN {
+                                break;
+                            }
+                            for (m, (cell, &level)) in cells.iter().zip(&*levels).enumerate() {
+                                let (keeps, gives) = near(cell, level);
+                                let c = row + m;
+                                on.keeps[more + m] = keeps + few.after[c] + few.before[c];
+                                on.gives[more + m] = gives;
+                                if layered {
+                                    on.keeps[more + m] += swap[at(line, m)].into();
+                                }
+                            }
+                            let there = (0..more).rev().chain(more + f..2 * more + f);
+                            for ((m, &(q, sides)), &far) in
+                                there.zip(path.iter().flatten()).zip(far.iter())
+                            {
+                                on.take(m, near(&cell(q), far), sides.map(|s| r(q, s)));
+                                if layered {
+                                    on.keeps[m] += swap[q].into();
+                                }
+                            }
                         }
                     }
                 });
@@ -389,12 +432,14 @@ const STRIP: usize = 16;
 const ALONE: usize = 32;
 
 /// What one block of lines works in: its levels line after line, the few lines at hand, the
-/// line being solved, and its cells beyond the face at its start and its end.
+/// line being solved, and its cells beyond the face at its start and its end, with the levels the
+/// line gives them.
 pub(super) struct Room<C> {
     mine: Vec<f64>,
     few: Few<C>,
     on: Line,
     path: [Vec<(usize, [usize; 4])>; 2],
+    far: Vec<f64>,
 }
 
 /// What a few lines send to their ends, their starts and the lines after and before them, and
@@ -520,9 +565,10 @@ pub(super) trait Law: Sync {
     /// Its level when `arrives` comes in.
     fn level(cell: &Self::Cell, arrives: f64) -> f64;
     /// The level a sweep takes it to from the one it `was` at, when `arrives` comes in. A law with
-    /// a sharp bend has to stop there on its way past.
-    fn next(cell: &Self::Cell, _was: f64, arrives: f64) -> f64 {
-        Self::level(cell, arrives)
+    /// a sharp bend has to stop there on its way past. It says so, or that it leaves the bend for the
+    /// other side than its line was drawn for.
+    fn next(cell: &Self::Cell, _was: f64, arrives: f64) -> (f64, bool) {
+        (Self::level(cell, arrives), false)
     }
     /// What it keeps back near a level, as a straight line: the first times the level, less
     /// the second.
@@ -544,6 +590,16 @@ const PARTS: usize = 12;
 
 /// Cells a line runs on into the next face.
 const BEYOND: usize = 8;
+
+/// How often a line is solved again while one of its cells meets a bend of its law.
+const AGAIN: usize = 4;
+
+/// The cells settled by themselves after a round are those with more than their part of all that is
+/// out of place: one in so many of the grid's cells, and a hundred. How often each takes its turn,
+/// up and down their list, and the first round after which they do.
+const WORST: usize = 300;
+const TURNS: usize = 32;
+const WORST_FROM: usize = 3;
 
 /// kg/s too little to be a grain on any world, and the most a group rises at a time. Ten
 /// rungs of it still make a number.
@@ -724,11 +780,12 @@ impl Ladder {
         let near = |&(keeps, gives, _): &Kept, _: f64| (keeps, gives);
         let law = |&(_, gives, out): &Kept, was: f64, arrives: f64| {
             // A group that holds next to nothing has nothing to raise.
-            if out > NOTHING {
+            let by = if out > NOTHING {
                 ((gives + arrives) / out).min(MOST)
             } else {
                 was
-            }
+            };
+            (by, false)
         };
         if rung + 1 == self.rungs.len() {
             return Self::solve(links, on);
@@ -744,6 +801,46 @@ impl Ladder {
             links.sweep(&mut rooms[rung], sent, (&mut by, &DOWN), cell, near, law);
         }
         by
+    }
+
+    /// Settle the cells that are furthest from rest, and those beside them, by themselves. After some
+    /// rounds they hold most of what is still out of place: on Mars two cells of six million held half
+    /// of it, and passed it back and forth for as long as the search ran (M129). Each takes its turn by
+    /// its exact law, with all others as they stand. What it has too much of it keeps in part and hands
+    /// on in part, so no turn can take the whole further from rest. Nothing happens once no more than
+    /// `done` is `wrong` in all.
+    fn settle_worst<L: Law>(
+        &self,
+        law: &L,
+        levels: &mut [f64],
+        arrives: &(impl Fn(&[f64], usize) -> f64 + Sync),
+        wrong: &(impl Fn(&[f64], usize) -> f64 + Sync),
+        done: f64,
+    ) {
+        let links = self.finest();
+        let n = links.cells();
+        let now: &[f64] = levels;
+        let cells = (0..n).into_par_iter().with_min_len(LEAST);
+        let out: Vec<f32> = cells.map(|k| wrong(now, k) as f32).collect();
+        let whole = det_sum(n, |k| out[k] as f64);
+        if whole <= done {
+            return;
+        }
+        let part = (whole / (n / WORST + 100) as f64) as f32;
+        let mut worst: Vec<usize> = (0..n).filter(|&k| out[k] > part).collect();
+        for k in worst.clone() {
+            worst.extend((0..4).map(|side| links.across(k, side).0));
+            if links.faces > 6 {
+                worst.push(links.twin(k));
+            }
+        }
+        worst.sort_unstable();
+        worst.dedup();
+        for _ in 0..TURNS {
+            for &k in worst.iter().chain(worst.iter().rev()) {
+                levels[k] = L::level(&law.cell(k), arrives(levels, k));
+            }
+        }
     }
 
     /// The levels at which every cell's budget closes, given what each sends through its sides
@@ -804,20 +901,23 @@ impl Ladder {
             // level it would take next, beyond what it does now. A straight line through its
             // law will not do for that. Where a little more sand brings the wind back, such a
             // line can be out by more than all the sand there is.
-            let wrong = |k: usize| {
+            let wrong = |levels: &[f64], k: usize| {
                 let cell = law.cell(k);
-                let (now, next) = (levels[k], L::level(&cell, arrives(&levels, k)));
+                let (now, next) = (levels[k], L::level(&cell, arrives(levels, k)));
                 let kept = |level: f64| {
                     let (keeps, gives) = L::keeps(&cell, level);
                     keeps * level - gives
                 };
                 (kept(next) - kept(now) + sum(k) * (next - now)).abs()
             };
+            if rounds >= WORST_FROM {
+                self.settle_worst(law, &mut levels, &arrives, &wrong, close * whole);
+            }
             // Part by part, for early on the first is enough to say that it goes on.
             let mut left = 0.0;
             for part in 0..PARTS {
                 let [from, to] = [part, part + 1].map(|part| part * n / PARTS);
-                left += det_sum(to - from, |k| wrong(from + k));
+                left += det_sum(to - from, |k| wrong(&levels, from + k));
                 if left > close * whole && rounds < limit {
                     break;
                 }

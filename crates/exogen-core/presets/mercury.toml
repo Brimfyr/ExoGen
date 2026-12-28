@@ -12,4 +12,5 @@ description = "Reference body. Airless, iron-rich, its 58.6-day spin in a 3:2 re
 "atmosphere.surface_pressure" = 0.0
 "atmosphere.composition" = {}
 "volatiles.inventory" = {}
-"seed.master" = 14.0
+"cratering.neighbour_mass" = 4.8673e24
+"seed.master" = 454.0

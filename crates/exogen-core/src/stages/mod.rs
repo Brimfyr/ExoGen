@@ -268,6 +268,9 @@ pub struct FinishOutput {
     pub storms: Option<crate::aeolian::storms::Storms>,
     /// What the wind did to the finished ground (F461), where there is a year of it.
     pub wind_pass: Option<crate::aeolian::pass::Pass>,
+    /// The cells of the lakes its sand has filled (F469): land now, where the year's rivers had
+    /// stood a lake.
+    pub filled_lakes: Vec<u32>,
     /// The waves the year's wind raises on the liquid (F428), none without wind or liquid.
     pub waves: Option<crate::waves::Waves>,
     /// The cliffs the waves cut at the liquid's level and the platforms at their feet (F430),
@@ -512,7 +515,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 283;
+pub const FINISH_VERSION: u64 = 284;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -2704,7 +2707,7 @@ pub fn finish(
                             body_radius,
                             c.center,
                             fresh.dim.ejecta_radius * c.ellipticity.sqrt(),
-                            fresh.dim.depth + fresh.dim.rim_height,
+                            fresh.dim.rim_to_floor(),
                             c.time_gyr,
                             present,
                         );
@@ -3139,7 +3142,7 @@ pub fn finish(
                             body_radius,
                             c.center,
                             dim.ejecta_radius * c.ellipticity.sqrt(),
-                            dim.depth + dim.rim_height,
+                            dim.rim_to_floor(),
                             c.time_gyr,
                             present,
                         );
@@ -3153,7 +3156,7 @@ pub fn finish(
                                 ellipticity: c.ellipticity,
                                 class: dim.class,
                                 from_loop: false,
-                                relief: ((dim.depth + dim.rim_height) * left) as f32,
+                                relief: (dim.rim_to_floor() * left) as f32,
                                 visible: left > VISIBLE_RELIEF_FRACTION,
                                 left: left as f32,
                                 rim: rim as f32,
@@ -3593,6 +3596,7 @@ pub fn finish(
         ice_coronae,
         renewed_fraction: loop_output.renewed_fraction,
         wind_pass: None,
+        filled_lakes: Vec::new(),
         hash: 0,
     };
     // The wind works last, on the ground everything else has left (F461).

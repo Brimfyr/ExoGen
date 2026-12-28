@@ -40,6 +40,59 @@ pub struct Rivers {
     pub summary: Summary,
 }
 
+impl Rivers {
+    /// F277. Take the lakes off the `ice`, m thick at each cell, and their share of the land beside
+    /// the `sea`. A dip in an ice sheet's own surface holds no lake: what little water comes to it
+    /// finds its way under the ice. So a lake that stands on ice for the most part goes, and another
+    /// ends at the ice's edge. Until M129 the least trickle filled such a dip to its rim, for in deep
+    /// cold nothing left it again. One on TRAPPIST-1e's night side stood 1.2 km deep, open water at
+    /// 223 K, on what would have taken 14 Gyr to fill it.
+    pub fn leave_the_ice(&mut self, ice: &[f32], sea: &[bool]) {
+        let grid = self.lakes.grid();
+        let areas = grid.face_areas();
+        let area = |k: usize| areas[k % areas.len()];
+        let depth = self.lakes.as_mut_slice();
+        let mut seen = vec![false; depth.len()];
+        let (mut lake, mut gone) = (Vec::new(), 0.0);
+        for first in 0..depth.len() {
+            if seen[first] || depth[first] <= 0.0 {
+                continue;
+            }
+            seen[first] = true;
+            lake.clear();
+            lake.push(first);
+            let mut at = 0;
+            while at < lake.len() {
+                let c = grid.cell(lake[at]);
+                at += 1;
+                for (i, j) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+                    let q = grid.index(grid.neighbor(c, i, j));
+                    if !seen[q] && depth[q] > 0.0 {
+                        seen[q] = true;
+                        lake.push(q);
+                    }
+                }
+            }
+            let iced: f64 = lake
+                .iter()
+                .filter(|&&k| ice[k] > 0.0)
+                .map(|&k| area(k))
+                .sum();
+            let whole = iced > 0.5 * lake.iter().map(|&k| area(k)).sum::<f64>();
+            for &k in &lake {
+                if whole || ice[k] > 0.0 {
+                    depth[k] = 0.0;
+                    gone += area(k);
+                }
+            }
+        }
+        let land: f64 = (0..sea.len()).filter(|&k| !sea[k]).map(area).sum();
+        if gone > 0.0 {
+            self.summary.lakes = (self.summary.lakes - gone / land).max(0.0);
+        }
+    }
+}
+
 /// The rivers' year in brief (F277): the runoff of the land about the lakes, what the lakes'
 /// surfaces gain over what they lose to the air, and what reaches the sea, m³/s; the share of
 /// the land, its lakes among it, whose water ends in a lake that does not spill to the sea; the
@@ -923,6 +976,63 @@ mod tests {
         assert!(lake_in(&together, false) > lake_in(&alone, false));
         assert!(lake_in(&together, true) > 0);
         assert!(together.summary.closed > 0.9, "{:?}", together.summary);
+    }
+
+    /// F277: no lake stands on ice. A bowl gets a trickle and loses nothing, and its lake fills it to
+    /// the rim. Where ice covers a part of the bowl the lake ends at the ice, and where it covers
+    /// most the lake goes, with the water on a last few cells of bare ground.
+    #[test]
+    fn no_lake_stands_on_ice() {
+        let grid = CubeSphere::new(64);
+        let n = grid.cell_count();
+        let centre = crate::geom::normalize([0.011, 0.007, 1.0]);
+        let (heights, sea) = terrain(grid, |d| {
+            let r = dot(d, centre).clamp(-1.0, 1.0).acos();
+            if r < 0.2 {
+                500.0 + 300.0 * (r / 0.2).powi(2)
+            } else {
+                800.0 - 2_000.0 * (r - 0.2)
+            }
+        });
+        let (trickle, still) = (vec![1e-12f32; n], vec![0.0f32; n]);
+        let rivers = route(grid, &heights, &sea, (&trickle, &still), (1e6, 1_000.0));
+        let under =
+            |r: &Rivers| -> Vec<bool> { r.lakes.as_slice().iter().map(|&d| d > 0.0).collect() };
+        let whole = under(&rivers);
+        let across = |k: usize| grid.center(grid.cell(k))[0];
+        for (name, from, stays) in [("a third", 0.06, true), ("most", -0.12, false)] {
+            let ice: Vec<f32> = (0..n)
+                .map(|k| if across(k) > from { 900.0 } else { 0.0 })
+                .collect();
+            let mut left = rivers.clone();
+            left.leave_the_ice(&ice, &sea);
+            let wet = under(&left);
+            let area = |of: &dyn Fn(usize) -> bool| -> f64 {
+                let cells = (0..n).filter(|&k| of(k));
+                cells.map(|k| grid.cell_area(grid.cell(k))).sum()
+            };
+            let iced = area(&|k| whole[k] && ice[k] > 0.0) / area(&|k| whole[k]);
+            println!(
+                "{:.0}% of the lake on ice: {:.4} of the land under it, {:.4} before",
+                100.0 * iced,
+                left.summary.lakes,
+                rivers.summary.lakes
+            );
+            assert!((0.1..0.45).contains(&iced) || (!stays && (0.6..0.95).contains(&iced)));
+            for k in 0..n {
+                assert_eq!(
+                    wet[k],
+                    stays && whole[k] && ice[k] == 0.0,
+                    "{name}, cell {k}"
+                );
+            }
+            let share = area(&|k| wet[k]) / area(&|k| !sea[k]);
+            assert!(
+                (left.summary.lakes - share).abs() < 0.05 * rivers.summary.lakes,
+                "{name}: {} where {share}",
+                left.summary.lakes
+            );
+        }
     }
 
     /// F425: a lake holds only the water brought to it. A cup, the basin of one pit, and two

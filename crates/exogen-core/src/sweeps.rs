@@ -93,6 +93,58 @@ mod tests {
         assert!(began, "the sweep never let the ocean through");
     }
 
+    /// F478 to F482: Mars moved from 1.25 AU to 1.15 is struck by nearly the same craters, great
+    /// and small. Until M129 it took the Moon's table there for Mars's own, and lost most of its
+    /// giant impacts (audit S11).
+    #[test]
+    fn a_world_moved_a_little_is_struck_the_same() {
+        let read = |au: f64| {
+            let g = swept(
+                "Early-wet Mars",
+                "orbit.semi_major_axis",
+                au * crate::constants::AU,
+            );
+            let b = crate::stages::impacts::bombardment(&g);
+            let made = |d: f64| b.density_above(d, 0.2, g.f64("body.age"));
+            [made(20.0), made(100.0), made(1000.0), b.today(1.0)]
+        };
+        let (near, far) = (read(1.15), read(1.25));
+        let say = |r: &[f64; 4]| r.map(|x| format!("{x:.3e}")).join(", ");
+        println!("at 1.15 AU {}; at 1.25 {}", say(&near), say(&far));
+        for (a, b) in near.iter().zip(&far) {
+            assert!((a / b).ln().abs() < 0.15, "{a:e} where {b:e}");
+        }
+    }
+
+    /// F478 to F481: no law of the impacts reads the host's light for how often, how long or how
+    /// fast. A world whose star is dimmed a hundredfold, its place against where ice begins kept,
+    /// is struck as before.
+    #[test]
+    fn what_strikes_a_world_does_not_go_by_its_star_s_light() {
+        for name in ["Mars", "Mercury", "Ceres", "Callisto"] {
+            let (mut g, _) = preset(name).unwrap().to_graph();
+            let read = |g: &ParamGraph| {
+                [
+                    "cratering.leftover_total",
+                    "cratering.leftover_timescale",
+                    "cratering.belt_flux",
+                    "cratering.belt_inside_flux",
+                    "cratering.belt_grinding_time",
+                    "cratering.icy_flux",
+                    "cratering.icy_early_timescale",
+                    "cratering.impact_velocity",
+                ]
+                .map(|id| g.f64(id))
+            };
+            let before = read(&g);
+            let place = g.f64("cratering.snow_line_position");
+            g.set("cratering.snow_line_position", place).unwrap();
+            g.set("star.luminosity", 0.01 * g.f64("star.luminosity"))
+                .unwrap();
+            assert_eq!(before, read(&g), "{name}");
+        }
+    }
+
     /// A crater's target goes from ice to rock by degrees as its crust's share of rock grows
     /// (audit S9): along Callisto made denser, its ice degree falls from one to none, and with
     /// it the transition's ice factor, the largest crater it holds and, in a crater at one
@@ -101,7 +153,7 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
     fn craters_go_from_ice_to_rock_by_degrees() {
-        use crate::crater::{Scaling, dimensions, hold_diameter};
+        use crate::crater::{Scaling, dimensions};
         let (callisto, _) = preset("Callisto").unwrap().to_graph();
         let rho0 = callisto.f64("body.density");
         let mut last: Option<[f64; 5]> = None;
@@ -118,10 +170,10 @@ mod tests {
             // The transition with the body's gravity taken out, and the largest crater
             // against the radius.
             let strength = scaling.simple_complex * scaling.gravity;
-            let hold = hold_diameter(g.f64("body.radius"), ice) / g.f64("body.radius");
+            let hold = g.f64("cratering.largest_crater") / g.f64("body.radius");
             let dim = dimensions(1.5 * scaling.peak_ring, &scaling);
             let ring = if dim.ring_count > 0 {
-                dim.rings[0].1 / dim.depth
+                dim.rings[0].1 / dim.rim_to_floor()
             } else {
                 0.0
             };

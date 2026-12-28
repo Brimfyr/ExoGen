@@ -30,13 +30,11 @@ use crate::constants::{
     OUTER_RING_HEIGHT_FRACTION, RING_CRENULATION, RING_PRESENCE, RING_WIDTH_FRACTION,
 };
 use crate::constants::{
-    PIKE_COMPLEX_DEPTH, TERRACE_FULL_COLLAPSE, TERRACE_INWARD_SPREAD, TERRACE_REFERENCE_TRANSITION,
-};
-use crate::constants::{
     TERRACE_ABSENT, TERRACE_BENCH_SLOPE, TERRACE_BLOCK_LENGTH, TERRACE_BOW, TERRACE_HUMMOCK_SCALE,
     TERRACE_HUMMOCKS, TERRACE_INWARD, TERRACE_LEAST, TERRACE_OFFSET, TERRACE_RIM_SCALLOP,
     TERRACE_SCARP, TERRACE_SCARP_SPREAD, TERRACE_TOE, TERRACE_WALL_SHARE, TERRACE_WOBBLE,
 };
+use crate::constants::{TERRACE_FULL_COLLAPSE, TERRACE_INWARD_SPREAD};
 use crate::fields::LayerSet;
 use crate::geom::{angle_between, azimuth_from, cross, dot, local_basis, normalize};
 use crate::grid::CubeSphere;
@@ -1447,7 +1445,7 @@ impl CraterTexture {
             }
             v * f.max(0.0)
         } else if re < dim.floor_radius && dim.class != CraterClass::Simple {
-            v + FLOOR_TEXTURE * dim.depth * self.noise_floor(phi, x)
+            v + FLOOR_TEXTURE * dim.rim_to_floor() * self.noise_floor(phi, x)
         } else {
             v
         }
@@ -1863,15 +1861,10 @@ impl Terraces {
         if widths.is_empty() {
             return None;
         }
-        // How far the crater collapsed: the fall of its depth-to-diameter ratio from the
-        // transition's under Pike's complex law, 1 - (D / D_t)^-0.70, none at the
-        // transition and seven tenths at Copernicus; the wall is terraced in full from
-        // TERRACE_FULL_COLLAPSE, and below it the outer terraces come first, each over the
-        // share of its circuit the collapse has reached.
-        let at_transition = PIKE_COMPLEX_DEPTH.0
-            * (TERRACE_REFERENCE_TRANSITION / 1e3).powf(PIKE_COMPLEX_DEPTH.1 - 1.0);
-        let collapse = (1.0 - dim.depth / (2.0 * r) / at_transition).clamp(0.0, 1.0);
-        let reached = (collapse / TERRACE_FULL_COLLAPSE).min(1.0) * widths.len() as f64;
+        // How far the crater collapsed, none at the transition and seven tenths at Copernicus;
+        // the wall is terraced in full from TERRACE_FULL_COLLAPSE, and below it the outer
+        // terraces come first, each over the share of its circuit the collapse has reached.
+        let reached = (dim.collapse / TERRACE_FULL_COLLAPSE).min(1.0) * widths.len() as f64;
         // A ring of blocks round a circumference of `length` m, each about `block` m long,
         // the share `present` of them slumped: by bin, the position within the block (0 to
         // 1), the block's offset draw (-1 to 1), whether it stands and its scarp's width
@@ -1971,8 +1964,7 @@ impl Terraces {
         // standing a share of a terrace's drop.
         let cells = ((r / (TERRACE_HUMMOCK_SCALE * w1)).round() as u32).clamp(2, 64);
         let hummocks = PlanarLattice::new(&Rng::new(seed ^ 0x40CC_0C55), 0, cells, 1.1);
-        let hummock_relief =
-            TERRACE_HUMMOCKS * (dim.depth + dim.rim_height) / (widths.len() + 1) as f64;
+        let hummock_relief = TERRACE_HUMMOCKS * dim.rim_to_floor() / (widths.len() + 1) as f64;
         Some(Self {
             levels,
             hummocks,

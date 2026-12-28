@@ -382,7 +382,7 @@ impl ProfileTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crater::morphology::{Scaling, dimensions};
+    use crate::crater::morphology::{Dimensions, Scaling, dimensions};
 
     fn earth() -> Scaling {
         Scaling {
@@ -597,11 +597,15 @@ mod tests {
 
     /// A crater's rim hardly goes back until half its depth is gone, and then ever faster, as in
     /// Forsberg-Taylor et al.'s (2004) model of craters worn by rivers: some 5 percent of the
-    /// radius by half, and 20 by seven tenths. Its fine relief goes long before the crater does,
-    /// and its peak once the floor has risen past it.
+    /// radius by half, and 20 by seven tenths. It begins as theirs did, from Mars's own (Garvin et
+    /// al. 2003): 0.36 D^0.49 km from rim to floor, its rim 0.02 D^0.84 high. Its fine relief goes
+    /// long before the crater does, and its peak once the floor has risen past it.
     #[test]
     fn a_worn_crater_widens_late_and_loses_its_detail_early() {
-        let fresh = crater(50e3);
+        let mut dim = dimensions(50e3, &earth());
+        dim.rim_height = 0.02e3 * 50f64.powf(0.84);
+        dim.depth = 0.36e3 * 50f64.powf(0.49) - dim.rim_height;
+        let fresh = ProfileTable::new(dim, 0.0);
         let (height, length) = (0.4 * fresh.dim.depth, 0.1 * fresh.dim.radius);
         let at = |filled: f64| -> (f64, f64, f64) {
             let (mut lo, mut hi) = (1e-6f64, 10.0f64);
@@ -650,33 +654,44 @@ mod tests {
         assert!((0.8..1.05).contains(&rim), "{rim}");
     }
 
-    /// Four craters on Earth whose ages are known, by the rain that falls on them today or, where
-    /// their climates were wetter when they were young, up to twice that. Each stands, crest to
-    /// floor, as the law leaves it. Nothing in the law is fitted to them.
+    /// Four craters on Earth whose ages are known, by the rain that falls on them today or by what
+    /// fell on them in the past: up to twice that where their climates were wetter when they were
+    /// young, and about two thirds of it at Bosumtwi, where savannah stood through most of the
+    /// last half million years and forest only in warm spells like today's (Miller and Gosling
+    /// 2014). Each stands, crest to floor, as the law leaves it. Nothing in the law is fitted to
+    /// them.
     ///
-    /// Bosumtwi's rim stands 250 to 300 m over a lake 80 m deep. El'gygytgyn's stands at 600 to
+    /// Bosumtwi's rim stands 250 to 300 m over a lake 80 m deep, whose beds, some 300 m thick
+    /// (Scholz et al. 2007), lie on the floor it began with: it starts from that depth, 0.72 km
+    /// with what its rim has lost since, and the others from the law's. El'gygytgyn's stands at 600 to
     /// 935 m, its lake at 492 and 170 m deep. The Ries's rim stands 150 to 200 m over its floor,
     /// and Popigai's floor 130 to 260 m under the land about it.
     #[test]
     fn dated_craters_on_earth_stand_as_the_law_leaves_them() {
-        for (name, diameter, myr, rain, (low, high)) in [
-            ("Bosumtwi", 10.5e3, 1.07, 1.26, (330.0, 430.0)),
-            ("El'gygytgyn", 18e3, 3.58, 0.3, (280.0, 610.0)),
-            ("Ries", 24e3, 14.8, 0.7, (150.0, 200.0)),
-            ("Popigai", 100e3, 35.7, 0.3, (130.0, 260.0)),
+        let mut stand = Vec::new();
+        let law = |diameter: f64| dimensions(diameter, &earth());
+        let bosumtwi = Dimensions {
+            depth: 0.72e3 - law(10.5e3).rim_height,
+            ..law(10.5e3)
+        };
+        for (name, dim, myr, (rain, past), (low, high)) in [
+            ("Bosumtwi", bosumtwi, 1.07, (1.26, 0.84), (330.0, 430.0)),
+            ("El'gygytgyn", law(18e3), 3.58, (0.3, 0.6), (280.0, 610.0)),
+            ("Ries", law(24e3), 14.8, (0.7, 1.4), (150.0, 200.0)),
+            ("Popigai", law(100e3), 35.7, (0.3, 0.6), (130.0, 260.0)),
         ] {
-            let left = |rain: f64| {
-                crater(diameter)
-                    .worn(worn_for(myr, rain), 1.0)
-                    .measured_depth()
-            };
-            let (now, wetter) = (left(rain), left(2.0 * rain));
+            let fresh = ProfileTable::new(dim, 0.0);
+            let left = |rain: f64| fresh.worn(worn_for(myr, rain), 1.0).measured_depth();
+            let (now, then) = (left(rain), left(past));
             println!(
-                "{name}: {now:.0} m left by today's rain, {wetter:.0} by twice as much, of {:.0}; it stands at {low:.0} to {high:.0}",
-                crater(diameter).measured_depth()
+                "{name}: {now:.0} m left by today's rain, {then:.0} by its past's, of {:.0}; it stands at {low:.0} to {high:.0}",
+                fresh.measured_depth()
             );
-            assert!(wetter < high && now > low, "{name}: {wetter} to {now}");
-            assert!(now < 1.6 * high, "{name}: {now}");
+            stand.push((name, now.min(then), now.max(then), low, high));
+        }
+        for (name, least, most, low, high) in stand {
+            assert!(least < high && most > low, "{name}: {least} to {most}");
+            assert!(most < 1.6 * high, "{name}: {most}");
         }
     }
 

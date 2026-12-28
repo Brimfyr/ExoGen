@@ -169,10 +169,7 @@ impl<'a> KeptOff<'a> {
         present: f64,
     ) -> Self {
         let d_km = d_min / 1e3;
-        let (n0, n1) = (
-            bombardment.cumulative_1gyr(d_km),
-            bombardment.cumulative_1gyr(1.1 * d_km),
-        );
+        let (n0, n1) = (bombardment.today(d_km), bombardment.today(1.1 * d_km));
         let slope = if n0 > 0.0 && n1 > 0.0 && n0 > n1 {
             (n0 / n1).ln() / 1.1f64.ln()
         } else {

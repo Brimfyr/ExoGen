@@ -3596,36 +3596,17 @@ pub const NPF_LUNAR: [f64; 12] = [
     -3.0876, -3.557528, 0.781027, 1.021521, -0.156012, -0.444058, 0.019977, 0.086850, -0.005874,
     -0.006809, 8.25e-4, 5.54e-5,
 ];
-/// Ivanov 2001 Mars production function and the Hartmann and Neukum 2001 Mars chronology.
-/// Provisional until the Mars stage in Phase 5 checks them against the source.
-pub const NPF_MARS: [f64; 12] = [
-    -3.384, -3.197, 1.257, 0.7915, -0.4861, -0.3630, 0.1016, 6.756e-2, -1.181e-2, -4.753e-3,
-    6.233e-4, 5.805e-5,
-];
-pub const MARS_CHRONOLOGY: (f64, f64, f64) = (2.68e-14, 6.93, 4.13e-4);
-/// Diameter range of the production polynomials, km; continued with the edge slope outside.
+/// Diameter range of the polynomial, km; continued with the edge slope outside.
 pub const NPF_RANGE_KM: (f64, f64) = (0.01, 300.0);
-/// The Neukum chronology counts time before present, and the present is this long after
-/// the Moon formed. Rewriting the chronology in time since formation fixes the early flux
-/// at formation (F31), so bodies of any age get their heavy bombardment when they form.
-pub const NEUKUM_REFERENCE_AGE_GYR: f64 = 4.5;
-/// The steady flux after the heavy bombardment comes from the collisionally evolved
-/// asteroid belt, whose large bodies are depleted next to the leftover planetesimals
-/// that dug the basins: above this crater diameter, km, its production falls steeper
-/// than the lunar function by this extra cumulative slope, and no stray body makes a
-/// crater larger than this. The Moon and Mars have no crater over a few hundred
-/// kilometres younger than the basin era.
-pub const STEADY_FLUX_KNEE_KM: f64 = 150.0;
-pub const STEADY_FLUX_EXTRA_SLOPE: f64 = 2.0;
-pub const STEADY_FLUX_MAX_KM: f64 = 600.0;
 /// Surface solidification: time after formation when the crust is solid and rigid enough
-/// to keep large relief, so the crater record begins. 0.3 Gyr for a Moon-sized rocky body
-/// (the oldest dated lunar surfaces are 4.2 Gyr old), scaling with the square root of the
-/// radius since larger bodies cool more slowly, and shorter for ice shells. Provisional:
-/// the Phase 3 heat budget derives it.
-pub const SOLIDIFICATION_REFERENCE_GYR: f64 = 0.3;
+/// to keep large relief, so the crater record begins (F482). 0.14 Gyr for a Moon-sized rocky
+/// body, 4.38 Gyr ago, and as the square root of the radius, since larger bodies cool more
+/// slowly. The leftovers that strike after it then make the Moon's basins and, 4.32 Gyr ago
+/// on Mars, its great craters (Nesvorny et al. 2023, who ask for 4.38 and 4.27 to 4.35). An ice
+/// shell half as long again (F135, F136: the outer moons' counts were met with it).
+pub const SOLIDIFICATION_REFERENCE_GYR: f64 = 0.14;
 pub const SOLIDIFICATION_REFERENCE_RADIUS: f64 = 1.7374e6;
-pub const SOLIDIFICATION_ICE_FACTOR: f64 = 0.7;
+pub const SOLIDIFICATION_ICE_FACTOR: f64 = 1.5;
 pub const SOLIDIFICATION_RANGE_GYR: (f64, f64) = (0.02, 1.0);
 /// Geometric saturation N(>= D) = 1.54 D^-2 per km² (Hartmann 1984) and the fraction of it
 /// at which crater populations reach equilibrium (below 5%).
@@ -3679,21 +3660,38 @@ pub const ICE_LAG_SHED_START_DEG: f64 = 5.0;
 pub const ICE_LAG_SHED_FULL_DEG: f64 = 15.0;
 pub const REPOSE_SLOPE_DEG: f64 = 30.0;
 pub const GROOVE_CLEAN_RANGE: (f64, f64) = (0.8, 1.0);
-/// Pike 1977 lunar morphometry, (coefficient, exponent) in km: d = a D^b.
+/// Pike 1977 lunar morphometry, (coefficient, exponent) in km: d = a D^b. A crater's depth is
+/// measured from its rim's crest to its floor, its rim's height from the ground about it (F483).
 pub const PIKE_SIMPLE_DEPTH: (f64, f64) = (0.196, 1.010);
 pub const PIKE_SIMPLE_RIM: (f64, f64) = (0.036, 1.014);
-pub const PIKE_COMPLEX_DEPTH: (f64, f64) = (1.044, 0.301);
-pub const PIKE_COMPLEX_RIM: (f64, f64) = (0.236, 0.399);
 /// Central peak height; Pike's 0.032 D^0.9 over-predicts Copernicus, so the coefficient is
 /// fitted to it. Provisional.
 pub const CENTRAL_PEAK_HEIGHT: (f64, f64) = (0.02, 0.9);
 /// Flat floor diameter of complex craters, km (Pike 1977 form).
 pub const FLOOR_DIAMETER: (f64, f64) = (0.19, 1.25);
-/// Caps for the largest basins, metres at lunar gravity; scaled as (g_moon / g)^0.25.
-pub const MAX_BASIN_DEPTH_LUNAR: f64 = 9_000.0;
-pub const MAX_RIM_HEIGHT_LUNAR: f64 = 3_500.0;
-/// Ejecta extent in crater radii and the radial thickness exponent (McGetchin et al. 1973
-/// give -3 for the thickness decay beyond the rim).
+/// How deep a complex crater stands from its rim's crest to its floor (F483): a T^(1 - b) D^b km,
+/// D across, on a body whose craters turn complex at T, both in km. These are Ganymede's
+/// numbers, 0.23 D^0.45 from 5 to 50 km across (Bray et al. 2008), where T is 2.81 km. They
+/// give the depths measured on eleven more bodies of rock and ice, from Mimas to the Earth,
+/// within some 10 percent.
+pub const CRATER_DEPTH: (f64, f64) = (0.1302, 0.45);
+/// No crater in rock is deeper than a basin of its width: log d = a (log D)^b km on the Moon
+/// (Williams and Zuber 1998, from 29 craters and basins), elsewhere times the Moon's gravity over
+/// the body's to this power, set by the widest craters of Mercury, Mars and Vesta.
+pub const BASIN_DEPTH: (f64, f64) = (0.41, 0.57);
+pub const BASIN_DEPTH_GRAVITY: f64 = 0.4;
+/// No crater in ice is deeper than this share of the width at which its body's craters turn
+/// complex: Iapetus's widest stand at 0.53 of it (White and Schenk 2011) and Charon's at 0.44
+/// (Bray et al. 2025), and Ganymede's, which have sagged, at some 0.4 (Bray et al. 2012).
+pub const ICY_BASIN_DEPTH: f64 = 0.5;
+/// How high a complex crater's rim stands over the ground, as a share of its depth from the
+/// crest down (F483): 0.33 in the median on Pluto and on Ceres and 0.41 on Charon (Bray et al. 2025),
+/// 0.30 to 0.38 on the Moon from 20 to 200 km across (Pike 1977) and 0.41 for its basins on
+/// LOLA's heights.
+pub const RIM_SHARE: f64 = 0.35;
+/// Ejecta extent in crater radii, and how fast a simple crater's thin outward and every crater's
+/// cover of the ground does (McGetchin et al. 1973: as r^-3). A complex crater's ground beyond
+/// its rim falls as fast as makes it lay there what it dug inside (F483).
 pub const EJECTA_RADIUS_MULTIPLE: f64 = 3.0;
 pub const EJECTA_EXPONENT: f64 = -3.0;
 pub const BASIN_EJECTA_RADIUS_MULTIPLE: f64 = 4.0;
@@ -3828,10 +3826,10 @@ pub const TERRACE_WALL_SHARE: f64 = 0.85;
 /// craters' terraces stand at the same spacing (T2; a stated choice).
 pub const TERRACE_INWARD_SPREAD: f64 = 0.2;
 /// The collapse at which a crater's wall is terraced in full (T2): the fall of its
-/// depth-to-diameter ratio from the transition's, 1 - (D / D_t)^-0.70 under Pike's
-/// complex law, which reaches it near 3.7 transitions (60 km on the Moon). Below it the
-/// terraces come in from the rim, the outermost first (a stated choice; Pike 1980 places
-/// the onset of wall terraces just past the transition).
+/// depth-to-diameter ratio from the transition's, 1 - (D / D_t)^-0.55 by F483's depths, which
+/// reaches it near 5.3 transitions, and at 75 km on the Moon. Below it the terraces come in from
+/// the rim, the outermost first (a stated choice; Pike 1980 places the onset of wall terraces
+/// just past the transition).
 pub const TERRACE_FULL_COLLAPSE: f64 = 0.6;
 /// A terrace is a ring of slump blocks, each this many of the terrace's widths long on
 /// average, longer or shorter by up to a factor of two; a block's scarp stands off its
@@ -5087,12 +5085,15 @@ pub const IRON_OPTICAL_CONSTANTS: [(f64, f64, f64); 16] = [
 /// Lunar topographic diffusivity at the present impact flux, m²/Myr (Fassett and Thomson
 /// 2014, whose fit spans the last 3 Gyr, over which the flux varied little). The flux
 /// history scales it back in time, so a crater's degradation follows the impacts that
-/// came after it. Reference speed in m/s from F135 at the Moon's inputs. At equal crater
-/// size the point-source coupling a U^mu is constant (Housen and Holsapple 2011), giving
-/// kinetic energy proportional to U^(2 - 3 mu). Using that energy to scale regolith
-/// disturbance per crater is a model assumption (F448), checked against Mercury.
+/// came after it. On another body it goes with the craters of 1 km made there, by its own
+/// gravity and impact speed (F480), the root of its gravity and what more a faster impact
+/// stirs. At equal crater size the point-source coupling a U^mu is constant (Housen and
+/// Holsapple 2011), giving kinetic energy proportional to U^(2 - 3 mu). Using that energy to
+/// scale regolith disturbance per crater is a model assumption (F448), checked against Mercury,
+/// whose craters wear about twice as fast as the Moon's (Fassett et al. 2017). The reference
+/// speed, m/s, is the Moon's (F481).
 pub const DIFFUSIVITY_LUNAR: f64 = 5.5;
-pub const GARDENING_REFERENCE_SPEED: f64 = 15_163.0;
+pub const GARDENING_REFERENCE_SPEED: f64 = 20_317.0;
 pub const RAY_ATMOSPHERE_PRESSURE: f64 = 1.0e3;
 
 /// F448. Soil-mantled hillslope transport scale, m²/yr (Roering, Kirchner and Dietrich
@@ -5114,28 +5115,171 @@ pub const RAY_FADING_MAX_GYR: f64 = 1.5;
 /// Impactor densities by region, kg/m³.
 pub const IMPACTOR_DENSITY_INNER: f64 = 2_700.0;
 pub const IMPACTOR_DENSITY_OUTER: f64 = 600.0;
-/// Impact velocity model (F29, F135): v_inf = max(0.5 (x_1AU / x)^0.5, 0.4) x the local
-/// orbital speed about the star, x the place against the star's snow line and x_1AU the
-/// Earth's against the Sun's (1 AU over 2.69 AU), so that around the Sun it is 0.5 (1 AU /
-/// d)^0.5 as before; a moon adds three times the square of its orbital speed about its
-/// planet, the planet's focusing and its own motion (Zahnle et al. 2003), and its own
-/// escape speed.
-pub const VINF_FACTOR_INNER: f64 = 0.5;
-pub const VINF_FACTOR_MIN: f64 = 0.4;
-pub const VINF_REFERENCE_X: f64 = 0.372;
-/// The bombardment of any star (F135). A body's place against its star's snow line, x,
-/// its distance over the distance where its blackbody temperature is SNOW_LINE_WET_K (2.69
-/// AU for the Sun), sets which population strikes it and how hard. The rocky leftovers of
-/// the inner system, whose craters the Moon's record gives (Neukum et al. 2001), strike at
-/// the Moon's rate inside ROCKY_BELT_RAMP.0 and at ROCKY_BELT_FLUX times it from
-/// ROCKY_BELT_RAMP.1 through the belt (Mars about twice the Moon, Ivanov 2001), fading out
-/// beyond it over ROCKY_OUTER_FADE (the giant planets' moons are struck by comets, Zahnle
-/// et al. 2003); the Mars production function takes over from ROCKY_MARS_X (1.2 AU for
-/// the Sun).
-pub const ROCKY_BELT_FLUX: f64 = 2.0;
-pub const ROCKY_BELT_RAMP: (f64, f64) = (0.40, 0.57);
+/// How fast what comes from afar meets a world, in shares of the world's orbital speed (F481):
+/// `.0` exp(-`.1` x), x the world's place against where ice begins, and `.2` at the least. A fit
+/// to the mean speeds of 28.6 to 29.0 km/s at Venus, 23.2 to 23.5 at the Earth and 13.7 to 14.2
+/// at Mars, their gravity taken out (Nesvorny et al. 2017, 2023), and some 42 at Mercury (Marchi
+/// et al. 2005). The least is the outer moons' (F135). A moon adds three times the square of its
+/// orbital speed about its planet, the planet's focusing and its own motion (Zahnle et al.
+/// 2003), and every world its own escape speed.
+pub const ENCOUNTER_SPEED: (f64, f64, f64) = (0.98, 1.0, 0.4);
+/// The sunlight the Moon stands in, W/m²: L☉ over a sphere of 1 AU.
+pub const INSOLATION_MOON: f64 = 1361.2;
+/// The distance from the Sun where ice begins, m: where its light would keep a black body at
+/// SNOW_LINE_WET_K, 2.68 AU. A world's place is its own distance over its host's.
+pub const ICE_LINE_SUN: f64 = 4.010_06e11;
+/// F478. What crosses a planet's orbit hits it each time round with the chance (R² / a² e) [1 +
+/// 2 (M / M*) (a / R) / e²] and is thrown out with 4 (M / M*)² / e³, for a planet of mass M and
+/// radius R on an orbit of radius a about a host of mass M* (Chambers and Kanodia 2026, their
+/// equations 5 and 13), e the eccentricity it crosses with. CROSSING_ECCENTRICITY is a stated
+/// choice between the 0.2 that planets like the Earth stir rubble to and their 0.5. With it, and
+/// nothing fitted, comets that hit Jupiter once in 230 years strike a small body beside it
+/// 2.9e-16 times a km² a year, where Nesvorny et al. 2023 have 5.3e-16.
+pub const CROSSING_ECCENTRICITY: f64 = 0.3;
+/// The slow ones are drawn in the most, so gravity gathers more than at the mean speed: by 1.7
+/// times the square of the escape speed over the mean encounter's. The Earth then takes 21
+/// times what the Moon does, where runs give 19 to 22 (Nesvorny et al. 2017).
+pub const CROSSING_FOCUS: f64 = 1.7;
+/// Planets alike that share a zone of rock, and the mass, kg, by which a planet has its zone
+/// half to itself (stated choices: Venus, the Earth and what else there is; ten Earths). They
+/// take 26% of the leftovers, as in Nesvorny et al. 2023.
+pub const ZONE_PLANETS: f64 = 3.0;
+pub const ZONE_GIANT: f64 = 10.0 * M_EARTH;
+/// The radius of a neighbour given by its mass alone, Earth's times its mass in Earths to this:
+/// rock's (Zeng et al. 2016).
+pub const NEIGHBOUR_RADIUS_EXPONENT: f64 = 0.27;
+/// The nearer the host, the sooner it and a giant's orbits take what the planets do not: as the
+/// place to these powers, for leftovers and comets and for what strays from the belt. The
+/// second is a fit to Mercury and Venus, struck by 0.13 and 1.0 times the Earth's asteroids of
+/// 1 km (Nesvorny et al. 2023, NEOMOD, their Figure 20). The first strikes each km² of Mercury,
+/// Venus and the Moon alike but for their gravity, and leaves Mercury the basins it has (Orgel
+/// et al. 2020: 80 to 94 over 300 km, some half of its record lost).
+pub const LOST_NEARER: (f64, f64) = (2.0, 1.5);
+/// The least place against where ice begins that the laws tell apart: a tenth of Mercury's
+/// and less counts as this (stated choice).
+pub const PLACE_LEAST: f64 = 0.05;
+/// F479. The rubble left from the planets' birth: bodies of 1 km or more for each Earth mass
+/// of the planets of its zone. Set by the Moon, on which they make 6.7e4 craters over 20 km per
+/// 10^6 km² in all (Nesvorny et al. 2023, their equation 5). It is 1.7 times what their runs
+/// start with, some 5% of the planets' mass.
+pub const LEFTOVERS_PER_EARTH: f64 = 3.25e8;
+/// What the Sun and the orbits Jupiter shakes take of them each time round, at the Earth. The
+/// planets' share of what is left at 42 Myr, 8.6% for the Earth (Nesvorny et al. 2023), gives
+/// one in 7.5 million. As the giant is lighter against its host it takes less, down to none.
+pub const LEFTOVERS_LOST: f64 = 1.33e-7;
+/// They fade as exp[-(t / `.0`)^`.1`], t in Gyr since the disc of gas went, for planets like
+/// the Earth in the Sun's zone of rock (Nesvorny et al. 2023: 6 Myr and 0.45, on the Earth, Venus
+/// and the Moon, and 0.42 on Mars): half are gone after 2.7 Myr. Elsewhere the time goes as the
+/// distance of the zone's outer edge, the planets' mass and the host's to CLEARING_EXPONENTS
+/// (Shannon et al. 2016, a fit to runs from 1 to 300 AU, theirs 2 to 5 Myr for the Earth). The
+/// zone of rock reaches to ROCKY_ZONE of where ice begins, past Mars.
+pub const LEFTOVERS_FADE: (f64, f64) = (6.0e-3, 0.45);
+pub const CLEARING_EXPONENTS: (f64, f64, f64) = (1.6, -0.94, 0.5);
+pub const ROCKY_ZONE: f64 = 0.6;
+/// F480. The bodies of 1 km or more in a belt like the Sun's (Bottke et al. 2020), and those
+/// that stray from it in a Gyr, a fifth. Set by the Moon, whose steady rate (Neukum et al. 2001)
+/// is theirs but for the comets' share. The belt goes with the host's mass, and lies where ice
+/// begins.
+pub const BELT_BODIES: f64 = 1.1e6;
+pub const BELT_STRAYS: f64 = 2.15e5;
+/// What the Sun and the giants take of them each time round, at the Earth, once in 750,000:
+/// they leave 1.0 to 1.3% of them to hit the Earth (Nesvorny et al. 2017, their Table 2).
+pub const BELT_LOST: f64 = 1.33e-6;
+/// Near the belt more cross a world's orbit than reach the Earth's, by up to BELT_NEAR over
+/// this stretch of places. Mars then takes 1.5 times the Moon's per km², where Nesvorny et al.
+/// (2023, NEOMOD) have 1.2 for bodies of 35 m and 2.0 for 3.5 km, and Ivanov (2001) 2.0.
+pub const BELT_NEAR: f64 = 1.4;
+pub const BELT_NEAR_RAMP: (f64, f64) = (0.40, 0.57);
+/// What strikes a small body inside the belt: 1.1 million bodies of 1 km or more, each pair
+/// meeting 4.1e-18 times a km² a year (Roig and Nesvorny 2020), per km² per Gyr before the belt
+/// had ground down, at Ceres's distance, m. As v / a³ elsewhere. The belt lies between
+/// BELT_EDGES, and strikes at BELT_SPEED of the orbital speed (5.1 km/s on Ceres, Marchi et al.
+/// 2016).
+pub const BELT_INSIDE: f64 = 4.06e-4;
+pub const BELT_INSIDE_AT: f64 = 2.77 * AU;
+pub const BELT_EDGES: ((f64, f64), (f64, f64)) = ((0.65, 0.8), (1.2, 1.45));
+pub const BELT_SPEED: f64 = 0.28;
+/// How long a belt like the Sun's takes to halve by its own collisions, Gyr: Wyatt et al.
+/// 2007, their equation 19, for bodies to 1,000 km that 1e5 J/kg breaks, met at an eccentricity
+/// of 0.15. It goes as r^(13/3) M*^(-4/3) over the belt's mass, so round a red dwarf, whose belt
+/// lies close in, it is under a million years.
+pub const BELT_GRINDS: f64 = 36.0;
+/// How many of a belt's bodies a giant beside it sends to the Earth, by its mass against
+/// Jupiter's (Horner and Jones 2008, their Table 1, over the 10,233 of Jupiter's own mass), and
+/// with none at all (stated choice: the planets themselves still shake some loose).
+pub const GIANT_STIRS: [(f64, f64); 12] = [
+    (0.01, 0.286),
+    (0.05, 1.063),
+    (0.10, 1.769),
+    (0.15, 1.919),
+    (0.20, 1.723),
+    (0.25, 1.788),
+    (0.33, 1.570),
+    (0.50, 1.325),
+    (0.75, 1.119),
+    (1.00, 1.000),
+    (1.50, 0.962),
+    (2.00, 0.896),
+];
+pub const GIANT_LEAST: f64 = 0.05;
+/// F481. The comets of 1 km or more that come inside the snow line in a Gyr, and what the
+/// giants take of them each time round. They are a twentieth of what strikes the Moon today
+/// (Nesvorny et al. 2023: under a tenth).
+pub const COMETS_INSIDE: f64 = 7.3e5;
+pub const COMETS_LOST: f64 = 1.0e-4;
+/// F481. What strikes a world from between the stars, bodies of 1 km or more per km² per Gyr:
+/// those of 100 m hit the Earth 5 to 10e-9 times a year (Jewitt and Seligman 2022), here as many
+/// by size as the comets, for their sizes are unknown.
+pub const INTERSTELLAR: f64 = 8.0e-10;
+/// How far out rock is among what strikes (F135): the giant planets' moons are struck by
+/// comets alone (Zahnle et al. 2003).
 pub const ROCKY_OUTER_FADE: (f64, f64) = (1.2, 1.6);
-pub const ROCKY_MARS_X: f64 = 0.447;
+/// F482. The sizes of the rocky bodies that strike, log10 of the number at or above a size
+/// over those at or above 1 km, at log10 sizes in km. To 18 km they are the Moon's craters
+/// (NPF_LUNAR) turned back into what makes them by CRATER_PI_SCALING, at the 20.3 km/s the Moon
+/// is struck at, within 6%. They are the asteroid belt's own: 133 over 1 km for each over 10,
+/// where the belt has 1.1 million (Bottke et al. 2020) and 7,925. Past 18 km they are the
+/// belt's as counted in JPL's Small-Body Database (27 December 2026): 200 over 100 km, 26 over
+/// 200 and one of 940. They go on past the table's ends at ROCKY_IMPACTOR_END_SLOPES.
+pub const ROCKY_IMPACTOR_SFD: [(f64, f64); 22] = [
+    (-3.5, 9.257),
+    (-3.25, 8.507),
+    (-3.0, 7.727),
+    (-2.75, 6.934),
+    (-2.5, 6.145),
+    (-2.25, 5.332),
+    (-2.0, 4.463),
+    (-1.75, 3.552),
+    (-1.5, 2.662),
+    (-1.25, 1.877),
+    (-1.0, 1.261),
+    (-0.75, 0.822),
+    (-0.5, 0.519),
+    (-0.25, 0.277),
+    (0.0, 0.0),
+    (0.25, -0.391),
+    (0.5, -0.91),
+    (0.75, -1.519),
+    (1.0, -2.123),
+    (1.25, -2.62),
+    (2.0, -3.74),
+    (2.3, -4.63),
+];
+pub const ROCKY_IMPACTOR_END_SLOPES: (f64, f64) = (3.0, 2.1);
+/// What strays from the belt today has the same sizes, but past `.0` km across falls steeper by
+/// `.1`, for sunlight moves a body into the orbits that lead out the slower the larger it is. The
+/// Moon's craters of the last 3.2 Gyr and Venus's are as many, from 30 to 60 km wide, as the belt's
+/// own sizes make them. Of the larger bodies fewer come: 31 a Gyr of 5 km or more strike the Earth
+/// and 2.9 of 10, where Nesvorny et al. 2021 have 16 to 32 and 2 to 4.
+pub const STRAYS_LARGE: (f64, f64) = (3.0, 1.0);
+/// F480. A rocky body that comes too near its star breaks up, a small one the farther out: at
+/// 0.144 + 0.030 (H - 20) AU of the Sun for one of absolute magnitude H, 17.75 at 1 km (Nesvorny
+/// et al. 2023, NEOMOD, their Table 3; Granvik et al. 2016), which is `.0` less `.1` for each
+/// tenfold in size, AU, and as far as the light is as strong about another star. The share of
+/// those that cross a world's orbit and are left to strike it is taken as 1 less that distance
+/// over the world's, to the power `.2`. That is a fit to their Figure 20: Mercury takes 0.13 of
+/// the Earth's of 1 km and 0.04 of its of 35 m, and Venus 1.0 and 0.8.
+pub const BREAKS_UP: (f64, f64, f64) = (0.0765, 0.15, 1.5);
 /// The outer system's planetesimals, scattered from beyond the giant planets, strike from
 /// the snow line out, their share ramping in over ICY_SNOW_RAMP (inside it the Moon's
 /// record counts its comets already). Unfocused, ICY_FLUX impactors at or above 1 km per
@@ -5228,13 +5372,6 @@ pub const DEBRIS_DECAY_GYR: f64 = 0.001;
 pub const ICY_EARLY_BETA: f64 = 0.317;
 pub const ICY_EARLY_TAU_GYR: f64 = 1.596e-3;
 pub const ICY_EARLY_TOTAL: f64 = 2475.0;
-/// Around another star the leftovers clear on its own orbital times (F135): the early
-/// bombardment's timescales go as the orbital period at the snow line, (L/Lsun)^0.75
-/// (M/Msun)^-0.5, and its amount per unit area as the disc's solids, which go as the star's
-/// mass, over the area within the snow line, (M/Msun) / (L/Lsun) (stated choices). The
-/// steady flux after it depends on belts and giant planets the engine does not model, and
-/// is `cratering.late_flux_multiplier` times the Solar System's at the same place.
-pub const EARLY_TIME_EXPONENTS: (f64, f64) = (0.75, -0.5);
 /// The largest crater a body holds, its radius as a share of the body's: an icy body's as
 /// wide as the body's radius (Odysseus 0.84 R on Tethys, Turgis 0.79 R on Iapetus, Herschel
 /// 0.70 R on Mimas), a rocky body's as wide as a hemisphere (F168: Mars kept the Borealis
@@ -5242,13 +5379,13 @@ pub const EARLY_TIME_EXPONENTS: (f64, f64) = (0.75, -0.5);
 /// circumference; Vesta kept Rheasilvia, 1.93 R, Schenk et al. 2012). A larger impact
 /// shatters or resurfaces the body, and its crater record starts after the last one (F135;
 /// Movshovitz et al. 2015). Wider than MAX_CRATER_RADIUS_FRACTION, the stamp's limit, an
-/// impact takes the mega-impact form (F168).
+/// impact takes the mega-impact form (F168). It is the whole body that holds, not its skin
+/// (F482): those moons are half ice by mass and more. Pluto, 0.39 ice, kept a basin wider than
+/// its radius (Sputnik Planitia's), so a body holds as rock under HOLD_ICE_SHARE.0 of ice by
+/// mass and as ice over `.1`.
+pub const HOLD_ICE_SHARE: (f64, f64) = (0.3, 0.5);
 pub const ICE_HOLD_RADIUS_FRACTION: f64 = 0.5;
 pub const ROCK_HOLD_RADIUS_FRACTION: f64 = std::f64::consts::FRAC_PI_2;
-/// Neukum chronology function coefficients: N(>=1 km) = A (exp(B T) - 1) + C T per km².
-pub const NEUKUM_A: f64 = 5.44e-14;
-pub const NEUKUM_B: f64 = 6.93;
-pub const NEUKUM_C: f64 = 8.38e-4;
 
 // ---------------------------------------------------------------- resolution by quality
 

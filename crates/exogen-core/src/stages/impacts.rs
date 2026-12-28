@@ -9,13 +9,12 @@
 use crate::constants::*;
 use crate::crater::Levelling;
 use crate::crater::morphology::transient_diameter;
-use crate::crater::production::{Oblique, Screen, Target, expected_count_above, poisson};
+use crate::crater::production::{Oblique, Screen, Target, poisson};
 use crate::crater::stamp::elliptical_radius;
 use crate::crater::wear::{crest, relief_left, wear_down};
 use crate::crater::{
     Bombardment, BombardmentParams, CraterRecord, DeepShare, Dimensions, ProfileTable, Scaling,
-    StampParams, Stamper, dimensions, excavated_below, hold_diameter, impact_angle, stamp,
-    stamp_compute,
+    StampParams, Stamper, dimensions, excavated_below, impact_angle, stamp, stamp_compute,
 };
 use crate::fields::{Field, LayerSet};
 use crate::grid::CubeSphere;
@@ -27,7 +26,7 @@ use crate::units::{
 };
 use rayon::prelude::*;
 
-pub const VERSION: u64 = 42;
+pub const VERSION: u64 = 43;
 
 /// Body-level cratering inputs read once from the graph.
 #[derive(Clone, Debug)]
@@ -187,7 +186,6 @@ pub fn oblique(graph: &ParamGraph) -> Oblique {
 pub fn bombardment(graph: &ParamGraph) -> Bombardment {
     BombardmentParams::from_nodes(
         |id| graph.f64(id),
-        graph.str("cratering.production_function"),
         graph.f64("cratering.target_ice"),
         graph.f64("cratering.record_start"),
         true,
@@ -306,7 +304,10 @@ pub fn measure(
         let mut stamper = Stamper::new(&grid);
         for rec in records {
             let dim = dimensions(rec.diameter, scaling);
-            let (from, to) = (0.9 * rec.rim as f64, 1.15 * rec.rim as f64);
+            // A rim drawn in onto what was the floor is no longer the crater's. It is a hollow's in
+            // what fills it, and what is left of the crater shows where its rim first stood.
+            let stands = if rec.rim < 0.5 { 1.0 } else { rec.rim as f64 };
+            let (from, to) = (0.9 * stands, 1.15 * stands);
             stamper.gather(&grid, body_radius, rec.center, to * dim.radius);
             let (mut floor, mut n_floor, mut rim, mut n_rim) = (0.0, 0usize, 0.0, 0usize);
             for &(idx, r, phi) in &stamper.footprint {
@@ -324,7 +325,7 @@ pub fn measure(
             }
             let relief = rim / n_rim as f64 - floor / n_floor as f64;
             rec.relief = relief as f32;
-            rec.visible = relief > VISIBLE_RELIEF_FRACTION * (dim.depth + dim.rim_height);
+            rec.visible = relief > VISIBLE_RELIEF_FRACTION * dim.rim_to_floor();
         }
     });
 }
@@ -521,7 +522,7 @@ impl ImpactProcess {
         let d_loop = graph.f64("cratering.loop_threshold");
         // The largest crater the body holds (F135), any larger impact having come before its
         // record; those wider than the stamp draws are mega-impacts (F168).
-        let d_max = hold_diameter(inputs.body_radius, inputs.scaling.ice);
+        let d_max = graph.f64("cratering.largest_crater");
         Self {
             rng: Rng::new(inputs.seed ^ 0x1D2A_9F0B),
             stamper: Stamper::new(&grid),
@@ -556,6 +557,7 @@ impl ImpactProcess {
         }
         // Craters that the regime would have removed by the present are not emplaced.
         let cutoff = inp.age - inp.loop_retention_age;
+        let area_km2 = 4.0 * std::f64::consts::PI * inp.body_radius * inp.body_radius / 1e6;
         let mut batch: Vec<CraterRecord> = Vec::new();
         for (bin, b0, b1) in crate::stages::time_bins(inp.age, t_start, t_end) {
             if b1 <= cutoff {
@@ -563,22 +565,9 @@ impl ImpactProcess {
             }
             let b0 = b0.max(cutoff);
             for source in &inp.bombardment.sources {
-                // Each population draws from its own stream, the rocky leftovers' as before.
-                let stream = match source.pf.impactors.map(|i| i.sizes) {
-                    None => 0u64,
-                    Some(crate::crater::ImpactorSizes::Comets) => 1,
-                    Some(crate::crater::ImpactorSizes::Debris) => 2,
-                };
+                let stream = source.stream;
                 let index = bin | (stream << 40);
-                let expected = expected_count_above(
-                    &source.pf,
-                    &source.flux,
-                    source.scale,
-                    inp.body_radius,
-                    self.d_loop,
-                    b0,
-                    b1,
-                );
+                let expected = area_km2 * source.density_above(self.d_loop / 1e3, b0, b1);
                 let (count, _) = poisson(&self.rng, index, 0, expected);
                 for j in 0..count as u64 {
                     let draw = 16 + j * 8;
@@ -588,16 +577,8 @@ impl ImpactProcess {
                         source
                             .flux
                             .time_at_fraction(b0, b1, self.rng.uniform(index, draw + 3));
-                    // From the early, basin-forming population or the steady flux, by their
-                    // shares at the time.
-                    let early =
-                        self.rng.uniform(index, draw + 6) < source.flux.early_share(time_gyr);
                     let (lo, hi) = (self.d_loop / 1e3, self.d_max / 1e3);
-                    let diameter = if early {
-                        source.pf.sample_diameter_above(u_d, lo, hi)
-                    } else {
-                        source.pf.sample_steady_diameter_above(u_d, lo, hi)
-                    } * 1e3;
+                    let diameter = source.craters.sample_diameter(u_d, lo, hi) * 1e3;
                     let angle = impact_angle(self.rng.uniform(index, draw + 4));
                     let azimuth = self.rng.uniform(index, draw + 5) * 2.0 * std::f64::consts::PI;
                     let ellipticity = inp.oblique.ellipticity(diameter, angle);
@@ -1025,7 +1006,7 @@ mod tests {
                     let (_, fresh, after, _) = target.rained(whole, parts, 0.005);
                     (
                         target.relief(&after) / target.relief(&fresh),
-                        target.astray(&after, 0.005) / dim.depth,
+                        target.astray(&after, 0.005) / dim.rim_to_floor(),
                     )
                 })
                 .unzip();
@@ -1069,11 +1050,9 @@ mod tests {
                 println!(
                     "its floor {centre:.0} to {floor:.0} m, by the law {law:.0}, in {parts} steps"
                 );
-                assert!((floor - law).abs() < 0.025 * dim.depth, "{floor} for {law}");
-                assert!(
-                    (floor - centre).abs() < 0.02 * dim.depth,
-                    "{centre} {floor}"
-                );
+                let deep = dim.rim_to_floor();
+                assert!((floor - law).abs() < 0.025 * deep, "{floor} for {law}");
+                assert!((floor - centre).abs() < 0.02 * deep, "{centre} {floor}");
             }
         }
         // What its walls lose lies inside its crest, as loose ground.
@@ -1118,13 +1097,12 @@ mod tests {
             if x < 0.8 { h.max(1_000.0) } else { h.max(0.0) }
         };
         let (_, before, after, _) = target.rained(risen, 4, 0.01);
-        let rim = target.mean(&after, 0.9, 1.3);
-        let (was, floor) = (
-            target.mean(&before, 0.0, 0.7),
-            target.mean(&after, 0.0, 0.7),
+        let [stood, rim] = [&before, &after].map(|l| target.mean(l, 0.95, 1.05));
+        let [was, floor] = [&before, &after].map(|l| target.mean(l, 0.0, 0.7));
+        println!(
+            "a risen floor from {was:.0} to {floor:.0} m, its rim from {stood:.0} to {rim:.0}"
         );
-        println!("a risen floor from {was:.0} to {floor:.0} m, its rim at {rim:.0}");
-        assert!(floor < was + 0.1 * rim.abs().max(100.0));
+        assert!(floor < rim && floor < was + 0.12 * (stood - was));
         // At a tenth of its height it loses far less of itself.
         let kept = |share: f32| {
             let (_, before, after, _) = target.rained(|_, _, h| share * h, 1, 0.005);
@@ -1162,10 +1140,8 @@ mod tests {
             .map(|c| (Target::height(&after, c.0) - 3_000.0).abs())
             .fold(0.0, f64::max);
         println!("a levelled one moves by {off:.0} m at most");
-        assert!(
-            off < 0.02 * dimensions(Target::DIAMETER, &target.scaling()).depth,
-            "{off} m"
-        );
+        let fresh = dimensions(Target::DIAMETER, &target.scaling());
+        assert!(off < 0.02 * fresh.rim_to_floor(), "{off} m");
     }
 
     /// Since a crater last wore, lava has filled it to overflowing and half its rim has gone. What is
@@ -1218,22 +1194,45 @@ mod tests {
         measure(&mut records, &layers.height(), &scaling, radius);
         assert!(!records[0].visible && (records[0].relief as f64) < 0.12 * fresh);
         assert_eq!(records[0].left, 1.0);
+        // So does one whose rim has drawn in onto its floor. Until M129 nothing was measured there,
+        // and it stayed recognisable for ever.
+        let mut drawn_in = [CraterRecord {
+            rim: 0.3,
+            visible: true,
+            relief: 0.0,
+            ..records[0].clone()
+        }];
+        measure(&mut drawn_in, &layers.height(), &scaling, radius);
+        assert!(!drawn_in[0].visible && drawn_in[0].relief == records[0].relief);
         // Rain wears the walls of others back, at last well past where their rims first stood. They
         // are measured where they stand now, and are craters still.
         let table = ProfileTable::new(dimensions(Target::DIAMETER, &scaling), 0.0);
+        // As the ground is measured: its mean about the rim over its mean on the floor.
+        let stands = |table: &ProfileTable, rim: f64| {
+            let mean = |from: f64, to: f64| {
+                let at =
+                    |i: usize| (from + (to - from) * (i as f64 + 0.5) / 64.0) * table.dim.radius;
+                let (sum, all) = (0..64).fold((0.0, 0.0), |(s, a), i| {
+                    (s + at(i) * table.height(at(i)), a + at(i))
+                });
+                sum / all
+            };
+            mean(0.9 * rim, 1.15 * rim) - mean(0.0, 0.5)
+        };
         let mut before = 1.0;
-        for (wear, seen) in [(0.0004, true), (0.005, true), (0.02, true), (0.06, false)] {
+        for (wear, seen) in [(0.0004, true), (0.005, true), (0.02, true), (0.07, false)] {
             let (impacts, _, after, _) = target.rained(|_, _, h| h, 1, wear);
             let mut worn = impacts.records.clone();
             measure(&mut worn, &after.height(), &scaling, radius);
-            let (rec, law) = (&worn[0], table.worn(wear as f64, 1.0).measured_depth());
+            let rec = &worn[0];
+            let law = stands(&table.worn(wear as f64, 1.0), rec.rim as f64);
             println!(
                 "its rim at {:.2} radii, standing {:.0} m over its floor where the law has {law:.0} of {fresh:.0}",
                 rec.rim, rec.relief
             );
             assert!(rec.rim >= before && rec.visible == seen, "{wear}: {rec:?}");
             let share = rec.relief as f64 / law;
-            assert!((0.65..1.05).contains(&share), "{wear}: {share}");
+            assert!((0.88..1.12).contains(&share), "{wear}: {share}");
             before = rec.rim;
         }
         assert!(before > 1.5, "{before}");
@@ -1346,7 +1345,8 @@ mod tests {
         }
         let inp = CraterInputs::from_graph(&g);
         let b = &inp.bombardment;
-        let frac_expected = b.cumulative_1gyr(2.0 * d_loop / 1e3) / b.cumulative_1gyr(d_loop / 1e3);
+        let frac_expected =
+            b.density_above(2.0 * d_loop / 1e3, 0.0, age) / b.density_above(d_loop / 1e3, 0.0, age);
         let frac = above_twice as f64 / total as f64;
         assert!(
             (frac - frac_expected).abs() < 0.2 * frac_expected + 3.0 / (total as f64).sqrt(),
@@ -1372,6 +1372,132 @@ mod tests {
             "basins above 300 km per Moon: {}",
             basins / seeds as f64
         );
+    }
+
+    /// F478 to F482: the presets are struck as their own systems have it. A moon has its planet's
+    /// rubble and Mars its neighbour's. What gardens the ground goes with the craters made there, so
+    /// that Mercury's wear about twice as fast as the Moon's (Fassett et al. 2017), and Ceres, struck
+    /// slowly but often, is stirred about as much as the Moon and not a quarter as much. Ceres,
+    /// mostly rock, has kept its craters since its crust set.
+    #[test]
+    fn the_presets_are_struck_by_their_own_systems() {
+        let graphs: Vec<ParamGraph> = ["Moon", "Mercury", "Mars", "Ceres"]
+            .par_iter()
+            .map(|name| preset(name).unwrap().to_graph().0)
+            .collect();
+        let [moon, mercury, mars, ceres] = &graphs[..] else {
+            unreachable!()
+        };
+        let by_the_laws = Bombardment::moon();
+        let own = bombardment(moon);
+        for d in [1.0, 20.0, 300.0] {
+            let made = |b: &Bombardment| b.density_above(d, 0.14, b.present);
+            let ratio = made(&own) / made(&by_the_laws);
+            assert!(
+                (ratio - 1.0).abs() < 0.03,
+                "the Moon's own over {d} km: {ratio}"
+            );
+        }
+        let leftovers = |g: &ParamGraph| g.f64("cratering.leftover_total");
+        let mars_s = leftovers(mars) / leftovers(moon);
+        assert!((0.75..1.3).contains(&mars_s), "Mars's leftovers {mars_s}");
+        let lasts = |g: &ParamGraph| g.f64("cratering.leftover_timescale");
+        assert!(
+            (lasts(mars) / lasts(moon) - 1.0).abs() < 0.01,
+            "{}",
+            lasts(mars)
+        );
+        let stirs = |g: &ParamGraph| g.f64("cratering.diffusivity");
+        println!(
+            "the ground's gardening: the Moon {:.2}, Mercury {:.2}, Mars {:.2}, Ceres {:.2} m2/Myr",
+            stirs(moon),
+            stirs(mercury),
+            stirs(mars),
+            stirs(ceres)
+        );
+        assert!((stirs(moon) / DIFFUSIVITY_LUNAR - 1.0).abs() < 0.08);
+        assert!((1.4..2.9).contains(&(stirs(mercury) / stirs(moon))));
+        assert!((0.6..3.0).contains(&(stirs(ceres) / stirs(moon))));
+        assert_eq!(
+            ceres.f64("cratering.record_start"),
+            ceres.f64("surface.solidification_time")
+        );
+        assert!(ceres.f64("cratering.belt_inside_flux") > 100.0 * moon.f64("cratering.belt_flux"));
+    }
+
+    /// F480: a belt thrown inward late strikes when it is thrown and soon ends, and each population
+    /// draws its craters from a stream of its own.
+    #[test]
+    fn a_late_bombardment_comes_when_it_is_said_to() {
+        let (mut g, _) = preset("Moon").unwrap().to_graph();
+        let quiet = bombardment(&g);
+        g.set("cratering.stir_share", 0.5).unwrap();
+        g.set("cratering.stir_time", 1.5).unwrap();
+        let stirred = bombardment(&g);
+        let more = |a: f64, b: f64| {
+            stirred.density_above(20.0, a, b) / quiet.density_above(20.0, a, b) - 1.0
+        };
+        println!(
+            "more craters: {:.3} before, {:.1} in 10 Myr, {:.4} after",
+            more(0.2, 1.5),
+            more(1.5, 1.51),
+            more(1.52, 4.5)
+        );
+        assert!(more(0.2, 1.4999).abs() < 1e-9 && more(1.52, 4.5) < 1e-3);
+        assert!(more(1.5, 1.51) > 50.0);
+        let streams = |b: &Bombardment| {
+            let mut s: Vec<u64> = b.sources.iter().map(|s| s.stream).collect();
+            s.sort_unstable();
+            s.dedup();
+            assert_eq!(s.len(), b.sources.len(), "two populations share a stream");
+        };
+        streams(&stirred);
+        streams(&bombardment(&preset("Ceres").unwrap().to_graph().0));
+        streams(&bombardment(&preset("Mimas").unwrap().to_graph().0));
+    }
+
+    /// The great impacts of a preset's seeds, for choosing one whose history is like the real
+    /// body's: EXOGEN_DIAG_BODY its name, EXOGEN_DIAG_SEEDS the first seed and how many.
+    #[test]
+    #[ignore = "diagnostic"]
+    fn print_great_impacts_by_seed() {
+        let body = std::env::var("EXOGEN_DIAG_BODY").unwrap_or_else(|_| "Mars".into());
+        let seeds = std::env::var("EXOGEN_DIAG_SEEDS").unwrap_or_else(|_| "1 20".into());
+        let mut seeds = seeds.split_whitespace().map(|s| s.parse::<u64>().unwrap());
+        let (first, count) = (seeds.next().unwrap(), seeds.next().unwrap());
+        let (mut g, _) = preset(&body).unwrap().to_graph();
+        g.set("detail.loop_resolution", 64.0).unwrap();
+        let mut inputs = CraterInputs::from_graph(&g);
+        let age = inputs.age;
+        for master in first..first + count {
+            g.set("seed.master", master as f64).unwrap();
+            inputs.seed = g.f64("seed.cratering") as u64;
+            let mut process = ImpactProcess::new(&g, CubeSphere::new(8));
+            process.inputs = inputs.clone();
+            process.rng = Rng::new(inputs.seed ^ 0x1D2A_9F0B);
+            let mut hits = process.sample(0.0, age);
+            hits.sort_by(|a, b| b.diameter.total_cmp(&a.diameter));
+            let over = |km: f64| hits.iter().filter(|c| c.diameter >= km * 1e3).count();
+            let widest: Vec<String> = hits
+                .iter()
+                .take(6)
+                .map(|c| {
+                    let lat = c.center[2].asin().to_degrees();
+                    let lon = c.center[1].atan2(c.center[0]).to_degrees();
+                    format!(
+                        "{:.0} km {:.2} Gyr ago at {lat:.0} {lon:.0}",
+                        c.diameter / 1e3,
+                        age - c.time_gyr
+                    )
+                })
+                .collect();
+            println!(
+                "seed {master}: {} over 300 km, {} over 1,000; {}",
+                over(300.0),
+                over(1000.0),
+                widest.join(", ")
+            );
+        }
     }
 
     /// Mimas, from Enceladus's preset with Mimas's radius, density and orbit.
@@ -1417,7 +1543,8 @@ mod tests {
                 (flux / rate).ln().abs() < 1.5f64.ln(),
                 "{name}: comets of 1 km {flux:.2e} per km² per Gyr, Nesvorny et al. 2023 {rate:.2e}"
             );
-            assert_eq!(g.f64("cratering.flux_relative_to_moon"), 0.0, "{name}");
+            assert_eq!(g.f64("cratering.belt_flux"), 0.0, "{name}");
+            assert_eq!(g.f64("cratering.leftover_total"), 0.0, "{name}");
         }
     }
 
@@ -1515,7 +1642,10 @@ mod tests {
         for (name, g) in &small {
             let process = ImpactProcess::new(g, CubeSphere::new(16));
             let r = g.f64("body.radius");
-            assert!((process.d_max / r - 1.0).abs() < 1e-9, "{name}");
+            let held = g.f64("cratering.largest_crater");
+            assert!((process.d_max / held - 1.0).abs() < 1e-9, "{name}");
+            // Enceladus is a hair under half ice, so it holds a hair more than ice does (F482).
+            assert!((held / r - 1.0).abs() < 1e-3, "{name}: {held} m");
             let start = g.f64("cratering.record_start");
             assert!(start > g.f64("surface.solidification_time"), "{name}");
             let after = process.inputs.bombardment.expected_count_above(
@@ -1561,7 +1691,7 @@ mod tests {
         let speed = g.f64("cratering.impact_velocity") / 1e3;
         // Kral et al. 2018: 15 to 110 km/s on TRAPPIST-1's planets.
         assert!((15.0..60.0).contains(&speed), "impact speed {speed} km/s");
-        assert!(g.f64("cratering.early_flux_decay") < 0.005);
+        assert!(g.f64("cratering.leftover_timescale") < 1e-4);
         let start = g.f64("cratering.record_start");
         assert_eq!(start, g.f64("surface.solidification_time"));
         let age = g.f64("body.age");

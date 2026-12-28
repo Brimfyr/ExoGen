@@ -6,6 +6,7 @@
 pub mod curtain;
 pub mod morphology;
 pub mod production;
+pub mod reservoirs;
 pub mod stamp;
 pub mod wear;
 
@@ -16,9 +17,10 @@ pub use morphology::{
 };
 pub use production::{
     Bombardment, BombardmentParams, CraterSample, Early, FluxHistory, ImpactorCraters,
-    ImpactorSizes, PopulationConfig, ProductionFunction, Screen, Source, Target, hold_diameter,
+    ImpactorSizes, PopulationConfig, Screen, Source, Steady, Target, hold_diameter,
     sample_population,
 };
+pub use reservoirs::System;
 pub use stamp::{
     CellWrite, CraterTexture, DeepShare, EdgeShape, RestoreParams, StampOutput, StampParams,
     Stamper, burial_factor, crenulation, ejecta_coverage, ejecta_modulation, excavated_below,

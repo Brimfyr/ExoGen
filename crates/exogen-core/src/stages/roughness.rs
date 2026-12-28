@@ -43,7 +43,7 @@ pub fn apply(
     screened: Option<&(dyn Fn(usize, f64) -> f64 + Sync)>,
 ) -> Vec<f32> {
     let grid = layers.grid;
-    let depth = dimensions(d_min, &inputs.scaling).depth;
+    let depth = dimensions(d_min, &inputs.scaling).rim_to_floor();
     if depth <= 0.0 || present <= 0.0 {
         return vec![0.0; grid.cell_count()];
     }

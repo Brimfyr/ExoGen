@@ -405,7 +405,11 @@ pub(crate) fn run(
         after.as_slice()[k] >= level
     });
     if let Some(rivers) = &mut out.rivers {
+        let wet = |l: &Field<f32>, k: u32| l.as_slice()[k as usize] > 0.0;
+        let mut lakes: Vec<u32> = (0..n as u32).filter(|&k| wet(&rivers.lakes, k)).collect();
         fill(&mut rivers.lakes, risen, SOAKED, |_| false);
+        lakes.retain(|&k| !wet(&rivers.lakes, k));
+        out.filled_lakes = lakes;
     }
     out.height = after;
     if debug {
@@ -426,13 +430,13 @@ fn turns_the_wind(grid: CubeSphere, radius: f64, moved: &[f32]) -> bool {
     })
 }
 
-/// Grains stay soaked this far above the lake they lie in, m. Damp climbs higher than this
-/// between grains of sand.
+/// Up to this many metres of grains stay soaked over the lake they lie in. Damp climbs higher than
+/// this between grains of sand.
 const SOAKED: f32 = 0.01;
 
 /// Let a floor that has `risen` take up the liquid over it. The level stays and the depth, m,
-/// gives way. It becomes land where the grains stand `clear` of the liquid or more than
-/// `soaked` m above it, so that no dusting moves the edge of a film.
+/// gives way. It becomes land where the grains stand `clear` of the liquid or reach its surface,
+/// but for a film under a dusting of up to `soaked` m, so that no dusting moves its edge.
 fn fill(
     depth: &mut Field<f32>,
     risen: impl Fn(usize) -> f32,
@@ -446,7 +450,7 @@ fn fill(
                 0.0
             } else if left > 0.0 {
                 left
-            } else if left > -soaked {
+            } else if risen(k) <= soaked {
                 l.min(1e-6)
             } else {
                 0.0
@@ -523,14 +527,21 @@ mod tests {
     }
 
     /// Titan's lakes thin out to films of micrometres. Dust that fills one leaves it wet. Sand
-    /// that stands clear of the liquid makes land, by any height at the sea.
+    /// that fills a lake makes land of it, though it stands no higher than the lake did: until
+    /// M129 such lakes stayed on the map without a depth, a third of all of M127's. At the sea any
+    /// height does.
     #[test]
     fn a_dusting_moves_no_shore() {
         let grid = CubeSphere::new(4);
         let mut lakes = Field::filled(grid, 0.0);
         lakes.as_mut_slice()[..4].copy_from_slice(&[2.0, 45e-6, 45e-6, 0.5]);
+        lakes.as_mut_slice()[5..7].copy_from_slice(&[2.0, 2.0]);
         let mut sea = lakes.clone();
-        let risen = |k: usize| [0.5, 1e-4, 0.0, 1.0, 1.0].get(k).map_or(0.0, |&h| h);
+        let risen = |k: usize| {
+            [0.5, 1e-4, 0.0, 1.0, 1.0, 2.0, 2.005]
+                .get(k)
+                .map_or(0.0, |&h| h)
+        };
         fill(&mut lakes, risen, SOAKED, |_| false);
         let depth = lakes.as_slice();
         assert_eq!((depth[0], depth[2], depth[3]), (1.5, 45e-6, 0.0));

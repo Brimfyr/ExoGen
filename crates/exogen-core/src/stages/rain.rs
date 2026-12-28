@@ -306,7 +306,7 @@ impl Past {
     pub fn gone(&self, fine: CubeSphere, diameter: f64, scaling: &Scaling) -> Vec<f32> {
         let dim = dimensions(diameter, scaling);
         let wall = (dim.radius - dim.floor_radius).max(1.0);
-        let half = stretch(wall).powi(2) / (4.0 * (dim.depth + dim.rim_height).max(1e-9));
+        let half = stretch(wall).powi(2) / (4.0 * dim.rim_to_floor().max(1e-9));
         (0..fine.cell_count())
             .into_par_iter()
             .map(|k| self.gone_before(fine.center(fine.cell(k)), half, dim.rim_height) as f32)

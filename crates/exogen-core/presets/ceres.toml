@@ -11,4 +11,5 @@ description = "Reference body. Dark dwarf planet with an ice-rich crust over roc
 "rotation.obliquity" = 4.0
 "atmosphere.surface_pressure" = 0.0
 "atmosphere.composition" = {}
-"seed.master" = 24.0
+"cratering.neighbour_mass" = 5.9722e24
+"seed.master" = 349.0

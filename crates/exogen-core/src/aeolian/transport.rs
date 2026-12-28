@@ -1039,17 +1039,18 @@ impl Law for Sands {
     /// for far more. A line drawn on one side of that bend misses all that lies on the other. Where
     /// the cells about it send most of its sand back, a sweep that went by it filled the hollow, the
     /// next one emptied it, and so on without end (M127). From the bend itself both sides show.
-    fn next(c: &Sandy, was: f64, arrives: f64) -> f64 {
+    fn next(c: &Sandy, was: f64, arrives: f64) -> (f64, bool) {
         let next = Self::level(c, arrives);
         let from = c.brim.from - c.other;
         if c.brim.over <= 0.0 || from <= 0.0 {
-            return next;
+            return (next, false);
         }
         let bend = c.level(from);
         if was != bend && (was < bend) != (next < bend) {
-            bend
+            (bend, true)
         } else {
-            next
+            // At the bend itself the line is drawn as below it.
+            (next, was == bend && next > bend)
         }
     }
 
@@ -1094,14 +1095,15 @@ impl Law for Sands {
 
     /// Near a bed of sand alone a little more level means many times the sand. A line runs far
     /// past that, and the next sweep would take all of it back. What the line has the cell keep
-    /// is about right, so it rises to the level of that.
+    /// is about right, so it rises to the level of that, and falls to it. Dunes as deep as the wind
+    /// has shaped them stand at a corner of the law. Just under their level it has next to no sand
+    /// there, and a search that took them down by the level alone piled all of it up again, without
+    /// end (M129).
     fn raised(c: &Sandy, level: f64, by: f64) -> f64 {
-        if by <= 1.0 {
-            return level * by;
-        }
         let (keeps, gives) = Self::keeps(c, level);
         let kept = c.start + (keeps * level * by - gives) / c.each;
-        c.level(kept).clamp(level, level * by)
+        let to = level * by;
+        c.level(kept.max(0.0)).clamp(level.min(to), level.max(to))
     }
 }
 
@@ -2292,6 +2294,132 @@ pub(crate) mod tests {
                 Ladder::new(f, 1).settle((&rate, &[]), &Sands { cells }, (60, 1e-4));
             println!("{rounds} rounds, {short:.1e} short");
             assert!(short <= 1e-4 && rounds < 15, "{net}: {rounds} {short}");
+        }
+    }
+
+    /// F470. A field of dunes begins a step as deep as the wind has shaped it, here within a shallow
+    /// sheet. Where the wind slackens sand gathers on it, and where it freshens sand leaves. It
+    /// settles as soon as other beds. Until M129 such fields never did, and up to 3% of their sand
+    /// was left in the wrong place.
+    #[test]
+    fn dunes_as_deep_as_their_wind_has_shaped_them_settle() {
+        let f = 48u32;
+        let grid = CubeSphere::new(f);
+        let mesh = Mesh::new(grid, R);
+        for net in [0.02, 0.1] {
+            let rate: Vec<[f32; 4]> = (0..grid.cell_count())
+                .map(|k| {
+                    let d = grid.center(grid.cell(k));
+                    let blows = [
+                        (5.0 * d[1]).sin(),
+                        (4.0 * d[2] + 1.0).sin(),
+                        (6.0 * d[0]).cos(),
+                    ];
+                    let strong = 0.12 * (0.7 + 0.3 * (7.0 * d[1] + 3.0 * d[0]).sin());
+                    std::array::from_fn(|side| {
+                        let facing = mesh.out(k, side, blows) / mesh.length(k, side);
+                        (strong * (1.0 + net * facing)) as f32
+                    })
+                })
+                .collect();
+            let each = 2.5e-6;
+            let cells = rate
+                .iter()
+                .enumerate()
+                .map(|(k, rate)| {
+                    let d = grid.center(grid.cell(k));
+                    let deep = (3.0 * d[0] + 5.0 * d[1] * d[2]).sin() > 0.6;
+                    let start = if deep { 1e5 } else { 2.0 };
+                    Sandy {
+                        start,
+                        other: 0.0,
+                        cover: 0.13,
+                        reach: rate.iter().map(|&r| r as f64).sum::<f64>() / each,
+                        each,
+                        brim: Brim {
+                            from: start,
+                            to: start,
+                            under: 1.0,
+                            over: 0.0,
+                            heap: 4.4e4,
+                        },
+                    }
+                })
+                .collect();
+            let (_, rounds, short) =
+                Ladder::new(f, 1).settle((&rate, &[]), &Sands { cells }, (60, 1e-6));
+            println!("{net}: {rounds} rounds, {short:.1e} short");
+            assert!(short <= 1e-6 && rounds < 15, "{net}: {rounds} {short}");
+        }
+    }
+
+    /// A thin sheet that winds blow to and fro along the grid's rows, or its columns, over ground
+    /// where every other cell is a hollow. Neighbours send each other nearly all they have.
+    fn to_and_fro(f: u32, seed: u64, turned: bool) -> (Vec<[f32; 4]>, Sands) {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut power = |lo: f64, hi: f64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let any = (state >> 11) as f64 / (1u64 << 53) as f64;
+            10f64.powf(lo + (hi - lo) * any)
+        };
+        let each = 4e-6;
+        let field = (0..CubeSphere::new(f).cell_count()).map(|_| {
+            let [a, b, c, d] = [(-1.0, 0.5), (-5.0, -2.0), (-1.0, 0.5), (-5.0, -2.0)]
+                .map(|(lo, hi)| power(lo, hi));
+            let rate = [a, b, c, d].map(|r| r as f32);
+            let start = power(0.5, 2.0);
+            let [from, to, under, over] = if power(0.0, 1.0) < 10f64.sqrt() {
+                let from = power(2.0, 5.5);
+                [
+                    from,
+                    from * power(0.1, 1.5),
+                    1.0 - power(-3.0, -2.0),
+                    power(-1.0, 0.0),
+                ]
+            } else {
+                [0.0, 0.0, 1.0, 0.0]
+            };
+            let cell = Sandy {
+                start,
+                other: 0.6,
+                cover: 1.5,
+                reach: rate.iter().map(|&r| r as f64).sum::<f64>() / each,
+                each,
+                brim: Brim {
+                    from,
+                    to,
+                    under,
+                    over,
+                    heap: 4e5,
+                },
+            };
+            let [a, b, c, d] = rate;
+            (if turned { [b, a, d, c] } else { rate }, cell)
+        });
+        let (rate, cells) = field.unzip();
+        (rate, Sands { cells })
+    }
+
+    /// F470. The search ends on every such field, whichever way the wind blows on the grid and
+    /// wherever a pair of cells lies on it. Until M129 more than a third never settled, and nor did
+    /// one hollow of Mars. It lay between a sweep along the rows, which knew its partner and stopped
+    /// at the bend of its law, and one along the columns, which did not and threw it off again. Of the
+    /// last fields named, some have such a pair across an edge of the cube, some where rows meet
+    /// columns.
+    #[test]
+    fn cells_that_pass_their_sand_to_and_fro_settle() {
+        for turned in [false, true] {
+            let mut most = 0;
+            for seed in (0..70).chain([107, 111, 153, 241, 434, 616, 793, 804]) {
+                let (rate, law) = to_and_fro(16, seed, turned);
+                let (_, rounds, short) = Ladder::new(16, 1).settle((&rate, &[]), &law, (60, 1e-7));
+                assert!(short <= 1e-7, "{turned} {seed}: {short:.1e} after {rounds}");
+                most = most.max(rounds);
+            }
+            println!("turned {turned}: at most {most} rounds");
+            assert!(most < 30, "{turned}: {most}");
         }
     }
 

@@ -173,8 +173,9 @@ pub struct AirLevelInfo {
 
 /// The rivers and the lakes of the year's runoff (F277): the runoff of the land about the lakes,
 /// what the lakes' surfaces gain over what they lose to the air, and what reaches the sea,
-/// m³/s; the share of the land whose water ends in a lake that does not spill to the sea
-/// and the share the lakes cover; and the most any one river brings the sea, m³/s, and where,
+/// m³/s; the share of the land whose water ends in a lake that does not spill to the sea,
+/// the share the lakes cover, and the share where sand has filled one since, which the maps
+/// show as land (F469); and the most any one river brings the sea, m³/s, and where,
 /// deg; and what the rivers' erosion moved through today's climate's span (F278): the ground
 /// they cut, what of it they laid in lakes and pits and what they brought the sea, km³, and the
 /// rate they began at over the land, mm a year; what they brought the sea laid on its floor from
@@ -188,6 +189,7 @@ pub struct RiversInfo {
     pub to_sea_m3_s: f64,
     pub closed_land_fraction: f64,
     pub lake_land_fraction: f64,
+    pub filled_lake_land_fraction: f64,
     pub largest_river_m3_s: f64,
     pub largest_mouth_lat_lon_deg: [f64; 2],
     pub eroded_km3: f64,
@@ -2167,12 +2169,17 @@ pub fn export(
     let rivers = out.rivers.as_ref().map(|r| {
         let s = &r.summary;
         let (lon, lat) = crate::grid::lon_lat_from_direction(s.mouth);
+        let (sea, grid) = (out.layers.liquid.as_slice(), out.grid);
+        let area = |k: usize| grid.cell_area(grid.cell(k));
+        let land: f64 = (0..sea.len()).filter(|&k| sea[k] <= 0.0).map(area).sum();
+        let filled: f64 = out.filled_lakes.iter().map(|&k| area(k as usize)).sum();
         RiversInfo {
             runoff_m3_s: s.runoff,
             lakes_gain_m3_s: s.lakes_gain,
             to_sea_m3_s: s.to_sea,
             closed_land_fraction: s.closed,
             lake_land_fraction: s.lakes,
+            filled_lake_land_fraction: filled / land.max(1e-12),
             largest_river_m3_s: s.largest,
             largest_mouth_lat_lon_deg: [lat.to_degrees(), lon.to_degrees()],
             eroded_km3: out.erosion.map_or(0.0, |e| e.cut / 1e9),

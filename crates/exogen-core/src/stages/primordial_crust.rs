@@ -25,7 +25,7 @@ use crate::spharm::Harmonics;
 use crate::units::{UNIT_CONTINENTAL, UNIT_OCEANIC, UNIT_PRIMORDIAL};
 
 /// Bumped when the behaviour changes, so caches are not reused across versions.
-pub const VERSION: u64 = 7;
+pub const VERSION: u64 = 8;
 
 /// Two-level crust for mobile-lid bodies: thin oceanic crust and thick continental crust
 /// covering a fraction of the area, which gives the bimodal hypsometry that lets an ocean
@@ -113,7 +113,9 @@ impl PrimordialCrust {
         let rng = Rng::new(seed);
         // F137: the relief of a cratered surface at the scale of the largest crater the
         // body holds, a share of its depth, as the history before the record left it;
-        // never more than a quarter of the relief the crust's strength supports.
+        // never more than a quarter of the relief the crust's strength supports: in rock what
+        // it could bear as it formed, when its lid was thin (F484), in ice what it bears today,
+        // for an ice lid sheds what is too much for it as the loop goes on (F195).
         let scaling = crate::crater::Scaling {
             simple_complex: graph.f64("cratering.simple_complex_transition"),
             peak_ring: graph.f64("cratering.peak_ring_onset"),
@@ -125,10 +127,15 @@ impl PrimordialCrust {
         let largest = crate::crater::hold_diameter(radius, scaling.ice)
             .min(2.0 * MAX_CRATER_RADIUS_FRACTION * radius);
         let relief = ROUGHNESS_RMS_SHARE
-            * crate::crater::dimensions(largest, &scaling).depth
+            * crate::crater::dimensions(largest, &scaling).rim_to_floor()
             * graph.f64("multiplier.relief");
         let relief_frequency = radius / largest.max(1.0);
-        let relief_cap = 0.25 * graph.f64("interior.max_relief") * graph.f64("multiplier.relief");
+        let today = graph.f64("interior.max_relief");
+        let young = graph
+            .curve("interior.relief_limit_history")
+            .map_or(today, |h| h.eval(0.0));
+        let borne = crate::crater::by_ice(young, today, scaling.ice);
+        let relief_cap = 0.25 * borne * graph.f64("multiplier.relief");
         let continents = Continents::of(graph);
         let mut crust = Self {
             grid,
@@ -456,6 +463,33 @@ mod tests {
             rms(&toned),
             rms(&below)
         );
+    }
+
+    /// F484: a body of rock forms no rougher than its thin young lid could bear. So none begins
+    /// rougher than the real one is today, with all its basins and volcanoes: the spread of the
+    /// Moon's heights is 2.34 km (LOLA), of Mercury's 1.09 (MESSENGER) and of Mars's 2.97 (MOLA).
+    #[test]
+    fn a_body_of_rock_forms_no_rougher_than_its_young_lid_could_bear() {
+        for (name, today) in [("Moon", 2.34e3), ("Mercury", 1.09e3), ("Mars", 2.97e3)] {
+            let (g, _) = crate::presets::preset(name).unwrap().to_graph();
+            let grid = CubeSphere::new(32);
+            let crust = PrimordialCrust::new(&g, grid);
+            let raw = crust.raw_relief();
+            let mean = raw.iter().map(|v| v * v).sum::<f64>() / raw.len() as f64;
+            let rough = mean.sqrt() * crust.relief_scale();
+            let limit = g.curve("interior.relief_limit_history").unwrap();
+            eprintln!(
+                "{name}: {rough:.0} m rough, its lid bore {:.0} m, and {:.0} today",
+                limit.eval(0.0),
+                g.f64("interior.max_relief")
+            );
+            assert!(
+                rough <= 0.25 * limit.eval(0.0) + 1.0,
+                "{name}: {rough:.0} m"
+            );
+            assert!(rough > 0.1 * limit.eval(0.0), "{name}: {rough:.0} m");
+            assert!(rough < today, "{name}: {rough:.0} m of {today:.0} today");
+        }
     }
 
     /// F283: a continent's margin running at a shallow angle across the loop's grid, its

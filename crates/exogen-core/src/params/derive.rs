@@ -3136,7 +3136,7 @@ pub fn tectonics_initial_crust_thickness(c: &Ctx) -> Value {
 // ------------------------------------------------------------------ cratering (scaling subset)
 
 /// F135: a body's place against its star's snow line, its distance over the distance
-/// where its blackbody temperature is the snow line's, from its insolation: 1 AU is 0.372
+/// where its blackbody temperature is the snow line's, from its insolation: 1 AU is 0.373
 /// of the Sun's.
 fn snow_line_position(c: &Ctx) -> f64 {
     c.f64("cratering.snow_line_position")
@@ -3149,32 +3149,96 @@ pub fn cratering_snow_line_position(c: &Ctx) -> Value {
 }
 
 fn ramp(x: f64, (a, b): (f64, f64)) -> f64 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    crate::crater::reservoirs::ramp(x, a, b)
 }
 
-/// The rocky leftovers' production function by place against the snow line (F135): the
-/// lunar one inside ROCKY_MARS_X, the Mars one beyond.
-pub fn cratering_production_function(c: &Ctx) -> Value {
-    if snow_line_position(c) < ROCKY_MARS_X {
-        "neukum_lunar"
+/// F478: what the impacts' laws read of the body and its system. The planet that clears the
+/// rubble from its orbit is a moon's own, or a neighbour's where that is heavier.
+fn system(c: &Ctx) -> crate::crater::System {
+    let moon = c.str("orbit.primary") == "planet";
+    let own = c.f64("body.mass");
+    let planet = if moon {
+        (c.f64("parent.mass"), c.f64("parent.radius"))
     } else {
-        "neukum_mars"
+        (own, c.f64("body.radius"))
+    };
+    let neighbour = c.f64("cratering.neighbour_mass");
+    crate::crater::System {
+        host: c.f64("star.mass") * M_SUN,
+        distance: c.f64("orbit.star_distance"),
+        place: snow_line_position(c),
+        mass: own,
+        clears: if neighbour > planet.0 {
+            let radius = R_EARTH * (neighbour / M_EARTH).powf(NEIGHBOUR_RADIUS_EXPONENT);
+            (neighbour, radius)
+        } else {
+            planet
+        },
+        draws: if moon {
+            2.0 * G * c.f64("parent.mass") / c.f64("orbit.semi_major_axis")
+        } else {
+            c.f64("body.escape_velocity").powi(2)
+        },
+        giant: c.f64("cratering.giant_mass"),
+        stock: c.f64("cratering.late_flux_multiplier"),
     }
-    .into()
+}
+
+/// F479: how long the rubble left from the planets' birth lasts.
+pub fn cratering_leftover_timescale(c: &Ctx) -> Value {
+    system(c).leftovers_timescale().into()
+}
+
+/// F479: how much of it strikes the body in all, and no more in its life than can come round.
+pub fn cratering_leftover_total(c: &Ctx) -> Value {
+    let age = c.f64("star.age");
+    let set = c.f64("surface.solidification_time") + age - c.f64("body.age");
+    system(c).leftovers(set.min(0.999 * age), age).into()
+}
+
+/// F480: what of a belt thrown among the planets at once strikes the body, and for how long.
+pub fn cratering_stirred_total(c: &Ctx) -> Value {
+    system(c).stirred(c.f64("cratering.stir_share")).0.into()
+}
+
+pub fn cratering_stirred_span(c: &Ctx) -> Value {
+    system(c).stirred(0.0).1.into()
+}
+
+/// F480: how long the belt takes to halve by its own collisions.
+pub fn cratering_belt_grinding_time(c: &Ctx) -> Value {
+    system(c).grinding_time().into()
+}
+
+/// F480: what is left of the belt today.
+fn belt_left(c: &Ctx) -> f64 {
+    let halves_in = c.f64("cratering.belt_grinding_time");
+    halves_in / (halves_in + c.f64("star.age"))
+}
+
+/// F480: the asteroids of 1 km or more that stray from the belt to each km² of the body in a
+/// Gyr today.
+pub fn cratering_belt_flux(c: &Ctx) -> Value {
+    (system(c).strays() * belt_left(c)).into()
+}
+
+/// F480: those that strike it in the belt itself.
+pub fn cratering_belt_inside_flux(c: &Ctx) -> Value {
+    (system(c).inside(c.f64("star.age")) * belt_left(c)).into()
 }
 
 /// F135: the density of the impactors that make the body's craters today, each population's
 /// by its share of the craters of 1 km.
 pub fn cratering_impactor_density(c: &Ctx) -> Value {
-    let rocky =
-        c.f64("cratering.flux_relative_to_moon") * production_function(c).cumulative_1gyr(1.0);
-    let icy = crate::crater::ImpactorCraters::new(
-        c.f64("cratering.icy_flux"),
-        crate::crater::ImpactorSizes::Comets,
-        &crater_target(c, c.f64("cratering.impact_velocity")),
-    )
-    .cumulative(1.0);
+    let b = bombardment_from(c, 0.0, false);
+    let (mut rocky, mut icy) = (0.0, 0.0);
+    for source in &b.sources {
+        let rate = source.craters.share(1.0) * source.flux.rate(b.present);
+        match source.craters.sizes {
+            crate::crater::ImpactorSizes::Comets => icy += rate,
+            _ => rocky += rate,
+        }
+    }
     if rocky + icy <= 0.0 {
         return IMPACTOR_DENSITY_INNER.into();
     }
@@ -3190,17 +3254,8 @@ pub fn cratering_target_density(c: &Ctx) -> Value {
     .into()
 }
 
-/// F29, F135: the impactors' speed far from the body or its planet, a share of the orbital
-/// speed about the star that is the larger the farther inside the snow line.
-fn encounter_speed(c: &Ctx) -> f64 {
-    let d = c.f64("orbit.star_distance");
-    let v_orb = orbital_speed(c.f64("star.mass") * M_SUN, d);
-    let x = snow_line_position(c).max(1e-6);
-    (VINF_FACTOR_INNER * (VINF_REFERENCE_X / x).sqrt()).max(VINF_FACTOR_MIN) * v_orb
-}
-
 pub fn cratering_impact_velocity(c: &Ctx) -> Value {
-    let v_inf = encounter_speed(c);
+    let v_inf = system(c).encounter_speed(c.f64("star.age"));
     let v_esc = c.f64("body.escape_velocity");
     let v2 = if c.str("orbit.primary") == "planet" {
         // A moon meets the impactors its planet focused, at its own orbital speed besides
@@ -3213,33 +3268,20 @@ pub fn cratering_impact_velocity(c: &Ctx) -> Value {
     v2.sqrt().into()
 }
 
-/// F135: the rocky leftovers' flux per unit area relative to the Moon's, by place against
-/// the snow line, times the late flux's multiplier.
-pub fn cratering_flux_relative_to_moon(c: &Ctx) -> Value {
-    let x = snow_line_position(c);
-    let belt = 1.0 + (ROCKY_BELT_FLUX - 1.0) * ramp(x, ROCKY_BELT_RAMP);
-    let fade = 1.0 - ramp(x, ROCKY_OUTER_FADE);
-    (belt * fade * c.f64("cratering.late_flux_multiplier")).into()
-}
-
-/// F135: the outer system's impactors at or above 1 km per km² per Gyr at the body today,
-/// focused by its planet (or by itself), from the snow line out, times the late flux's
-/// multiplier.
+/// F135, F481: the comets at or above 1 km per km² per Gyr at the body today, focused by its
+/// planet (or by itself): beyond the snow line as the Solar System's outer moons meet them,
+/// inside it the few that come in; and no fewer than come from between the stars.
 pub fn cratering_icy_flux(c: &Ctx) -> Value {
     let x = snow_line_position(c);
+    let system = system(c);
     let share = ramp(x, ICY_SNOW_RAMP);
-    if share <= 0.0 {
-        return 0.0.into();
-    }
     let (x0, rise) = ICY_FLUX_RISE;
     let unfocused = ICY_FLUX * (x / x0).max(1.0).powf(rise);
-    let v_inf = encounter_speed(c).max(1.0);
-    let v_esc2 = if c.str("orbit.primary") == "planet" {
-        2.0 * G * c.f64("parent.mass") / c.f64("orbit.semi_major_axis")
-    } else {
-        c.f64("body.escape_velocity").powi(2)
-    };
-    (unfocused * (1.0 + v_esc2 / (v_inf * v_inf)) * share * c.f64("cratering.late_flux_multiplier"))
+    let v_inf = system.encounter_speed(c.f64("star.age")).max(1.0);
+    let focused = 1.0 + system.draws / (v_inf * v_inf);
+    let beyond = unfocused * focused * system.comets_beyond();
+    (share * beyond + (1.0 - share) * system.comets_inside())
+        .max(system.from_the_stars())
         .into()
 }
 
@@ -3287,22 +3329,15 @@ pub fn cratering_debris_fragments(c: &Ctx) -> Value {
         .into()
 }
 
-/// F135: around another star, the early bombardment's timescale against the Sun's and its
-/// amount per unit area against the Sun's.
-fn early_scalings(c: &Ctx) -> (f64, f64) {
-    let l = c.f64("star.luminosity").max(1e-9);
-    let m = c.f64("star.mass").max(1e-6);
-    let (a, b) = EARLY_TIME_EXPONENTS;
-    (l.powf(a) * m.powf(b), m / l)
-}
-
+/// F135: the comets' early fall in Gyr of their steady flux; it does not go with the belt's
+/// stock.
 pub fn cratering_icy_early_total(c: &Ctx) -> Value {
-    let (_, solids) = early_scalings(c);
-    (ICY_EARLY_TOTAL * solids / c.f64("cratering.late_flux_multiplier").max(1e-6)).into()
+    (ICY_EARLY_TOTAL / c.f64("cratering.late_flux_multiplier").max(1e-6)).into()
 }
 
+/// F135, F481: its timescale, as planets clear their comets elsewhere.
 pub fn cratering_icy_early_timescale(c: &Ctx) -> Value {
-    (ICY_EARLY_TAU_GYR * early_scalings(c).0).into()
+    (ICY_EARLY_TAU_GYR * system(c).comets_clear()).into()
 }
 
 /// F135, F136: the body's bombardment from the graph, its record starting at
@@ -3310,7 +3345,6 @@ pub fn cratering_icy_early_timescale(c: &Ctx) -> Value {
 fn bombardment_from(c: &Ctx, record_start: f64, with_debris: bool) -> crate::crater::Bombardment {
     crate::crater::BombardmentParams::from_nodes(
         |id| c.f64(id),
-        c.str("cratering.production_function"),
         c.f64("cratering.target_ice"),
         record_start,
         with_debris,
@@ -3327,7 +3361,7 @@ pub fn cratering_record_start(c: &Ctx) -> Value {
     let start = c.f64("surface.solidification_time");
     let age = c.f64("body.age");
     let radius = c.f64("body.radius");
-    let hold = crate::crater::hold_diameter(radius, c.f64("cratering.target_ice")) / 1e3;
+    let hold = c.f64("cratering.largest_crater") / 1e3;
     let area = 4.0 * PI * radius * radius / 1e6;
     let b = bombardment_from(c, 0.0, false);
     let after = |t: f64| b.density_above(hold, t, age) * area;
@@ -3345,6 +3379,12 @@ pub fn cratering_record_start(c: &Ctx) -> Value {
         }
     }
     (0.5 * (lo + hi)).into()
+}
+
+/// F135, F482: the widest crater the body holds, by how much of it is ice.
+pub fn cratering_largest_crater(c: &Ctx) -> Value {
+    let ice = ramp(c.f64("body.ice_mass_fraction"), HOLD_ICE_SHARE);
+    crate::crater::hold_diameter(c.f64("body.radius"), ice).into()
 }
 
 /// Audit S9: how far the target a crater forms in behaves as ice rather than rock, by the
@@ -3380,15 +3420,17 @@ pub fn cratering_multiring_onset(c: &Ctx) -> Value {
     (MULTIRING_MULTIPLE * c.f64("cratering.simple_complex_transition")).into()
 }
 
-/// F135, F448. Flux counts craters of a fixed size. At fixed target and coupling the
-/// projectile's radius scales as U^-mu, hence the residual speed dependence of its energy.
-/// Moist creep gets its own sediment flux where the climate supplies mobile liquid.
+/// F135, F448, F480: the gardening goes with the craters of a size that form, and with what more
+/// a faster impact and a heavier world stir. At fixed target and coupling the projectile's radius
+/// scales as U^-mu, hence the residual speed dependence of its energy. Moist creep gets its own
+/// sediment flux where the climate supplies mobile liquid.
 pub fn cratering_diffusivity(c: &Ctx) -> Value {
-    let flux = bombardment_from(c, 0.0, false).steady_1gyr(1.0)
-        / crate::crater::ProductionFunction::lunar().cumulative_1gyr(1.0);
+    let craters = bombardment_from(c, 0.0, false).today(1.0);
+    let moon = crate::crater::Bombardment::moon().today(1.0);
     let speed = c.f64("cratering.impact_velocity") / GARDENING_REFERENCE_SPEED;
     let energy = speed.powf(2.0 - 3.0 * CRATER_PI_SCALING.1);
-    (DIFFUSIVITY_LUNAR * (c.f64("body.gravity") / GRAVITY_MOON).sqrt() * flux * energy).into()
+    let gravity = (c.f64("body.gravity") / GRAVITY_MOON).sqrt();
+    (DIFFUSIVITY_LUNAR * gravity * energy * craters / moon).into()
 }
 
 pub fn cratering_ray_fading_timescale(c: &Ctx) -> Value {
@@ -3410,41 +3452,12 @@ fn maturing_rate(c: &Ctx) -> f64 {
     .max(1e-9)
 }
 
-fn production_function(c: &Ctx) -> crate::crater::ProductionFunction {
-    crate::crater::ProductionFunction::by_name(c.str("cratering.production_function"))
-}
-
-/// F31, F135: the rocky leftovers' early rate at formation relative to the steady rate,
-/// from the chronology, as much more per unit area as another star's disc leaves and
-/// over as much less time as its orbits take, against a steady flux the late multiplier
-/// scales.
-pub fn cratering_early_flux_ratio(c: &Ctx) -> Value {
-    let (time, solids) = early_scalings(c);
-    (crate::crater::production::early_flux_ratio(production_function(c).chronology) * solids
-        / time.max(1e-9)
-        / c.f64("cratering.late_flux_multiplier").max(1e-6))
-    .into()
-}
-
-/// F31, F135: e-folding time of the rocky leftovers' early bombardment, from the
-/// chronology, on another star's orbital times.
-pub fn cratering_early_flux_decay(c: &Ctx) -> Value {
-    (early_scalings(c).0 / production_function(c).chronology.1).into()
-}
-
 pub fn cratering_flux_history(c: &Ctx) -> Value {
     // The production of craters of 1 km over the body's life relative to the present,
     // every population's (F135).
     let age = c.f64("body.age");
     let b = bombardment_from(c, c.f64("cratering.record_start"), true);
-    let rate = |t: f64| -> f64 {
-        b.sources
-            .iter()
-            .map(|s| {
-                s.scale * s.pf.cumulative_1gyr(1.0) * s.flux.rate1(t) / s.flux.steady.max(1e-30)
-            })
-            .sum()
-    };
+    let rate = |t: f64| b.rate_above(1.0, t);
     let now = rate(age).max(1e-30);
     let n = 48;
     let points = (0..=n)

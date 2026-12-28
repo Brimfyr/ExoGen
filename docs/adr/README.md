@@ -15,3 +15,4 @@ One file per decision. Each record states the context, the decision and its cons
 | [0009](0009-maps-agree-at-margins.md) | The maps agree at every margin | Accepted |
 | [0010](0010-caps-by-their-own-traps.md) | A cap's outline by its own traps on the finer grid | Accepted, amended by 0011 |
 | [0011](0011-caps-flow-on-a-coarser-grid.md) | The caps flow on a coarser grid than the ground | Accepted |
+| [0012](0012-what-strikes-a-world.md) | What strikes a world goes by its system's masses and orbits | Accepted |

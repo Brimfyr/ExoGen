@@ -27,7 +27,7 @@ use crate::units::{
     UNIT_LINEA, UNIT_MOUNTAIN, UNIT_OCEANIC,
 };
 
-pub const VERSION: u64 = 35;
+pub const VERSION: u64 = 36;
 
 #[derive(Clone, Copy, Debug)]
 pub struct EndMember {
@@ -731,7 +731,7 @@ fn stirred(graph: &ParamGraph, layers: &LayerSet, present: f64) -> Vec<f32> {
             let d0 = smallest * (drawn / smallest).powf(i as f64 / steps as f64);
             let d1 = smallest * (drawn / smallest).powf((i + 1) as f64 / steps as f64);
             (d1 > d0).then(|| {
-                let born = flux.steady_1gyr(d0 / 1e3) - flux.steady_1gyr(d1 / 1e3);
+                let born = flux.today(d0 / 1e3) - flux.today(d1 / 1e3);
                 let d = (d0 * d1).sqrt();
                 let disc = std::f64::consts::PI * (d / 1e3).powi(2);
                 (born * disc, inputs.cavity(d).0, d)
@@ -826,7 +826,7 @@ pub fn fine_walls(
         .f64("cratering.min_diameter")
         .max(FINISHING_MIN_CELLS * cell);
     let smallest = FINE_WALLS_SMALLEST.max(graph.f64("atmosphere.crater_cutoff_diameter"));
-    if drawn <= smallest || flux.steady_1gyr(drawn / 1e3) <= 0.0 {
+    if drawn <= smallest || flux.today(drawn / 1e3) <= 0.0 {
         return vec![0.0; grid.cell_count()];
     }
     // The size bins, and the gardening's equivalent time since a crater formed, from a
@@ -847,7 +847,7 @@ pub fn fine_walls(
         .into_par_iter()
         .map(|i| {
             let (lo, hi) = (size(i), size(i + 1));
-            let p = flux.steady_1gyr(lo / 1e3) - flux.steady_1gyr(hi / 1e3);
+            let p = flux.today(lo / 1e3) - flux.today(hi / 1e3);
             let n_eq = crate::crater::production::bin_equilibrium(
                 lo / 1e3,
                 hi / 1e3,
@@ -1175,15 +1175,9 @@ pub fn albedo(
         // Each lava cell's gardening since its lava erupted, relative to the lunar maria's
         // at the reference age (F95).
         let flux = crate::stages::impacts::bombardment(graph);
-        let lunar = crate::crater::FluxHistory::from_chronology(
-            crate::crater::ProductionFunction::lunar().chronology,
-            0.0,
-        );
+        let moon = crate::crater::Bombardment::moon();
         let reference = DIFFUSIVITY_LUNAR
-            * lunar.equivalent_gyr(
-                NEUKUM_REFERENCE_AGE_GYR - REGOLITH_MIXING_REFERENCE_GYR,
-                NEUKUM_REFERENCE_AGE_GYR,
-            );
+            * moon.equivalent_gyr(moon.present - REGOLITH_MIXING_REFERENCE_GYR, moon.present);
         let kappa = graph.f64("cratering.diffusivity");
         let lava_age = layers.lava_age.as_slice();
         let dose: Vec<Option<f32>> = (0..grid.cell_count())

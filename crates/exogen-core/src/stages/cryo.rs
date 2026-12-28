@@ -27,7 +27,7 @@ use crate::params::ParamGraph;
 use crate::rng::Rng;
 use crate::units::*;
 
-pub const VERSION: u64 = 4;
+pub const VERSION: u64 = 5;
 
 /// A polar plume's fallout of fresh ice.
 pub struct Fallout {
@@ -859,7 +859,7 @@ pub fn post_pass(
         .filter(|c| {
             c.visible
                 && present - c.time_gyr < 4.0 * FACULA_FADE_GYR
-                && dimensions(c.diameter, scaling).depth >= FACULA_BRINE_DEPTH
+                && dimensions(c.diameter, scaling).rim_to_floor() >= FACULA_BRINE_DEPTH
         })
         .collect();
     if faculae.is_empty() {

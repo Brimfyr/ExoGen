@@ -3,7 +3,7 @@
 
 //! Crater classes, dimensions and radial profiles (PLAN.md 4.5).
 //!
-//! Dimensions follow Pike's lunar fits in kilometres, converted to metres, with the
+//! Dimensions follow fits to measured craters in kilometres, converted to metres, with the
 //! transition diameters supplied by the parameter graph so that gravity and target scaling
 //! enter in one place. Profiles are radial height functions relative to the pre-impact
 //! reference surface, continuous through the rim into the ejecta.
@@ -86,8 +86,13 @@ impl Scaling {
 pub struct Dimensions {
     pub class: CraterClass,
     pub radius: f64,
+    /// How far the floor lies below the ground the crater was dug in, and how high the rim
+    /// stands over it (F483).
     pub depth: f64,
     pub rim_height: f64,
+    /// How far the crater collapsed: the fall of its depth over its diameter from what it is at
+    /// the transition, none there and 1 for a crater without depth (F92).
+    pub collapse: f64,
     pub floor_radius: f64,
     /// The width of the outermost wall terrace, m (F67); none for a simple crater.
     pub terrace_width: f64,
@@ -113,6 +118,11 @@ pub struct Dimensions {
 }
 
 impl Dimensions {
+    /// The depth from the rim's crest to the floor, m, as craters are measured (F483).
+    pub fn rim_to_floor(&self) -> f64 {
+        self.depth + self.rim_height
+    }
+
     /// The height of the crater's own relief on its floor, its peak, its innermost rings or its
     /// pit, m, and how far it is from its top to its foot, m (F471). None on a simple crater.
     pub fn uplift(&self) -> (f64, f64) {
@@ -133,21 +143,57 @@ fn pow_law(law: (f64, f64), d_km: f64) -> f64 {
     law.0 * d_km.powf(law.1)
 }
 
+/// A complex crater's depth from its rim's crest to its floor, m (F483): one law for rock and
+/// ice, by the transition from simple to complex craters, which measures how weak the target is
+/// against its gravity, and no deeper than a basin in it.
+fn complex_depth(diameter: f64, s: &Scaling) -> f64 {
+    let (d, transition) = (diameter / 1e3, s.simple_complex / 1e3);
+    let (depth, power) = CRATER_DEPTH;
+    let crater = depth * transition.powf(1.0 - power) * d.powf(power);
+    let moon = 10f64.powf(BASIN_DEPTH.0 * d.log10().max(0.0).powf(BASIN_DEPTH.1));
+    let rock = moon * (GRAVITY_MOON / s.gravity).powf(BASIN_DEPTH_GRAVITY);
+    crater.min(by_ice(rock, ICY_BASIN_DEPTH * transition, s.ice)) * 1e3
+}
+
+/// The power by which the ground a crater raised falls with distance from its rim, so that all of
+/// it out to `reach` radii is what it dug inside (F483), but no slower than ejecta do: a simple
+/// crater digs more than it throws out or lifts, for it also presses the ground down. Volumes
+/// are mean heights over the crater's own area.
+fn falls_off(depth: f64, rim_height: f64, floor: f64, reach: f64) -> f64 {
+    // The smooth wall from the floor's edge to the rim lies this share of its height up.
+    let wall = (1.0 - floor) * (0.7 + 0.3 * floor);
+    let dug = depth - (depth + rim_height) * wall;
+    let laid = |power: f64| 2.0 * rim_height * (1.0 - reach.powf(2.0 - power)) / (power - 2.0);
+    let (mut slow, mut fast) = (-EJECTA_EXPONENT, 40.0);
+    if laid(slow) <= dug {
+        return EJECTA_EXPONENT;
+    }
+    for _ in 0..48 {
+        let mid = 0.5 * (slow + fast);
+        if laid(mid) > dug {
+            slow = mid;
+        } else {
+            fast = mid;
+        }
+    }
+    -0.5 * (slow + fast)
+}
+
 pub fn dimensions(diameter: f64, s: &Scaling) -> Dimensions {
     let class = s.classify(diameter);
     let d_km = diameter / 1e3;
     let radius = 0.5 * diameter;
-    // A complex crater's relief scales with the strength length its transition measures
-    // (F71): the lunar crater of the same multiple of the transition, scaled by the
+    // What stands on a complex crater's floor scales with the strength length its transition
+    // measures (F71): the lunar crater of the same multiple of the transition, scaled by the
     // body's transition against the Moon's.
     let strength = (s.simple_complex / TERRACE_REFERENCE_TRANSITION).max(1e-3);
-    let lunar = |law: (f64, f64)| pow_law(law, d_km / strength) * 1e3 * strength;
     match class {
         CraterClass::Simple => Dimensions {
             class,
             radius,
-            depth: pow_law(PIKE_SIMPLE_DEPTH, d_km) * 1e3,
+            depth: (pow_law(PIKE_SIMPLE_DEPTH, d_km) - pow_law(PIKE_SIMPLE_RIM, d_km)) * 1e3,
             rim_height: pow_law(PIKE_SIMPLE_RIM, d_km) * 1e3,
+            collapse: 0.0,
             floor_radius: 0.0,
             terrace_width: 0.0,
             peak_height: 0.0,
@@ -165,8 +211,12 @@ pub fn dimensions(diameter: f64, s: &Scaling) -> Dimensions {
             basin: 0.0,
         },
         _ => {
-            let depth = lunar(PIKE_COMPLEX_DEPTH).min(MAX_BASIN_DEPTH_LUNAR * strength);
-            let rim_height = lunar(PIKE_COMPLEX_RIM).min(MAX_RIM_HEIGHT_LUNAR * strength);
+            // The features on the floor go by the crater's depth as it is measured, from the
+            // rim's crest.
+            let deep = complex_depth(diameter, s);
+            let rim_height = RIM_SHARE * deep;
+            let at_transition = complex_depth(s.simple_complex, s) / s.simple_complex;
+            let collapse = (1.0 - deep / diameter / at_transition).clamp(0.0, 1.0);
             let floor_radius = (0.5 * pow_law(FLOOR_DIAMETER, d_km) * 1e3)
                 .min(0.75 * radius)
                 .max(0.3 * radius);
@@ -199,7 +249,7 @@ pub fn dimensions(diameter: f64, s: &Scaling) -> Dimensions {
                 (
                     0.5 * share * diameter * ice,
                     0.5 * (PIT_RIM_DIAMETER_SHARE * diameter).max(1.5 * share * diameter) * ice,
-                    PIT_DEPTH_SHARE * depth * ice,
+                    PIT_DEPTH_SHARE * deep * ice,
                     uplift * ice,
                 )
             } else {
@@ -208,7 +258,7 @@ pub fn dimensions(diameter: f64, s: &Scaling) -> Dimensions {
             let (dome_radius, dome_height) = if diameter >= s.multi_ring && ice > 0.0 {
                 (
                     DOME_PIT_SHARE * pit_radius,
-                    pit_depth + DOME_RISE * depth * ice,
+                    pit_depth + DOME_RISE * deep * ice,
                 )
             } else {
                 (0.0, 0.0)
@@ -219,7 +269,7 @@ pub fn dimensions(diameter: f64, s: &Scaling) -> Dimensions {
             let ring_count = if !ringed || rock <= 0.0 {
                 0
             } else if diameter < s.multi_ring {
-                rings[0] = (0.5 * radius, RING_HEIGHT_FRACTION * depth * rock);
+                rings[0] = (0.5 * radius, RING_HEIGHT_FRACTION * deep * rock);
                 1
             } else {
                 let extra = ((diameter / s.multi_ring).ln() / std::f64::consts::SQRT_2.ln())
@@ -229,7 +279,7 @@ pub fn dimensions(diameter: f64, s: &Scaling) -> Dimensions {
                 for (k, ring) in rings.iter_mut().enumerate().take(n) {
                     *ring = (
                         radius / std::f64::consts::SQRT_2.powi(k as i32 + 1),
-                        RING_HEIGHT_FRACTION * depth * RING_HEIGHT_DECAY.powi(k as i32) * rock,
+                        RING_HEIGHT_FRACTION * deep * RING_HEIGHT_DECAY.powi(k as i32) * rock,
                     );
                 }
                 n
@@ -238,12 +288,18 @@ pub fn dimensions(diameter: f64, s: &Scaling) -> Dimensions {
             let ejecta_radius = (EJECTA_RADIUS_MULTIPLE * (1.0 - basin)
                 + BASIN_EJECTA_RADIUS_MULTIPLE * basin)
                 * radius;
-            let ejecta_exponent = EJECTA_EXPONENT * (1.0 - basin) + BASIN_EJECTA_EXPONENT * basin;
+            let ejecta_exponent = falls_off(
+                deep - rim_height,
+                rim_height,
+                floor_radius / radius,
+                ejecta_radius / radius,
+            );
             Dimensions {
                 class,
                 radius,
-                depth,
+                depth: deep - rim_height,
                 rim_height,
+                collapse,
                 floor_radius,
                 terrace_width,
                 peak_height,
@@ -646,13 +702,13 @@ mod tests {
         let s = lunar();
         let simple = dimensions(5_000.0, &s);
         assert_eq!(simple.class, CraterClass::Simple);
-        assert!((simple.depth / 5_000.0 - 0.2).abs() < 0.02);
+        assert!((simple.rim_to_floor() / 5_000.0 - 0.2).abs() < 0.02);
         let copernicus = dimensions(93_000.0, &s);
         assert_eq!(copernicus.class, CraterClass::Complex);
         assert!(
-            (copernicus.depth - 4_090.0).abs() < 150.0,
+            (copernicus.rim_to_floor() - 4_050.0).abs() < 150.0,
             "{}",
-            copernicus.depth
+            copernicus.rim_to_floor()
         );
         assert!((copernicus.rim_height - 1_440.0).abs() < 100.0);
         assert!(copernicus.peak_height > 900.0 && copernicus.peak_height < 1_500.0);
@@ -660,7 +716,6 @@ mod tests {
         assert_eq!(schrodinger.class, CraterClass::PeakRing);
         let orientale = dimensions(930_000.0, &s);
         assert_eq!(orientale.class, CraterClass::MultiRing);
-        assert!(orientale.depth <= MAX_BASIN_DEPTH_LUNAR + 1.0);
         // Three rings inside the Cordillera rim, at the Outer Rook, Inner Rook and inner
         // ring radii (620, 480 and 320 km across).
         assert_eq!(orientale.ring_count, 3);
@@ -818,10 +873,14 @@ mod tests {
         };
         let g40 = dimensions(40e3, &ganymede);
         let m40 = dimensions(40e3, &moon);
-        assert!((0.5e3..1.7e3).contains(&g40.depth), "{}", g40.depth);
-        assert!(g40.depth < 0.4 * m40.depth, "{} {}", g40.depth, m40.depth);
-        // The Moon keeps Pike's laws.
-        assert!((m40.depth - 1.044e3 * 40f64.powf(0.301)).abs() < 1.0);
+        let (g40_deep, m40_deep) = (g40.rim_to_floor(), m40.rim_to_floor());
+        assert!((0.5e3..1.7e3).contains(&g40_deep), "{g40_deep}");
+        assert!(g40_deep < 0.4 * m40_deep, "{g40_deep} {m40_deep}");
+        // The Moon's keep to Pike's law, 1.044 D^0.301, where he measured it.
+        for d in [20.0f64, 40.0, 70.0, 100.0, 140.0] {
+            let deep = dimensions(d * 1e3, &moon).rim_to_floor() / (1.044e3 * d.powf(0.301));
+            assert!((deep - 1.0).abs() < 0.1, "{d} km: {deep:.3} of Pike's");
+        }
         // F72: a 40 km crater on Ganymede has a central pit a fifth of it across and no
         // peak or rings; a 70 km one a dome in its pit; the Moon's do not.
         assert_eq!(g40.class, CraterClass::CentralPit);
@@ -865,17 +924,225 @@ mod tests {
         let basin = dimensions(1_200e3, &ganymede);
         assert!(basin.pit_rim_height < basin.depth);
         assert!(basin.pit_rim_height >= g70.pit_rim_height);
-        // Mimas's Herschel, 139 km across on a body whose transition is near 63 km, is 10
-        // to 12 km deep.
-        let mimas = Scaling {
-            simple_complex: 63e3,
-            peak_ring: 535e3,
-            multi_ring: 1_260e3,
-            gravity: 0.064,
-            ice: 1.0,
+    }
+
+    /// A target of rock, or of ice, under a gravity, m/s², its transitions as the model has them.
+    fn under(gravity: f64, ice: f64) -> Scaling {
+        let transition = by_ice(16_457.0 * 1.62, 2_812.0 * 1.428, ice) / gravity;
+        Scaling {
+            simple_complex: transition,
+            peak_ring: 8.5 * transition,
+            multi_ring: 20.0 * transition,
+            gravity,
+            ice,
+        }
+    }
+
+    /// F483: craters stand as deep, from the rim's crest to the floor, as they were measured on
+    /// twelve bodies of rock and ice, whose gravities differ 150-fold. Only Ganymede's set the
+    /// law for complex craters. Diameter and depth in km: the Moon's by Pike (1977) to 50 km and
+    /// its wider ones on LOLA's heights, from the upper part of the rim to the middle of the floor;
+    /// Mercury's by Pike (1988) and Baker et al. (2012), Mars's by Garvin et al. (2003), Bosumtwi
+    /// with its lake beds dug out, Venus's between published fits, Ganymede's by Bray et al. (2008),
+    /// Rhea's and Iapetus's by White and Schenk (2011), Herschel on Mimas by Moore et al. (2004),
+    /// and Charon's, Ceres's and Pluto's best kept by Bray et al. (2025).
+    #[test]
+    fn craters_stand_as_deep_as_they_were_measured() {
+        type Measured = &'static [(f64, f64)];
+        let bodies: [(&str, Scaling, Measured); 12] = [
+            (
+                "the Moon",
+                under(1.62, 0.0),
+                &[
+                    (20.0, 2.57),
+                    (30.0, 2.91),
+                    (50.0, 3.39),
+                    (96.0, 3.7),
+                    (132.0, 4.2),
+                    (185.0, 4.6),
+                    (330.0, 4.77),
+                    (417.0, 4.7),
+                    (492.0, 4.6),
+                    (576.0, 4.25),
+                    (640.0, 6.4),
+                    (937.0, 5.7),
+                    (2_400.0, 7.3),
+                ],
+            ),
+            (
+                "Mercury",
+                under(3.70, 0.0),
+                &[
+                    (20.0, 1.56),
+                    (50.0, 2.46),
+                    (100.0, 3.46),
+                    (200.0, 3.17),
+                    (300.0, 4.44),
+                ],
+            ),
+            (
+                "Mars",
+                under(3.71, 0.0),
+                &[(10.0, 1.11), (20.0, 1.56), (50.0, 2.45), (100.0, 3.44)],
+            ),
+            ("the Earth", under(9.81, 0.0), &[(10.5, 0.72)]),
+            (
+                "Venus",
+                under(8.87, 0.0),
+                &[(20.0, 0.95), (50.0, 1.35), (100.0, 1.7)],
+            ),
+            (
+                "Ganymede",
+                under(1.428, 1.0),
+                &[(10.0, 0.65), (30.0, 1.06), (50.0, 1.34), (60.0, 1.1)],
+            ),
+            (
+                "Rhea",
+                under(0.264, 1.0),
+                &[(30.0, 2.54), (50.0, 3.27), (97.0, 4.53)],
+            ),
+            ("Iapetus", under(0.223, 1.0), &[(450.0, 9.54)]),
+            ("Mimas", under(0.064, 1.0), &[(139.0, 11.0)]),
+            (
+                "Charon",
+                under(0.288, 1.0),
+                &[(25.4, 1.87), (32.3, 2.3), (35.0, 2.97), (245.0, 6.15)],
+            ),
+            (
+                "Ceres",
+                under(0.284, 1.0),
+                &[(25.6, 2.27), (30.4, 2.47), (39.6, 2.75)],
+            ),
+            (
+                "Pluto",
+                under(0.62, 1.0),
+                &[(14.5, 1.1), (17.8, 1.37), (18.3, 1.24)],
+            ),
+        ];
+        let mut worst = 1.0f64;
+        for (name, s, craters) in bodies {
+            let mut mean = 0.0;
+            for &(d, measured) in craters {
+                let deep = dimensions(d * 1e3, &s).rim_to_floor() / 1e3;
+                eprintln!("{name}, {d} km: {deep:.2} km deep, measured {measured}");
+                assert!(
+                    (1.0 / 1.35..1.35).contains(&(deep / measured)),
+                    "{name}, {d} km across: {deep:.2} km deep, measured {measured}"
+                );
+                mean += (deep / measured).ln() / craters.len() as f64;
+            }
+            let mean = mean.exp();
+            worst = worst.max(mean).max(1.0 / mean);
+            assert!(
+                (1.0 / 1.15..1.15).contains(&mean),
+                "{name}'s come out at {mean:.2} of the measured"
+            );
+        }
+        eprintln!("no body's mean is off by more than {worst:.2} times");
+        // Ganymede's craters hardly deepen past 26 km across, where they stand some 1 km deep
+        // (Schenk 2002), while the Moon's go on to 7.
+        for d in [60e3, 150e3, 600e3, 2_400e3] {
+            let deep = dimensions(d, &under(1.428, 1.0)).rim_to_floor();
+            assert!(
+                (0.9e3..1.5e3).contains(&deep),
+                "{d} m on Ganymede: {deep:.0}"
+            );
+        }
+        // The floor lies under the ground and the rim stands over it, both by what nine of the
+        // Moon's basins were measured at: floors 2.8 km down, rims 2.1 km up.
+        let basins = [
+            326.0, 331.0, 334.0, 417.0, 492.0, 571.0, 582.0, 640.0, 937.0,
+        ];
+        let mean = |part: &dyn Fn(Dimensions) -> f64| {
+            let of = |d: &f64| part(dimensions(d * 1e3, &under(1.62, 0.0)));
+            basins.iter().map(of).sum::<f64>() / basins.len() as f64
         };
-        let herschel = dimensions(139e3, &mimas);
-        assert!((9e3..13e3).contains(&herschel.depth), "{}", herschel.depth);
+        let (up, down) = (mean(&|d| d.rim_height), mean(&|d| d.depth));
+        eprintln!("the Moon's basins: rims {up:.0} m up, floors {down:.0} m down");
+        assert!(
+            (1.0 / 1.3..1.3).contains(&(up / 2.1e3)),
+            "rims {up:.0} m up"
+        );
+        assert!(
+            (1.0 / 1.3..1.3).contains(&(down / 2.8e3)),
+            "floors {down:.0} m down"
+        );
+    }
+
+    /// F483: a complex crater lays beyond its rim what it dug inside, on any body and of any width.
+    /// Two radii out that comes to within a factor of two or so of the ejecta McGetchin et al.
+    /// (1973) measured about lunar craters, 0.14 R^0.74 (r / R)^-3 m, though nothing is fitted to
+    /// them. No crater lays more than it dug.
+    #[test]
+    fn a_crater_lays_outside_what_it_dug_inside() {
+        for (gravity, ice) in [(1.62, 0.0), (3.7, 0.0), (9.8, 0.0), (1.4, 1.0), (0.1, 1.0)] {
+            let s = under(gravity, ice);
+            for k in 0..=60 {
+                let d = 0.2 * s.simple_complex * 10f64.powf(k as f64 / 20.0);
+                let dim = dimensions(d, &s);
+                let n = 20_000;
+                let step = dim.ejecta_radius / n as f64;
+                let (mut dug, mut laid) = (0.0, 0.0);
+                for i in 0..n {
+                    let r = (i as f64 + 0.5) * step;
+                    let volume = 2.0 * std::f64::consts::PI * r * step * fresh_height(&dim, r);
+                    if r < dim.radius {
+                        dug -= volume;
+                    } else {
+                        laid += volume;
+                    }
+                }
+                assert!(laid < 1.01 * dug, "{d} m: {laid:.3e} of {dug:.3e} m3");
+                if dim.class != CraterClass::Simple {
+                    assert!(laid > 0.99 * dug, "{d} m: {laid:.3e} of {dug:.3e} m3");
+                }
+            }
+        }
+        for d in [20e3, 30e3, 50e3, 100e3, 200e3, 330e3, 600e3, 937e3] {
+            let dim = dimensions(d, &under(1.62, 0.0));
+            let thick = fresh_height(&dim, 2.0 * dim.radius);
+            let measured = 0.14 * dim.radius.powf(0.74) / 8.0;
+            eprintln!(
+                "{} km: {thick:.0} m two radii out, by McGetchin et al. {measured:.0}",
+                d / 1e3
+            );
+            assert!(
+                (1.0 / 2.2..2.2).contains(&(thick / measured)),
+                "{d} m: {thick:.0} m two radii out, measured {measured:.0}"
+            );
+        }
+    }
+
+    /// F483: from the smallest crater to the widest, on any target, a wider crater of the same
+    /// kind is deeper, without a step where the basins' law takes over, and every floor lies
+    /// under the ground.
+    #[test]
+    fn a_wider_crater_is_deeper() {
+        for ice in [0.0, 0.5, 1.0] {
+            for gravity in [0.05, 1.6, 10.0, 30.0] {
+                let s = under(gravity, ice);
+                let mut last: Option<Dimensions> = None;
+                for k in 0..=600 {
+                    let d = 100.0 * 10f64.powf(k as f64 / 120.0);
+                    let dim = dimensions(d, &s);
+                    assert!(
+                        dim.depth > 0.0,
+                        "{d} m, ice {ice}, {gravity}: {}",
+                        dim.depth
+                    );
+                    assert!((0.0..1.0).contains(&dim.collapse), "{}", dim.collapse);
+                    if let Some(l) = last {
+                        let simple = |d: &Dimensions| d.class == CraterClass::Simple;
+                        let grew = dim.rim_to_floor() / l.rim_to_floor();
+                        assert!(
+                            simple(&l) != simple(&dim) || (1.0..1.03).contains(&grew),
+                            "{d} m, ice {ice}, {gravity} m/s2: {grew}"
+                        );
+                    }
+                    last = Some(dim);
+                }
+            }
+        }
     }
 
     #[test]

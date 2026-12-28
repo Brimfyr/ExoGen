@@ -22,10 +22,146 @@ The findings continue Phase 4F's numbering from F234.
 | **[M126 · A faster wind](#the-hundred-and-twenty-sixth-milestone-a-faster-wind) · Complete** | Cut what M125 added to the wind's running time, with the maps as they were. | Titan's wind step takes half the processor time, 9,056 s where it took 18,184. All eight worlds keep M125's maps, with 0.002% of Titan's sand and 0.06% of the Earth-like's dust elsewhere. |
 | **[M127 · Craters in the rain](#the-hundred-and-twenty-seventh-milestone-rain-and-sediment-wear-the-craters-down) · Complete** | Wear craters by the rain that has fallen on them since they formed, and bury them in the rivers' sediment. | Four craters of known age on Earth come out about as deep as they are, with nothing fitted. Mars keeps 291 recognisable craters over 100 km, where the real one has some 305. Titan keeps 10 over 50 km, where M126 had 168 and the real one has 25. |
 | **[M128 · Ice that finds its level](#the-hundred-and-twenty-eighth-milestone-ice-that-finds-its-level) · Complete** | Let nitrogen lie level, end each ice in its natural slope, send what glaciers grind off on with the water, and wear canyons and faults by the rain. | Pluto's nitrogen stands at most 18 m clear of the ground outside it along 99% of its shore, where it stood up to 1,591. No heap of rubble over 1 km is left beside the Earth-like's ice, where 920 map pixels stood that high. Its ice holds 60% more than the Earth's. |
+| **[M129 · One model of impacts](#the-hundred-and-twenty-ninth-milestone-one-model-of-impacts-for-any-host) · Complete** | Strike every world by one model that reads masses, orbits and ages, for any host. Give craters and basins the depths measured on real ones. | The Moon alone sets the amounts. The inner planets are then struck as often as published runs have it, and the same world about five hosts keeps 9 to 201 recognisable basins over 300 km. Young craters on the Moon stand 3.9 km deep where Copernicus stands 3.7, for 5.1 before. |
 
 M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-twenty-ninth milestone. One model of impacts for any host
+
+**28 December 2026 · F478 to F484, [ADR 0012](../adr/0012-what-strikes-a-world.md).** Two tables of craters, one counted on the Moon and one on Mars, decided what struck every rocky world. A world took the one or the other by its distance from the Sun, and its star's light set how much and for how long. That says nothing about a planet of a neutron star, or of no star. The user asked for one model for any host, age and system, and for best estimates where nothing is published, even at some cost to the Solar System. Going over its maps then showed that every crater had stood too deep since Phase 2. Both are mended. The finish advances to version 284.
+
+**Three stores of rubble (F478 to F481).** What is left of the planets' birth, the asteroids, and the comets. Each has its own sizes, amount and history. All three meet a world by one law, which asks only how heavy and how large it is, how far out it goes round, and how heavy its host is. Each time round, a body on a crossing orbit has a chance to hit and a chance to be thrown out. Those two chances give how much of a store strikes, and how long it lasts. No law reads the host's light for how much, how long or how fast. One does read it for something else: small asteroids that come near a star break up, and the light is what breaks them.
+
+**The Moon alone sets the amounts.** Everything else follows. None of these was fitted:
+
+| | The model | Measured or from published runs |
+|---|---|---|
+| Asteroids of 1 km that strike each km², against the Moon's: Mercury, Venus, the Earth, Mars | 1.4, 1.4, 1.5, 1.4 | 1.3, 1.6, 1.5, 1.2 to 2.0 |
+| Comets of 1 km that strike a small body beside Jupiter, per km² and year | 2.9 in 10^16 | 5.3 in 10^16 |
+| How the Moon's impactors, at Mars's gravity and speed, spread Mars's craters over sizes from 5 to 300 km | within 10% of its counts | (Ivanov 2001) |
+| Basins over 300, 500 and 1,000 km the Moon should have | 45, 19, 6 | 43, 20, 3 |
+
+**The Moon's impactors are the asteroid belt (F482).** Turned back into what made them, the Moon's craters hold 133 bodies over 1 km for each over 10. The belt holds the same. So rocky worlds now share one set of impactors, and past 18 km its sizes are those of the belt itself, as counted in December 2026. Few of them are huge. An impact that could make lowlands like Mars's strikes one Mars in forty after its crust has set. By the old table it was one in five.
+
+**Large strays (F482).** Asteroids that stray from the belt today were first taken to fall steeper with size than the belt itself, as those near the Earth do. Venus's map had few large craters, so the law was tried on craters whose ages are known. It gave the Moon 19 craters over 60 km from its last 3.2 billion years, where 33 are mapped. Now they have the belt's own sizes to 3 km across and are rarer only beyond.
+
+| Young craters | The model | Mapped |
+|---|---|---|
+| The Moon's of the last 3.2 billion years, over 30, 50 and 100 km | 138, 47 and 4.6 | 121, 44 and 4 |
+| Venus's over 50 and 70 km, for each 138 over 35 | 61 and 21 | 58 and 26 |
+| Asteroids over 5 and 10 km that strike the Earth in a billion years | 31 and 2.9 | 16 to 32 and 2 to 4 (published runs) |
+
+**The same world about five hosts.** An airless world the size of Mercury, from one seed, in five systems:
+
+| Its host | Half of the early rubble gone after | Struck today, against the Moon | Recognisable craters over 20, 100 and 300 km |
+|---|---|---|---|
+| The Sun, at the Earth's place | 2.7 million years | As often, at 20 km/s | 3,408, 448 and 56 |
+| A red dwarf of 0.1 Suns, 7 billion years old, at 0.028 AU | 2,600 years | 5 times, by comets alone, at 38 km/s | 2,358, 114 and 9 |
+| A star of 1.6 Suns, 1.5 billion years old, at 2.3 AU | 22 million years | 97 times, for its rubble is still falling, at 19 km/s | 4,900, 1,151 and 177 |
+| The Sun, with no giant planet | 2.7 million years, but four times as much strikes | 0.1 times, at 20 km/s | 4,232, 1,058 and 174 |
+| The Sun, skimmed at 0.12 AU | 2.7 million years | 3 times, at 81 km/s | 3,844, 2,029 and 201 |
+
+The red dwarf's planet kept no basin from its birth, for the rubble was gone before its crust could hold one. With no giant beside the belt little strikes today, and young craters keep their rays the longer.
+
+**Craters were too deep (F483).** The laws for how deep a crater is measure from the crest of its rim to its floor. The model dug that depth from the ground, and then set the rim on top. So each crater was too deep by the height of its rim, and young ones on the Moon 60 to 90 km wide stood 5.1 km deep where Copernicus stands 3.7. They now stand 3.9. Basins were worse, for the law of craters a hundred kilometres wide was carried on to basins ten times that. One law now gives the depths measured on twelve bodies of rock and ice, from Mimas to the Earth, within 11% in the mean. They had been 29% off. It asks only how wide a crater must be on a body before its walls collapse. Two things follow with it. The rim is about a third of the depth, as measured on the Moon, Pluto, Charon and Ceres. And a crater lays outside its rim what it dug inside. That alone gives ejecta as thick as those measured on the Moon, where the model had laid up to six times as much.
+
+**A young crust is weak (F484).** The oldest relief of a rocky body was as rough as its crust could bear today. It is laid as the body forms, when the crust is thin, and is now no rougher than that crust could bear.
+
+| How far the heights spread | M128 | M129 | The real one |
+|---|---|---|---|
+| The Moon | 4.0 km | 3.0 km | 2.3 km |
+| Mercury | 2.5 km | 2.1 km | 1.1 km |
+| Mars | 3.4 km | 3.0 km | 3.0 km |
+| Ceres | 1.6 km | 2.0 km | 2.2 km |
+
+**Ice beside a cliff (F474).** On this milestone's new ground Pluto would not finish. All of its methane had begun as one pile 44 km thick at the foot of an ice volcano, and a safety check stopped the program. The fault was M128's. The ground's fall was reckoned over one distance and the ice over another, and where the two differed most nothing bounded the pile. They are now one distance, and a trap read above its table goes on as it went, so that no world stops there.
+
+**Three old faults the last maps and tests showed.**
+
+- **Lakes on ice (F277).** A dip in an ice sheet's own surface filled with water to its rim at any cold, on the least trickle. TRAPPIST-1e's night side had open water 1.2 km deep at 223 K, on an inflow that would have needed 14 billion years to fill it. A million of the Earth-like's 21 million km² of lakes lay on its ice sheets as well, where its map hides them. Now no lake stands on ice.
+- **Sand that never came to rest (F470).** The search for where the wind lays its sand could go round in circles. On Titan's new ground it did where dunes were just as deep as the wind had shaped them: it took nearly all of their sand away in one round and piled it up again in the next. On Mars two cells of six million were enough. They sent each other nearly all their sand, and each half of the search undid what the other had found. Both searches stopped after 200 rounds with some of the sand still in the wrong place. Titan's now ends after 8 and Mars's after 21. Of a thousand small fields made to be hard in the same way, 374 used to go round for ever. Of 8,000 none does now.
+- **Lakes that sand had filled (F469).** Where the wind fills a lake with sand, the map should show land. It kept a lake there, without any depth. That rule was meant for a film of liquid under a dusting, so that dust would not move a shore. A third of all the lakes on M127's and M128's Titan were such. They are land now, and the sidecar gives their share beside the share the rivers' lakes had covered.
+
+**New seeds.** Great impacts are few, and a seed decides where they fall. So the presets' seeds were chosen again, among some thousands, for a history like the real body's. The Moon's has a basin 2,388 km wide at 56° S, 168° W, where South Pole-Aitken is 2,400 km wide at 53° S, 169° W. Mars's has one 8,880 km wide about its north pole and one of 2,500 km in the south, as wide as Hellas, and its volcanoes stand in a row on one broad rise. Mercury's has two of 1,707 and 1,556 km and none wider. Ceres's has one of 793 km, worn away, and one of 320 km from 1.0 billion years ago.
+
+| Recognisable craters on the finished ground | M128 | M129 | The real one |
+|---|---|---|---|
+| The Moon, over 300, 500 and 1,000 km | 35, 15, 1 | 43, 18, 3 | 43, 20, 3 |
+| Mercury, over 300 km | 43 | 127 | 80 to 94 |
+| Mars, over 100 and 150 km | 291, 155 | 178, 99 | 305, 105 |
+| Ceres, over 100 km | 14 | 61 | 16 |
+
+Mars's great northern impact came late in its new seed, 4.18 billion years ago, and buried the smaller craters that were there. The Moon's lavas cover 20% of it, where they covered 26 and the real one's 17. The outer moons keep their faces and their counts, with craters less deep and more of the old ground showing between them. Io's flows follow gentler ground.
+
+**What is still wrong.**
+
+- Mercury has 127 recognisable basins over 300 km where the real one has 80 to 94. The real one's early lavas buried its oldest. The model's are too weak for that.
+- The Moon's and Mercury's heights still spread too far. On the Moon the oldest relief is half of it, and that belongs to the noise pass of Phase 6N. On Mercury it is a fifth.
+- Ceres keeps the craters its belt gives it. Belt models ask for at least 40 over 100 km and 10 to 15 over 400 ([Marchi et al. 2016](https://doi.org/10.1038/ncomms12257)), and the real one has 16 and none. M128 had 14, by a rate some 80 times too low. What wore the real ones away is not known.
+- Mars's seasonal frost ends in a straight line across its new, flat northern plains, for its climate is the same at every longitude.
+- Hellas is deeper than the depth law has it and Venus's Mead shallower.
+- The great impacts before a crust could keep craters leave nothing, though Mars's lowlands may be of that age.
+- A crater's dark ejecta on bright plains end in some twenty equal teeth, like a cogwheel. That is old, and shows now. The law for their outline leaves out its wide lobes and reads the narrow ones at only 64 points round the crater. A mend is worked out and comes after the next one below.
+- Where rivers have eaten a highland away, lone walls are left up to 10 km high. Early-wet Mars has fewer than it had. The same Mars at 1.15 AU had none and now has some, in rows between its valleys. Real ones stand 1 to 3.
+- The ice sheets on TRAPPIST-1e's night side have dark holes. The user found two. The sea has one level, and any ground under it counts as sea, however far inland. The ice ends at such hollows as at a coast, and its glaciers heap rubble in them. M128's map had two such holes in other places. The next milestone mends them.
+- Sand fills two in five of the lakes on Titan, and nothing puts their liquid elsewhere. On a preview, where a lake is a few cells wide, it fills nearly all of those in the north.
+- On previews Pluto's nitrogen stands on the banks of its narrow troughs by up to some 450 m. At full size it stands 21 m clear at the hundredth of its shores where it stands highest, much as M128's did.
+
+**On the worlds.** Everything against M128, with the same settings.
+
+| World | Before | After |
+|---|---|---|
+| Mars | Lowlands in separate basins, volcanoes in a cluster, and 97% of its water ice in the north | One northern plain against a southern highland, five volcanoes in a row, and all of its water ice in the north |
+| Early-wet Mars | The same ground, worn by rain until 0.80 billion years after it formed. 1,034 recognisable craters over 50 km. | Rivers to one northern sea, which cut the highland beside it to pieces. Its last rain fell at 0.65 billion years. 566 craters. |
+| The same Mars at 1.15 AU | 330 such craters | 135, and more of its highland is left between the rivers |
+| Mars under ten times its air | | The same changes as Mars's. Its ice was all in the north before. |
+| The Earth-like | A million km² of lakes on its ice sheets, and two recognisable craters | No lake on ice, and one crater. Its ice holds 80 m of water for 85. |
+| TRAPPIST-1e | Two recognisable craters. Its great river crossed a low divide to the sea in the west. | Twelve, none older than 95 million years, for comets strike it at six times the Moon's rate. The river ends in a lake again, 2.1 million km² wide, as it did until M127. Its divide is low, and small changes tip it. |
+| Titan | Lakes over 4% of the ground beyond 50° N and 10% beyond 50° S, a third of them filled with sand | 12% at both, and all of them liquid. Wide shallow lakes that sand has nearly filled show as a net of thin grey lines. Its dunes stand over 7 m deep on 10.2% of it, for 11.2%. |
+| Venus | 30 recognisable craters over 50 km, 11 over 100, the widest 599 km | 29, 5 and 133 km |
+| Pluto | A film of methane over parts of a belt at 25 to 35° S | The belt is gone, and the methane cap in the north ends a few degrees nearer the equator with a more ragged edge. The nitrogen lies in the same basins, craters and troughs. |
+| Triton | 2,434 recognisable craters over 20 km | 2,825, for its record begins 70 million years earlier. All of them are shallower. |
+| Io, Europa, Ganymede, Callisto, Enceladus, Mimas, Miranda and Charon | | The same craters within a few, less deep, and more of the old ground between them. Io's flows follow gentler ground. |
+
+**Checks.** Each law is tried where the answer is known: how often published runs have the inner planets struck, the comets counted at Jupiter, craters of known age on the Moon, the depths measured on twelve bodies, and what a crater digs against what it lays outside. Forty-four deliberate mistakes were planted in the new code, and each fails the check meant for it. The whole-body tier passes 759 of 759 in 59 minutes. On its first run five failed, and each was looked into on its own small world.
+
+- **Titan.** Sand had filled every lake in the north. That showed the third fault above. The check now asks two things apart. The lakes its rain and rivers make cover 12.5% of the ground north of 50 degrees, where the real one's liquid covers 12%. What sand then takes stays on record as a known shortfall.
+- **Pluto.** Its nitrogen stood 110 m clear at the hundredth of its shores, where the check allows 100. All of that lies by narrow troughs. M128's Pluto does the same there, and away from them the two stand alike, at 53 and 51 m. The check now holds away from troughs, and the rest stays on record as known.
+- **Early-wet Mars.** Two checks split its wet era in halves by the clock. The last part of that era turned out too cold for rain, so what formed in it was not worn. They now go by how much of the rain was still to come. Its oldest graben keep more than they did, for half of its land now drains to one northern sea, and the rivers carry off the sediment that used to bury them.
+- **The Moon.** One basin of 43, 311 km wide, has 974 m of relief left, where the check asked for 1,000 of each. Basins are shallower now, as measured. The check asks for 2 km in the middle case, where they have 3.4.
+- **Enceladus.** It is 49.9% ice, and by the new rule holds a crater a hair wider than its own radius. The check had asked for equality to nine digits.
+
+Clippy is clean in all three configurations, also in the version CI uses.
+
+**Cost.** In processor seconds at full size, before and after:
+
+| World | M128 | M129 |
+|---|---|---|
+| The same Mars at 1.15 AU | 17,003 | 17,361 |
+| Titan | 7,886 | 11,825 |
+| Early-wet Mars | 14,383 | 9,614 |
+| The Earth-like | 9,225 | 9,395 |
+| TRAPPIST-1e | 8,472 | 8,718 |
+| Mars | 10,158 | 7,776 |
+| Mars under ten times its air | 8,589 | 7,679 |
+| Venus | 5,357 | 5,431 |
+| Triton | 5,043 | 5,396 |
+| Pluto | 3,339 | 3,421 |
+| Enceladus | 1,488 | 1,493 |
+| Ceres | 956 | 1,435 |
+| Miranda | 1,111 | 1,139 |
+| Mercury | 895 | 1,133 |
+| The Moon | 921 | 1,094 |
+| Ganymede | 1,080 | 1,085 |
+| Europa | 1,000 | 1,062 |
+| Mimas | 990 | 1,003 |
+| Io | 822 | 856 |
+| Callisto | 794 | 815 |
+| Charon | 668 | 711 |
+
+Titan takes half as long again. Its sand now comes to rest where it belongs, and for that its wind is found twice more, at some 2,200 seconds each. Worlds with more craters than before take longer (Ceres, Mercury and the Moon), and the Marses, with fewer, mostly less. The figures are good to a tenth or so, for other programs share this machine.
 
 ## The hundred-and-twenty-eighth milestone. Ice that finds its level
 

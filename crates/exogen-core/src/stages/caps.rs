@@ -1401,18 +1401,24 @@ impl OwnTrap<'_> {
                 } else {
                     1.0
                 };
-                // Read within its table's levels: beyond them its traps stood at the last
-                // level's, all alike.
-                assert!(
-                    levels.len() < 2
-                        || (levels[0] * (1.0 - 1e-6)..=levels[levels.len() - 1] * (1.0 + 1e-6))
-                            .contains(&thin),
-                    "a trap read at {h:.0} m, beyond its table's levels"
-                );
                 let read = |p: [f64; 3]| {
                     let lat = lon_lat_from_direction(p).1;
-                    let v = read_table(values, levels, lat, thin, !self.grows);
-                    if self.grows { -v } else { v.max(1e-300).ln() }
+                    let at = |thin: f64| {
+                        let v = read_table(values, levels, lat, thin, !self.grows);
+                        if self.grows { -v } else { v.max(1e-300).ln() }
+                    };
+                    // Over its table's highest level, or under its lowest, a trap goes on as it went
+                    // between the last two: an ice may stand higher than the table was made for.
+                    let ends = |last: usize, next: usize| {
+                        let (last, next) = (levels[last], levels[next]);
+                        let on = (thin / last).ln() / (last / next).ln();
+                        at(last) + on * (at(last) - at(next))
+                    };
+                    match levels.len() {
+                        n if n > 1 && thin < levels[0] => ends(0, 1),
+                        n if n > 1 && thin > levels[n - 1] => ends(n - 1, n - 2),
+                        _ => at(thin),
+                    }
                 };
                 let r = (1.0 - keep) * read(d) + keep * read(faced);
                 if self.grows { r } else { r - thin.ln() }
@@ -1563,9 +1569,11 @@ fn profile(
             *line = line.min(d);
         }
         if best[k].0.is_finite() {
-            let d = straight(off[0], off[1]);
+            // The ground falls from the margin's by what it falls, over whatever distance the ice
+            // is reckoned at.
+            let d = over_cell(k, straight(off[0], off[1]));
             let slope = (level(k) - best[k].1) / d;
-            best[k].0 = level(k) + plastic(over_cell(k, d), slope, rise);
+            best[k].0 = level(k) + plastic(d, slope, rise);
             front.push(Front(best[k].0, k));
         }
     }
@@ -1581,8 +1589,8 @@ fn profile(
             if !inside[j] {
                 continue;
             }
-            let d = (angle_between(point, grid.center(nb)) * radius).max(1e-3);
-            let s = level(j) + plastic(over_cell(j, d), (level(j) - from) / d, rise);
+            let d = over_cell(j, angle_between(point, grid.center(nb)) * radius);
+            let s = level(j) + plastic(d, (level(j) - from) / d, rise);
             if s < best[j].0 {
                 best[j] = (s, from, point);
                 front.push(Front(s, j));
@@ -2303,6 +2311,107 @@ pub(crate) mod tests {
         println!("half way in, of Nye's dome: {rows:.3} along the grid, {diagonals:.3} across it");
         assert!((rows - 1.0).abs() < 0.05, "{rows}");
         assert!((diagonals / rows - 1.0).abs() < 0.02, "{diagonals} {rows}");
+    }
+
+    /// F474. A trap goes on beyond the levels its table was made for as it went between the last
+    /// two, on a high pile and in a deep hole, where one read at the last level stands still.
+    #[test]
+    fn a_trap_goes_on_beyond_its_table() {
+        let grid = CubeSphere::new(16);
+        let scale = 18e3;
+        let share = |h: f64| (-h / scale).exp();
+        // A vapour's trap and a frost's growth, by height and latitude, m and rad.
+        let vapour = |h: f64, lat: f64| (-30.0 + lat.cos() - 1e-5 * h).exp();
+        let growth = |h: f64, lat: f64| 1e-3 * (lat.cos() - 1e-4 * h);
+        for grows in [false, true] {
+            let table = |tops: &[f64]| -> (Vec<f64>, Vec<f64>) {
+                let row = |i: usize| {
+                    (i as f64 / (CYCLE_LATITUDES - 1) as f64 - 0.5) * std::f64::consts::PI
+                };
+                let value = |h: f64, lat: f64| {
+                    if grows {
+                        growth(h, lat)
+                    } else {
+                        vapour(h, lat)
+                    }
+                };
+                let values = (0..CYCLE_LATITUDES)
+                    .flat_map(|i| tops.iter().map(move |&h| (h, row(i))))
+                    .map(|(h, lat)| value(h, lat))
+                    .collect();
+                (values, tops.iter().map(|&h| share(h)).collect())
+            };
+            // One to 12 km up, and one from 24 km down to 60 up, their levels as far apart.
+            let tall: Vec<f64> = (0..15).map(|j| 60e3 - 6e3 * j as f64).collect();
+            let (short, tall) = (table(&[12e3, 6e3, 0.0]), table(&tall));
+            let read = |(values, levels): &(Vec<f64>, Vec<f64>), h: f64| {
+                let resolved = Field::from_fn(grid, |_, _| h as f32);
+                let trap = OwnTrap {
+                    table: Some((values, levels)),
+                    grows,
+                    coarse: grid,
+                    rank: &[],
+                    by_height: None,
+                    resolved: &resolved,
+                    scale_height: scale,
+                    radius: 1.2e6,
+                    facing: None,
+                };
+                let c = grid.cell(700);
+                trap.at(c, grid.center(c))
+            };
+            for h in [-12e3, 3e3, 13e3, 44e3] {
+                let (a, b) = (read(&short, h), read(&tall, h));
+                let whole = (read(&tall, 44e3) - read(&tall, 0.0)).abs();
+                println!("at {h} m: {a:.4e} from a short table, {b:.4e} from a tall one");
+                assert!((a - b).abs() < 1e-3 * whole, "{grows} {h}: {a} {b}");
+            }
+        }
+    }
+
+    /// F474. Ice beside a height fills the ground up to it, and stands no higher than a plastic ice
+    /// does on that, wherever between two cells its margin runs. Until M129 the ground's fall was
+    /// taken over one distance and laid over another. Where the margin ran close by a cell's middle
+    /// that piled the ice up without a bound: all of Pluto's methane, 44 km of it, at the foot of a
+    /// volcano.
+    #[test]
+    fn an_ice_beside_a_height_fills_the_ground_no_higher() {
+        let grid = CubeSphere::new(48);
+        let (radius, rise) = (1.2e6, 2.0);
+        let rng = crate::rng::Rng::new(9);
+        let volcano = crate::geom::normalize([0.8, 0.3, 0.4]);
+        let ground = Field::from_fn(grid, |c, d| {
+            let far = angle_between(d, volcano) * radius / 9e4;
+            let own = 1e3 * rng.uniform(1, grid.index(c) as u64);
+            (own + 2e4 * (1.0 - far).max(0.0)) as f32
+        });
+        let mut ranks: Vec<(usize, f64)> = (0..grid.cell_count())
+            .map(|k| (k, rng.uniform(2, k as u64)))
+            .collect();
+        ranks.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut worst = f64::NEG_INFINITY;
+        for covered in [7, 300, 3_000, 9_000] {
+            let t = profile(grid, &ground, (&ranks, covered), rise, radius, 0.0);
+            let mut inside = vec![false; grid.cell_count()];
+            ranks[..covered].iter().for_each(|&(k, _)| inside[k] = true);
+            let level = |k: usize| ground.as_slice()[k] as f64;
+            for &(k, _) in &ranks[..covered] {
+                let c = grid.cell(k);
+                let wide = grid.cell_area(c).sqrt() * radius;
+                // The lowest margin beside it, and what may stand over that a cell in from it,
+                // twice where another margin was the nearer.
+                let lowest = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .into_iter()
+                    .map(|(i, j)| grid.index(grid.neighbor(c, i, j)))
+                    .filter(|&j| !inside[j])
+                    .map(|j| level(j).max(level(k)))
+                    .fold(f64::INFINITY, f64::min);
+                let over = level(k) + t[k] as f64 - lowest - 2.0 * rise * wide.sqrt();
+                worst = worst.max(over);
+                assert!(over < 1.0, "{over:.0} m too high, {covered} covered");
+            }
+        }
+        println!("the nearest to the bound stands {:.0} m under it", -worst);
     }
 
     /// F462. A round dome that flowed on a grid four times coarser than the ground stays round.

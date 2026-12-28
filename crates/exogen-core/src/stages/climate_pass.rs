@@ -843,7 +843,7 @@ pub(crate) fn run_hydrology(
                 graph.str("materials.bedrock"),
                 (air.vapour, air.gravity),
             );
-            let (rivers, table) = crate::ground::route_through(
+            let (mut rivers, table) = crate::ground::route_through(
                 grid,
                 height.as_slice(),
                 &sea,
@@ -851,6 +851,7 @@ pub(crate) fn run_hydrology(
                 (body_radius, *density),
                 (coarse, &profile, state.sea_level),
             );
+            rivers.leave_the_ice(layers.ice.as_slice(), &sea);
             if std::env::var_os("EXOGEN_DEBUG").is_some() {
                 let b = table.brief;
                 eprintln!(
@@ -1497,8 +1498,8 @@ fn run_glacial_erosion(
         let wet: Vec<bool> = layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect();
         let tangents = grid.center_tangents();
         if sia_grid == grid {
-            for k in 0..n_fine {
-                cut_fine[k] += eroded.cut[k];
+            for (fine, cut) in cut_fine.iter_mut().zip(&eroded.cut) {
+                *fine += cut;
             }
         } else {
             let cut_c: Vec<f32> = eroded.cut.iter().map(|&v| v as f32).collect();
