@@ -23,10 +23,42 @@ The findings continue Phase 4F's numbering from F234.
 | **[M127 · Craters in the rain](#the-hundred-and-twenty-seventh-milestone-rain-and-sediment-wear-the-craters-down) · Complete** | Wear craters by the rain that has fallen on them since they formed, and bury them in the rivers' sediment. | Four craters of known age on Earth come out about as deep as they are, with nothing fitted. Mars keeps 291 recognisable craters over 100 km, where the real one has some 305. Titan keeps 10 over 50 km, where M126 had 168 and the real one has 25. |
 | **[M128 · Ice that finds its level](#the-hundred-and-twenty-eighth-milestone-ice-that-finds-its-level) · Complete** | Let nitrogen lie level, end each ice in its natural slope, send what glaciers grind off on with the water, and wear canyons and faults by the rain. | Pluto's nitrogen stands at most 18 m clear of the ground outside it along 99% of its shore, where it stood up to 1,591. No heap of rubble over 1 km is left beside the Earth-like's ice, where 920 map pixels stood that high. Its ice holds 60% more than the Earth's. |
 | **[M129 · One model of impacts](#the-hundred-and-twenty-ninth-milestone-one-model-of-impacts-for-any-host) · Complete** | Strike every world by one model that reads masses, orbits and ages, for any host. Give craters and basins the depths measured on real ones. | The Moon alone sets the amounts. The inner planets are then struck as often as published runs have it, and the same world about five hosts keeps 9 to 201 recognisable basins over 300 km. Young craters on the Moon stand 3.9 km deep where Copernicus stands 3.7, for 5.1 before. |
+| **[M130 · Ice over low ground](#the-hundred-and-thirtieth-milestone-ice-over-low-ground) · Complete** | Close the dark holes that the user saw in TRAPPIST-1e's ice, and mend how an ice sheet meets the sea's level. | No sea stands under an ice sheet, and the ice reaches its shores. It lies level over ground the sea has left and over troughs its glaciers cut: on low ground a place stands 4.8 m from those about it at the tenth where it is most, for 28.9 before. |
 
 M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-thirtieth milestone. Ice over low ground
+
+**28 December 2026 · F485.** The user asked what the new dark spots on TRAPPIST-1e's north-east continent were. They were holes in its ice sheet, 40 and 120 km across, with rubble in them. The search for their cause turned up four faults in how an ice sheet meets the sea's level. All are older than M129. The finish advances to version 285.
+
+**False seas under the ice.** The sea has one level, and the model puts sea wherever the ground lies below it, however far inland. The user chose to keep that in M103. Under an ice sheet it made coasts that are not there. The floor of the smaller hole is a crater 250 to 350 m below the sea's level, under a kilometre of ice. The ice ended at it, and in a million years its glaciers filled it with 1.5 km of rubble. A hollow is now the ice's where the open sea does not reach it, ice stands on all its shores, and the sheets there hold more ice than it takes to fill it. Two oceans that frozen continents part stay oceans.
+
+**Ground that the sea has left.** The ice's water comes from the sea, which falls for it, on TRAPPIST-1e by 490 m. The ice was laid as if the ground it bared still stood at the old level, and then set down on the true ground. So it lay too low and showed every hill. It now flows over the ground as it is, which is also as much warmer as it lies lower.
+
+**Ground that glaciers have cut.** Where they cut a trough 1.9 km deep, the ice above sank 1.9 km as well. It now keeps its surface.
+
+**Bare land along the coasts.** The first version of this mend showed a thin dark line along a whole coast. It is land that lay bare between the ice and the frozen sea, at −40 °C under yearly snow. Some of it comes up after the ice is laid, for where glaciers cut the ground away what is left springs back, by some 30 m there. The rest are strips of coast narrower than the cells the ice flows on, which took them for sea. The ice now goes out over both where nothing thaws. The colours had to follow. The model painted them before its glaciers cut, so its maps could not show what the ice did after.
+
+| TRAPPIST-1e's ice sheets | M129 | M130 |
+|---|---|---|
+| Patches without ice that ice shuts in | 243, over 119,000 km² | 23 lagoons along one coast, over 3,000 km² and up to 10 m deep |
+| How far a place stands from the mean of the eight about it, on low ground, at the tenth where it is most | 28.9 m | 4.8 m |
+| The same on high ground | 0.9 m | 0.9 m |
+
+**On the worlds.** Only worlds with a sea and ice sheets change, the Earth-like and TRAPPIST-1e.
+
+- **TRAPPIST-1e.** Both holes are gone, and the sheets lie level over old sea floor, where every hill had shown. They hold 371 m of the world's water where they held 379. On the northern continent's day side the ice ends some 60 km further inland, for the coast there is old sea floor and up to 3 °C warmer than the ice had taken it for.
+- **The Earth-like.** The flanks of its southern sheet were frayed into ribs, which were hills and troughs under it showing through. They are smooth. Its ice holds 91 m of water where it held 80, for it now fills the troughs under it. Earth's holds some 54, so this is further from the real one than before.
+
+**Early-wet Mars, once more.** M129's report said that its last rain fell at 0.65 billion years, where M128 had 0.80, and its parameter note put that down to the new seed. A trace of both programs shows otherwise. In both, rivers run from 0.30 to 0.80 billion years, under three climates. The third, from 0.65 on, brings 8 to 10 mm a year. On M128's ground the summers still thawed, and that little rain wore what it fell on. On today's nothing thaws. That world lies so near to freezing that its ground decides, and M128's seed gives the same as the new one on today's code. Both notes are corrected.
+
+**What is still wrong.** Snow lies on a plateau in the middle of TRAPPIST-1e's day side, with a straight southern edge (the user), though the ground there stands at 11 °C. That is old. It melts by the warmth of the air alone, and the star's light on it is left out. The mend changes every world with snow and comes on its own. Water under an ice sheet is not drawn. A deep lake there is ice down to its floor. An ice sheet does not push out over the floor of a shallow open sea, as those of the ice ages did. Glaciers' rubble goes to the coast as rivers would carry it, also where it is too cold for rivers.
+
+**Checks.** Each rule is tried on a small made-up world where the answer is known. A frozen continent has a hollow, a bay, a lake at the ice's edge and an ocean behind a ring of ice, and only the hollow goes to the ice. Hills that the sea has left show through the ice no more than the same hills raised above it. Of seven pieces of bare land the ice takes the three it should. Twenty-two deliberate mistakes were planted, and each fails the check meant for it. One got past at first, the old fault itself, for the check measured how rough the ice is and not how much of the hills it shows. The whole-body tests pass, 764 of them in 65 minutes, with a new one each on the Earth-like for water that its ice shuts in, at most one cell for each 10,000 of ice, and for ice that its colours do not show.
+
+**What it costs.** Nothing to speak of. TRAPPIST-1e takes 9,084 processor seconds for 8,718 and the Earth-like 9,577 for 9,395, and other programs share this machine.
 
 ## The hundred-and-twenty-ninth milestone. One model of impacts for any host
 
@@ -89,17 +121,17 @@ The red dwarf's planet kept no basin from its birth, for the rubble was gone bef
 | Recognisable craters on the finished ground | M128 | M129 | The real one |
 |---|---|---|---|
 | The Moon, over 300, 500 and 1,000 km | 35, 15, 1 | 43, 18, 3 | 43, 20, 3 |
-| Mercury, over 300 km | 43 | 127 | 80 to 94 |
+| Mercury, over 300 km | 43 | 127 | 46 to 94 |
 | Mars, over 100 and 150 km | 291, 155 | 178, 99 | 305, 105 |
-| Ceres, over 100 km | 14 | 61 | 16 |
+| Ceres, over 100 km | 14 | 61 | 16 to 19 |
 
 Mars's great northern impact came late in its new seed, 4.18 billion years ago, and buried the smaller craters that were there. The Moon's lavas cover 20% of it, where they covered 26 and the real one's 17. The outer moons keep their faces and their counts, with craters less deep and more of the old ground showing between them. Io's flows follow gentler ground.
 
 **What is still wrong.**
 
-- Mercury has 127 recognisable basins over 300 km where the real one has 80 to 94. The real one's early lavas buried its oldest. The model's are too weak for that.
+- Old ground carries too many craters. Papers the user found after this milestone give counts by size. Ceres has 531 craters over 20 km ([Hiesinger et al. 2016](https://doi.org/10.1126/science.aaf4759)) and the model's keeps 1,191, about 2.2 times too many at every size up to 150 km. Over 128 km the Moon has 162 and Mercury 339 ([Fassett et al. 2012](https://doi.org/10.1029/2012JE004154)), and the model keeps 293 and 1,103. On each world the real count is what the model's impacts made after one date, the same for its small craters and its large: 3.7 billion years ago on Ceres, 4.3 on the Moon and 4.2 on Mercury. So the model's ground begins too early to keep its craters, or too much strikes it at first. Published figures for how often and how fast bodies meet Ceres would take two to four tenths of its craters away. Mercury has the greatest excess, and lava renewed all of it until 4.0 to 4.1 billion years ago ([Marchi et al. 2013](https://doi.org/10.1038/nature12280)). In the model all its lava would make a layer 250 m deep, where a crater 128 km wide is 3.4 km. But lava cannot be the reason on Ceres or in the Moon's highlands, so what the three share comes first.
 - The Moon's and Mercury's heights still spread too far. On the Moon the oldest relief is half of it, and that belongs to the noise pass of Phase 6N. On Mercury it is a fifth.
-- Ceres keeps the craters its belt gives it. Belt models ask for at least 40 over 100 km and 10 to 15 over 400 ([Marchi et al. 2016](https://doi.org/10.1038/ncomms12257)), and the real one has 16 and none. M128 had 14, by a rate some 80 times too low. What wore the real ones away is not known.
+- Belt models ask for at least 40 craters over 100 km on Ceres and 10 to 15 over 400 ([Marchi et al. 2016](https://doi.org/10.1038/ncomms12257)), and it has at most 19 and none. This report first said that something must have worn away its large ones. It has too few of every size alike. M128 had 14 over 100 km, by a rate some 80 times too low.
 - Mars's seasonal frost ends in a straight line across its new, flat northern plains, for its climate is the same at every longitude.
 - Hellas is deeper than the depth law has it and Venus's Mead shallower.
 - The great impacts before a crust could keep craters leave nothing, though Mars's lowlands may be of that age.
@@ -114,14 +146,14 @@ Mars's great northern impact came late in its new seed, 4.18 billion years ago, 
 | World | Before | After |
 |---|---|---|
 | Mars | Lowlands in separate basins, volcanoes in a cluster, and 97% of its water ice in the north | One northern plain against a southern highland, five volcanoes in a row, and all of its water ice in the north |
-| Early-wet Mars | The same ground, worn by rain until 0.80 billion years after it formed. 1,034 recognisable craters over 50 km. | Rivers to one northern sea, which cut the highland beside it to pieces. Its last rain fell at 0.65 billion years. 566 craters. |
+| Early-wet Mars | The same ground, worn by rain until 0.80 billion years after it formed. 1,034 recognisable craters over 50 km. | Rivers to one northern sea, which cut the highland beside it to pieces. No rain wears it after 0.65 billion years. 566 craters. |
 | The same Mars at 1.15 AU | 330 such craters | 135, and more of its highland is left between the rivers |
 | Mars under ten times its air | | The same changes as Mars's. Its ice was all in the north before. |
 | The Earth-like | A million km² of lakes on its ice sheets, and two recognisable craters | No lake on ice, and one crater. Its ice holds 80 m of water for 85. |
 | TRAPPIST-1e | Two recognisable craters. Its great river crossed a low divide to the sea in the west. | Twelve, none older than 95 million years, for comets strike it at six times the Moon's rate. The river ends in a lake again, 2.1 million km² wide, as it did until M127. Its divide is low, and small changes tip it. |
 | Titan | Lakes over 4% of the ground beyond 50° N and 10% beyond 50° S, a third of them filled with sand | 12% at both, and all of them liquid. Wide shallow lakes that sand has nearly filled show as a net of thin grey lines. Its dunes stand over 7 m deep on 10.2% of it, for 11.2%. |
 | Venus | 30 recognisable craters over 50 km, 11 over 100, the widest 599 km | 29, 5 and 133 km |
-| Pluto | A film of methane over parts of a belt at 25 to 35° S | The belt is gone, and the methane cap in the north ends a few degrees nearer the equator with a more ragged edge. The nitrogen lies in the same basins, craters and troughs. |
+| Pluto | A film of methane over parts of a belt at 25 to 35° S | The belt is gone. A like film, up to 6 mm thick, now lies on the low ground between 7 and 13° N, below the edge of the winter's nitrogen frost, and the high ground there shows as dark notches in the bright cap. The nitrogen ice lies in the same basins, craters and troughs. |
 | Triton | 2,434 recognisable craters over 20 km | 2,825, for its record begins 70 million years earlier. All of them are shallower. |
 | Io, Europa, Ganymede, Callisto, Enceladus, Mimas, Miranda and Charon | | The same craters within a few, less deep, and more of the old ground between them. Io's flows follow gentler ground. |
 

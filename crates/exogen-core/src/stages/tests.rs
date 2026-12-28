@@ -104,7 +104,10 @@ fn check_grain_inventory(body: &Body) {
 fn check_ice_margins(body: &Body) {
     let out = &body.out.finish;
     let grid = out.grid;
-    let caps: Vec<_> = out.caps.iter().filter(|c| c.flowed.is_some()).collect();
+    let coarser = |f: &caps::Flowed| f.grid != grid;
+    let caps: Vec<_> = (out.caps.iter())
+        .filter(|c| c.flowed.as_ref().is_some_and(coarser))
+        .collect();
     assert!(!caps.is_empty());
     let mut layers = vec![0.0f32; grid.cell_count()];
     for cap in &out.caps {
@@ -831,6 +834,12 @@ fn the_moon_the_earth_like_and_mercury() {
         ("no_lake_stands_on_the_earth_like_s_ice", &|| {
             no_lake_stands_on_the_earth_like_s_ice(&earth)
         }),
+        ("no_water_is_shut_in_by_the_earth_like_s_ice", &|| {
+            no_water_is_shut_in_by_the_earth_like_s_ice(&earth)
+        }),
+        ("the_earth_like_s_ice_shows_wherever_it_lies", &|| {
+            the_earth_like_s_ice_shows_wherever_it_lies(&earth)
+        }),
         (
             "the_earth_like_s_land_drains_to_its_sea_as_earth_s",
             &|| the_earth_like_s_land_drains_to_its_sea_as_earth_s(&earth),
@@ -1264,6 +1273,60 @@ fn no_lake_stands_on_the_earth_like_s_ice(body: &Body) {
         lakes > 1e-3 && sheets > 1e-3 && both == 0.0,
         "{lakes} {sheets} {both}"
     );
+}
+
+/// F485: no water lies shut in by the Earth-like's ice sheets (M130).
+fn no_water_is_shut_in_by_the_earth_like_s_ice(body: &Body) {
+    let layers = &body.out.finish.layers;
+    let (grid, ice, sea) = (layers.grid, layers.ice.as_slice(), layers.liquid.as_slice());
+    let (_, seas) = crate::fields::patches(grid, |k| sea[k] > 0.0);
+    let open = seas.iter().map(Vec::len).max().unwrap_or(0);
+    let shut = |cells: &&Vec<usize>| {
+        let mut sides = (cells.iter()).flat_map(|&k| crate::fields::beside(grid, k));
+        cells.len() < open && sides.all(|q| sea[q] > 0.0 || ice[q] > 0.0)
+    };
+    let left: usize = seas.iter().filter(shut).map(Vec::len).sum();
+    let sheets = ice.iter().filter(|&&h| h > 0.0).count();
+    println!(
+        "Earth-like: ice over {sheets} cells and {} seas, {left} cells of water shut in by ice",
+        seas.len()
+    );
+    assert!(
+        sheets > 1_000 && left * 10_000 <= sheets,
+        "{left} of {sheets}"
+    );
+}
+
+/// F485: the colours show the Earth-like's ice wherever it lies among ice and sea, out to its shores.
+/// They were painted before its glaciers cut the ground and the ice went out over what rose (M130).
+fn the_earth_like_s_ice_shows_wherever_it_lies(body: &Body) {
+    let finish = &body.out.finish;
+    let (grid, ice) = (finish.grid, finish.layers.ice.as_slice());
+    let sea = finish.layers.liquid.as_slice();
+    let cap = finish.caps.iter().find(|cap| cap.from_sea > 0.0);
+    let bright = cap
+        .expect("ice from the sea")
+        .ice
+        .colour
+        .iter()
+        .sum::<f32>();
+    let (mut read, mut hidden) = (0, 0);
+    for k in (0..ice.len()).filter(|&k| ice[k] >= 1.0) {
+        let c = grid.cell(k);
+        let mut about = (-2..=2).flat_map(|j| (-2..=2).map(move |i| (i, j)));
+        if about.all(|(i, j)| {
+            let q = grid.index(grid.neighbor(c, i, j));
+            ice[q] >= 1.0 || sea[q] > 0.0
+        }) {
+            read += 1;
+            // Bare ground three cells off takes at most a quarter of its colour, also from a lone
+            // cell in the sea, which shares it with all the land about it (F462).
+            let shown = finish.albedo.as_slice()[k].iter().sum::<f32>();
+            hidden += usize::from(shown < 0.7 * bright);
+        }
+    }
+    println!("Earth-like: {hidden} of {read} cells of ice among ice and sea do not show it");
+    assert!(read > 1_000 && hidden == 0, "{hidden} of {read}");
 }
 
 /// F434: the Earth-like's land drains to its sea as Earth's does, a tenth to three tenths

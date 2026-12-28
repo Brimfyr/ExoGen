@@ -160,6 +160,9 @@ pub(crate) struct ClimateAndCaps {
     pub laid: Vec<caps::Cap>,
     pub sea_level: f64,
     pub ocean_fraction: f64,
+    /// The sea's level before the ice took its share, m, and where it stood once the ice was laid.
+    pub full_sea: f64,
+    pub sea_then: Vec<bool>,
 }
 
 /// The finishing pass's first climate pass, cold traps, caps and sea settling (F235, F236, F240,
@@ -380,6 +383,10 @@ pub(crate) fn run_climate_and_caps(
             break;
         }
         layers.ice.clone_from(&bare_ice);
+        let closed = caps::close_off(layers, &laid);
+        if std::env::var_os("EXOGEN_DEBUG").is_some() {
+            eprintln!("caps: {closed} cells under the sea's level closed off by ice");
+        }
         laid = caps::lay(graph, layers, &traps, &turned, Some(&fine));
         let (level, fraction) = hydrosphere_fill(graph, layers, taken(&laid));
         let moved = (level - sea_level).abs();
@@ -390,6 +397,7 @@ pub(crate) fn run_climate_and_caps(
     }
     // The caps' margins on the finer ground (F462), and the sea about them.
     if !laid.is_empty() {
+        caps::close_off(layers, &laid);
         caps::outline(layers, &bare_ice, &mut laid, full_sea);
         (sea_level, ocean_fraction) = hydrosphere_fill(graph, layers, taken(&laid));
     }
@@ -410,6 +418,8 @@ pub(crate) fn run_climate_and_caps(
         laid,
         sea_level,
         ocean_fraction,
+        full_sea,
+        sea_then: layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect(),
     }
 }
 
@@ -711,6 +721,32 @@ pub(crate) fn run_hydrology(
                 state.sea_level,
                 100.0 * state.ocean_fraction
             );
+        }
+    }
+    // The ice goes out to the sea over the land that has risen beside it, where that never thaws
+    // (F485). The sea gives what it takes and falls a little, which can bare a little more.
+    let lapse = graph.f64("climate.lapse_rate").max(0.0);
+    let fed = state.laid.iter().position(|cap| cap.from_sea > 0.0);
+    let trap = fed.and_then(|i| {
+        let species = state.laid[i].ice.species;
+        let mut traps = state.traps.vapour.iter();
+        traps.position(|(ice, _)| ice.species == species)
+    });
+    if let (Some(i), Some(trap), true) = (fed, trap, state.sea_level.is_finite()) {
+        let mut covered = 0;
+        for _ in 0..CAPS_SEA_ROUNDS {
+            let sea = (state.sea_then.as_slice(), state.full_sea);
+            let year = (&state.traps.warmest[trap], lapse);
+            let more = caps::advance(layers, &mut state.laid[i], sea, year, body_radius);
+            if more == 0 {
+                break;
+            }
+            covered += more;
+            (state.sea_level, state.ocean_fraction) =
+                hydrosphere_fill(graph, layers, taken(&state.laid));
+        }
+        if std::env::var_os("EXOGEN_DEBUG").is_some() {
+            eprintln!("caps: the ice went out over {covered} more cells to the sea");
         }
     }
     // The cliffs the waves cut at the liquid's level and the platforms at their feet (F430),
@@ -1403,13 +1439,14 @@ fn run_glacial_erosion(
     graph: &ParamGraph,
     (grid, body_radius): (CubeSphere, f64),
     layers: &mut LayerSet,
-    state: &ClimateAndCaps,
+    state: &mut ClimateAndCaps,
     rivers: bool,
 ) -> Option<(GlacialErosionSummary, Vec<f64>)> {
-    let sliding_caps: Vec<&caps::Cap> = state
+    let sliding_caps: Vec<(usize, &caps::Cap)> = state
         .laid
         .iter()
-        .filter(|cap| {
+        .enumerate()
+        .filter(|(_, cap)| {
             cap.sia
                 .as_ref()
                 .is_some_and(|s| s.fastest_sliding_m_yr > 1e-4)
@@ -1442,8 +1479,10 @@ fn run_glacial_erosion(
     let mut moraine_fine = vec![0.0f64; n_fine];
     let mut on_land = vec![0.0f64; n_fine];
     let mut summary = GlacialErosionSummary::default();
+    // What each cap's glaciers cut under it, m.
+    let mut under: Vec<(usize, Vec<f32>)> = Vec::new();
 
-    for cap in sliding_caps {
+    for (which, cap) in sliding_caps {
         let Some(snap) = cap.sia.as_ref() else {
             continue;
         };
@@ -1501,6 +1540,7 @@ fn run_glacial_erosion(
             for (fine, cut) in cut_fine.iter_mut().zip(&eroded.cut) {
                 *fine += cut;
             }
+            under.push((which, eroded.cut.iter().map(|&v| v as f32).collect()));
         } else {
             let cut_c: Vec<f32> = eroded.cut.iter().map(|&v| v as f32).collect();
             let pad_cut = crate::grid::projection::PaddedField::new(&sia_grid, &cut_c);
@@ -1520,6 +1560,7 @@ fn run_glacial_erosion(
             for k in 0..n_fine {
                 cut_fine[k] += loc_cut[k] * s_cut;
             }
+            under.push((which, loc_cut.iter().map(|&v| (v * s_cut) as f32).collect()));
         }
         let [land, at_sea] = brought_to(
             (sia_grid, grid),
@@ -1583,6 +1624,11 @@ fn run_glacial_erosion(
                 liquid[k] = ((liquid[k] as f64) - laid).max(0.0) as f32;
             }
         }
+    }
+
+    // The ice flows into what it has cut and keeps its surface (F485).
+    for (which, cut) in under {
+        caps::follow(layers, &mut state.laid[which], &cut);
     }
 
     if std::env::var_os("EXOGEN_DEBUG").is_some() {

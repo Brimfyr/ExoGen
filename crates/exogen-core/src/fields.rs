@@ -457,6 +457,38 @@ pub fn level_share(field: &dyn Fn([f64; 3]) -> f64, d: [f64; 3], level: f64, cel
     (0.5 + (v - level) / across).clamp(0.0, 1.0)
 }
 
+/// The cells at the four sides of a cell.
+pub fn beside(grid: CubeSphere, k: usize) -> [usize; 4] {
+    let c = grid.cell(k);
+    [(1, 0), (0, 1), (-1, 0), (0, -1)].map(|(i, j)| grid.index(grid.neighbor(c, i, j)))
+}
+
+/// What hangs together, side by side, of the cells of a grid that `are` so: the patch of each such
+/// cell, `u32::MAX` for any other, and the cells of each patch.
+pub fn patches(grid: CubeSphere, are: impl Fn(usize) -> bool) -> (Vec<u32>, Vec<Vec<usize>>) {
+    let mut of = vec![u32::MAX; grid.cell_count()];
+    let mut all: Vec<Vec<usize>> = Vec::new();
+    for first in 0..of.len() {
+        if of[first] != u32::MAX || !are(first) {
+            continue;
+        }
+        let patch = all.len() as u32;
+        of[first] = patch;
+        let (mut cells, mut at) = (vec![first], 0);
+        while at < cells.len() {
+            for q in beside(grid, cells[at]) {
+                if of[q] == u32::MAX && are(q) {
+                    of[q] = patch;
+                    cells.push(q);
+                }
+            }
+            at += 1;
+        }
+        all.push(cells);
+    }
+    (of, all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

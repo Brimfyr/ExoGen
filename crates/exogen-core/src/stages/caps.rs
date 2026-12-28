@@ -12,13 +12,13 @@
 //! leaves the rest to the sea.
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use rayon::prelude::*;
 
 use crate::climate::{Ice, Traps, read_table};
 use crate::constants::*;
-use crate::fields::{Field, LayerSet};
+use crate::fields::{Field, LayerSet, beside, patches};
 use crate::geom::{angle_between, normalize};
 use crate::grid::projection::sample_monotone;
 use crate::grid::{CubeSphere, lon_lat_from_direction};
@@ -51,7 +51,7 @@ pub struct Cap {
     pub calving_km3_yr: f64,
     pub shelf_inflow_km3_yr: f64,
     pub sia: Option<SiaSnapshot>,
-    /// The ice as it flowed, where its grid was coarser than the ground's.
+    /// The ice as it flowed, on the grid it flowed on. None for one that no flow has laid.
     pub flowed: Option<Flowed>,
 }
 
@@ -347,6 +347,24 @@ pub fn lay(
                 .collect()
         };
         let trap_vals = traps_with(&vec![0.0; sia_n]);
+        let lapse_rate = if airless {
+            0.0
+        } else {
+            graph.f64("climate.lapse_rate").max(0.0)
+        };
+        // How much warmer each cell's ground is than its place in the climate, K: by its height and
+        // slope, and where the sea has bared it by how far it lies under the sea's full level, which
+        // is as low as the climate reads any ground (F485).
+        let own_warmth: Vec<f64> = (0..sia_n)
+            .map(|k| {
+                let bared = if datum.is_finite() && !sea_sia[k] {
+                    (datum - bed_sia[k]).max(0.0)
+                } else {
+                    0.0
+                };
+                warmer_sia.map_or(0.0, |w| w.as_slice()[k] as f64) + lapse_rate * bared
+            })
+            .collect();
         // Candidate cells where the ice may initially accumulate (coldest first).
         let mut ranks: Vec<(usize, f64)> = (0..sia_n)
             .into_par_iter()
@@ -356,11 +374,8 @@ pub fn lay(
                 }
                 let c = sia_grid.cell(k);
                 let d = sia_grid.center(c);
-                let own = match warmer_sia {
-                    Some(w) if by_heat => w.as_slice()[k],
-                    _ => 0.0,
-                };
-                if melts && sample_monotone(&coarse, &stands, d) - own < 0.0 {
+                let own = if by_heat { own_warmth[k] } else { 0.0 };
+                if melts && (sample_monotone(&coarse, &stands, d) as f64) < own {
                     return None;
                 }
                 let r = trap_vals[k];
@@ -436,19 +451,10 @@ pub fn lay(
                     }
                     None => body_mean_t,
                 };
-                let adj = match warmer_sia {
-                    Some(w) => w.as_slice()[k] as f64,
-                    None => 0.0,
-                };
-                (base_t + adj).max(COSMIC_BACKGROUND_K)
+                (base_t + own_warmth[k]).max(COSMIC_BACKGROUND_K)
             })
             .collect();
         let t_surf_sia: Vec<f64> = t_mean_bed.iter().map(|&t| t.min(rheo.t_melt)).collect();
-        let lapse_rate = if airless {
-            0.0
-        } else {
-            graph.f64("climate.lapse_rate").max(0.0)
-        };
 
         // Build unified SIA mass-balance forcing:
         // - Working liquid (`melts`): snowfall + PDD ablation with ice-surface elevation lapse rate,
@@ -468,9 +474,8 @@ pub fn lay(
                 .map(|k| {
                     let c = sia_grid.cell(k);
                     let d = sia_grid.center(c);
-                    let own = warmer_sia.map_or(0.0, |w| w.as_slice()[k] as f64);
-                    let tm =
-                        ice.volatile.t_triple - (sample_monotone(&coarse, &stands, d) as f64 - own);
+                    let stands = sample_monotone(&coarse, &stands, d) as f64;
+                    let tm = ice.volatile.t_triple - (stands - own_warmth[k]);
                     tm.max(t_mean_bed[k])
                 })
                 .collect();
@@ -726,7 +731,7 @@ pub fn lay(
                 100.0 * covered_area / whole
             );
         }
-        let flowed = (!same_grid).then(|| Flowed {
+        let flowed = Some(Flowed {
             grid: sia_grid,
             bed: bed_sia.clone(),
             sea: sea_sia.clone(),
@@ -831,7 +836,10 @@ const BALANCE_LEAST: f64 = 1e-2;
 
 /// Where the land is, as ones, and the shape of the ground the grid resolves above the datum,
 /// m, with the caps already laid on it; and the ground itself, each cell's own relief on that
-/// shape.
+/// shape. What the sea has bared by falling lies under the datum, the level it had before the ice
+/// took its share. Until M130 such ground was read as if it stood at the datum. Ice was then laid
+/// as thick as it would stand there and set down on the true ground, 200 m too low on the mean over
+/// a seventh of TRAPPIST-1e's ice, with every bump of the ground on its surface.
 fn resolved_ground(layers: &LayerSet, datum: f64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let dry = |&l: &f32| if l > 0.0 { 0.0 } else { 1.0 };
     let land: Vec<f32> = layers.liquid.as_slice().iter().map(dry).collect();
@@ -841,7 +849,7 @@ fn resolved_ground(layers: &LayerSet, datum: f64) -> (Vec<f32>, Vec<f32>, Vec<f3
         .map(|&h| {
             let h = if h.is_finite() { h } else { 0.0 };
             if datum.is_finite() {
-                (h - datum as f32).max(0.0)
+                h - datum as f32
             } else {
                 h
             }
@@ -849,6 +857,208 @@ fn resolved_ground(layers: &LayerSet, datum: f64) -> (Vec<f32>, Vec<f32>, Vec<f3
         .collect();
     let resolved = crate::shares::shape_of(&layers.grid, &above, &land);
     (land, resolved, above)
+}
+
+/// F485. Ice whose glaciers have `cut` m of the ground under it flows into what they cut and keeps
+/// its surface. Until M130 it kept its thickness and sank with its bed, so that a trough 1.9 km deep
+/// showed as deep in the ice over it.
+pub fn follow(layers: &mut LayerSet, cap: &mut Cap, cut: &[f32]) {
+    let was = cap.thickness.as_slice().to_vec();
+    let ice = cap.thickness.as_mut_slice().iter_mut();
+    for (h, &c) in ice.zip(cut).filter(|(h, _)| **h > 0.0) {
+        *h += c.max(0.0);
+    }
+    grown(layers, cap, &was);
+}
+
+/// F485. Let the ice out to the sea over bare land beside it that never thaws, and tell how many
+/// cells it has taken. Two kinds of such land are left once the ice is laid. Some has come up from the
+/// sea since. Where glaciers cut the ground away what is left springs back, by some 30 m along the
+/// coasts of TRAPPIST-1e. The rest are strips of coast that the coarser grid the ice flowed on took for
+/// the sea. Until M130 both lay as a dark line between the ice and the frozen sea.
+///
+/// `sea` is where the sea stood when the ice was laid, `full` its full level, m, and `warmest` the
+/// warmest of the year there, K, which rises by `lapse` K for each metre under that level. The ice
+/// stands on this land as at any margin, thicker with the root of the distance from where it ends.
+pub fn advance(
+    layers: &mut LayerSet,
+    cap: &mut Cap,
+    (sea, full): (&[bool], f64),
+    (warmest, lapse): (&Field<f32>, f64),
+    radius: f64,
+) -> usize {
+    let Some(flowed) = cap.flowed.as_ref().filter(|_| cap.from_sea > 0.0) else {
+        return 0;
+    };
+    let grid = layers.grid;
+    let was = cap.thickness.as_slice().to_vec();
+    let ground = layers.height();
+    let at = |k: usize| grid.center(grid.cell(k));
+    let frozen = |k: usize| {
+        let lower = (full - ground.as_slice()[k] as f64).max(0.0);
+        let t = sample_monotone(&warmest.grid(), warmest.as_slice(), at(k)) as f64;
+        t + lapse * lower <= cap.ice.volatile.t_triple
+    };
+    // The coast's cells that the flow took for sea, each beside one of its ice.
+    let flow = flowed.grid;
+    let coast: Vec<bool> = (0..flow.cell_count())
+        .map(|k| {
+            let c = flow.cell(k);
+            let mut about = (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j)));
+            flowed.sea[k]
+                && about.any(|(i, j)| flowed.thickness[flow.index(flow.neighbor(c, i, j))] > 1.0)
+        })
+        .collect();
+    let missed = |k: usize| coast[flow.index(flow.locate(at(k)).0)];
+    let (liquid, ice) = (layers.liquid.as_slice(), layers.ice.as_slice());
+    let bare = |k: usize| liquid[k] <= 0.0 && ice[k] <= 0.0 && (sea[k] || missed(k)) && frozen(k);
+    let (of, fresh) = patches(grid, bare);
+    // Each cell's distance from where the ice will end, carried with that place (F280).
+    let mut ends: HashMap<usize, (f64, [f64; 3])> = HashMap::new();
+    let mut front = BinaryHeap::new();
+    let mut taken = 0;
+    for (i, cells) in fresh.iter().enumerate() {
+        // The ice beside the patch by how high its surface stands, and the patch's open sides.
+        let (mut sides, mut tops) = (0u32, 0.0);
+        let mut open = Vec::new();
+        for &k in cells {
+            for q in beside(grid, k) {
+                if was[q] > 0.0 {
+                    sides += 1;
+                    tops += ground.as_slice()[q] as f64;
+                } else if of[q] as usize != i {
+                    let (a, b) = (at(k), at(q));
+                    let end = normalize([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+                    open.push((k, angle_between(a, end) * radius, end));
+                }
+            }
+        }
+        if sides == 0 {
+            continue;
+        }
+        taken += cells.len();
+        if open.is_empty() {
+            // Land that the ice shuts in goes under it to the height that it has beside it.
+            let top = tops / sides as f64;
+            for &k in cells {
+                let h = (top - ground.as_slice()[k] as f64).max(THINNEST);
+                cap.thickness.as_mut_slice()[k] = h as f32;
+            }
+        }
+        for (k, d, end) in open {
+            if ends.get(&k).is_none_or(|&(far, _)| d < far) {
+                ends.insert(k, (d, end));
+                front.push(Front(d, k));
+            }
+        }
+    }
+    let reach = flow.delta() * radius;
+    while let Some(Front(d, k)) = front.pop() {
+        let (far, end) = ends[&k];
+        if d > far {
+            continue;
+        }
+        cap.thickness.as_mut_slice()[k] = (flowed.edge * (d / reach).sqrt()) as f32;
+        let c = grid.cell(k);
+        for (i, j) in (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j))) {
+            let q = grid.index(grid.neighbor(c, i, j));
+            let d = angle_between(at(q), end) * radius;
+            if of[q] == of[k] && ends.get(&q).is_none_or(|&(far, _)| d < far) {
+                ends.insert(q, (d, end));
+                front.push(Front(d, q));
+            }
+        }
+    }
+    grown(layers, cap, &was);
+    taken
+}
+
+/// Settle a cap that has grown from the thickness it `was`, m: the sea gives a working liquid's ice
+/// what it takes, and another ice keeps its volume. The layers hold what the cap does.
+fn grown(layers: &mut LayerSet, cap: &mut Cap, was: &[f32]) {
+    let areas = layers.grid.face_areas();
+    let area = |k: usize| areas[k % areas.len()];
+    let volume = |of: &[f32]| crate::fields::det_sum(of.len(), |k| of[k] as f64 * area(k));
+    let (before, after) = (volume(was), volume(cap.thickness.as_slice()));
+    if before <= 0.0 || after <= before {
+        return;
+    }
+    if cap.from_sea > 0.0 {
+        let whole = 4.0 * std::f64::consts::PI;
+        let liquid = ice_density(cap.ice.species) / cap.ice.volatile.liquid_density;
+        let more = (after - before) * liquid / whole;
+        cap.laid += more;
+        cap.from_sea += more;
+    } else {
+        let kept = (before / after) as f32;
+        let ice = cap.thickness.as_mut_slice();
+        ice.iter_mut().for_each(|h| *h *= kept);
+    }
+    let all = layers.ice.as_mut_slice().iter_mut();
+    for ((all, &now), &then) in all.zip(cap.thickness.as_slice()).zip(was) {
+        *all += now - then;
+    }
+}
+
+/// F485. Give the ice every hollow that it closes off. The sea has one level, and fills whatever
+/// lies below it (F26), whether the open sea comes there or not. In a hollow with ice on all its
+/// shores no sea stands. Until M130 the ice sheet ended there as at a coast, and its glaciers heaped
+/// their rubble in the hollow up to its rim, 1.5 km of it in one on TRAPPIST-1e. The floor of such a
+/// hollow is dry land from here on, for the ice to flow over. It fills again where no ice comes.
+///
+/// `caps` lie as they were last laid, on shores where that ice found land. An ice sheet fills only a
+/// hollow that takes less ice than it holds itself, up to its surface on the shores. So two oceans
+/// that frozen continents part stay oceans.
+pub fn close_off(layers: &mut LayerSet, caps: &[Cap]) -> usize {
+    let taken = caps.iter().find(|cap| cap.from_sea > 0.0);
+    let Some(flowed) = taken.and_then(|cap| cap.flowed.as_ref()) else {
+        return 0;
+    };
+    let (grid, flow) = (layers.grid, flowed.grid);
+    let floor = layers.height();
+    let (areas, flow_areas) = (grid.face_areas(), flow.face_areas());
+    let area = |k: usize| areas[k % areas.len()];
+    // The sheets the ice stands in, on the grid it flowed on, and what each holds.
+    let iced = |k: usize| flowed.thickness[k] > 1.0;
+    let (sheet, sheets) = patches(flow, iced);
+    let held = |&k: &usize| flowed.thickness[k] * flow_areas[k % flow_areas.len()];
+    let holds: Vec<f64> = sheets.iter().map(|s| s.iter().map(held).sum()).collect();
+    let wet = |k: usize| layers.liquid.as_slice()[k] > 0.0;
+    let (sea, seas) = patches(grid, wet);
+    let size = |sea: &[usize]| sea.iter().map(|&k| area(k)).sum::<f64>();
+    let open = (0..seas.len()).max_by(|&a, &b| size(&seas[a]).total_cmp(&size(&seas[b])));
+    let mut dry = Vec::new();
+    for (i, cells) in seas.iter().enumerate().filter(|&(i, _)| Some(i) != open) {
+        // The ice on its shores: how high its surface stands there, and the sheets it is of.
+        let (mut shores, mut tops, mut about) = (0u32, 0.0, Vec::new());
+        let closed = cells.iter().flat_map(|&k| beside(grid, k)).all(|q| {
+            if wet(q) {
+                return sea[q] as usize == i;
+            }
+            let c = flow.index(flow.locate(grid.center(grid.cell(q))).0);
+            if iced(c) {
+                shores += 1;
+                tops += flowed.bed[c] + flowed.thickness[c];
+                if !about.contains(&sheet[c]) {
+                    about.push(sheet[c]);
+                }
+            }
+            iced(c) || flowed.sea[c]
+        });
+        if !closed || shores == 0 {
+            continue;
+        }
+        let top = tops / shores as f64;
+        let room = |&k: &usize| (top - floor.as_slice()[k] as f64).max(0.0) * area(k);
+        let around: f64 = about.iter().map(|&s| holds[s as usize]).sum();
+        if cells.iter().map(room).sum::<f64>() < around {
+            dry.extend_from_slice(cells);
+        }
+    }
+    for &k in &dry {
+        layers.liquid.as_mut_slice()[k] = 0.0;
+    }
+    dry.len()
 }
 
 /// F462. Give the caps their true margins, once climate, ice and sea have settled. `bare` is
@@ -865,7 +1075,8 @@ pub fn outline(layers: &mut LayerSet, bare: &Field<f32>, caps: &mut [Cap], datum
     let volume =
         |t: &[f32]| crate::fields::det_sum(t.len(), |k| t[k] as f64 * areas[k % areas.len()]);
     for cap in caps {
-        if let Some(flowed) = &cap.flowed {
+        // Ice that flowed on the ground's own grid has its margin already.
+        if let Some(flowed) = cap.flowed.as_ref().filter(|f| f.grid != grid) {
             let (land, resolved, ground) = resolved_ground(layers, datum);
             let own: Vec<f32> = ground.iter().zip(&resolved).map(|(g, r)| g - r).collect();
             let mut drawn = ice_on_ground(
@@ -2847,6 +3058,393 @@ pub(crate) mod tests {
         );
         assert_eq!(flat, 0);
         assert!(high > 0);
+    }
+
+    /// F485. A frozen continent with four waters below the sea's level: a hollow far inland, a bay,
+    /// a lake at the ice's edge with one bare shore, and a basin 4 km deep that a narrow ring of ice
+    /// parts from the open sea. The ice has the first alone.
+    #[test]
+    fn ice_has_the_hollows_that_it_closes_off() {
+        let (coarse, fine) = (CubeSphere::new(32), CubeSphere::new(128));
+        let place = |lat: f64, lon: f64| {
+            crate::grid::direction_from_lon_lat(lon.to_radians(), lat.to_radians())
+        };
+        let within = |d: [f64; 3], (lat, lon, reach): (f64, f64, f64)| {
+            angle_between(place(lat, lon), d).to_degrees() < reach
+        };
+        let of = |d: [f64; 3]| lon_lat_from_direction(d).1.to_degrees();
+        let (inland, lake) = ((72.0, 40.0, 5.0), (45.0, 100.0, 4.0));
+        let bay = |d: [f64; 3]| {
+            let (lon, lat) = lon_lat_from_direction(d);
+            (28.0..60.0).contains(&lat.to_degrees()) && (lon.to_degrees() + 60.0).abs() < 5.0
+        };
+        let ground = |d: [f64; 3]| -> f32 {
+            match of(d) {
+                _ if within(d, inland) || within(d, lake) || bay(d) => -300.0,
+                lat if lat > 30.0 || (-60.0..-50.0).contains(&lat) => 400.0,
+                lat if lat < -60.0 => -4_000.0,
+                _ => -3_000.0,
+            }
+        };
+        let mut layers = LayerSet::new(fine);
+        layers.bedrock = Field::from_fn(fine, |_, d| ground(d));
+        layers.liquid = Field::from_fn(fine, |_, d| (-ground(d)).max(0.0));
+        let before = layers.liquid.clone();
+        // Ice 1.5 km thick north of the lake's middle and on the ring, on its own coarser grid.
+        let bed = crate::climate::coarsen(&layers.bedrock, coarse);
+        let dry = Field::from_fn(fine, |_, d| if ground(d) > 0.0 { 1.0f32 } else { 0.0 });
+        let dry = crate::climate::coarsen(&dry, coarse);
+        let n = coarse.cell_count();
+        let sea: Vec<bool> = (0..n).map(|k| dry.as_slice()[k] < 0.5).collect();
+        let cold = |k: usize| {
+            let lat = of(coarse.center(coarse.cell(k)));
+            lat > 45.0 || lat < -45.0
+        };
+        let thickness = (0..n).map(|k| if cold(k) && !sea[k] { 1_500.0 } else { 0.0 });
+        let (graph, _) = crate::presets::preset("Earth").unwrap().to_graph();
+        let cap = Cap {
+            ice: ice_of(&graph, "H2O"),
+            thickness: Field::new(fine),
+            laid: 1.0,
+            from_sea: 1.0,
+            shelf: None,
+            calving_km3_yr: 0.0,
+            shelf_inflow_km3_yr: 0.0,
+            sia: None,
+            flowed: Some(Flowed {
+                grid: coarse,
+                bed: bed.as_slice().iter().map(|&b| b as f64).collect(),
+                sea: sea.clone(),
+                thickness: thickness.collect(),
+                edge: 600.0,
+            }),
+        };
+        let dried = close_off(&mut layers, std::slice::from_ref(&cap));
+        let mut hollow = 0;
+        for k in 0..fine.cell_count() {
+            let d = fine.center(fine.cell(k));
+            let (was, now) = (before.as_slice()[k], layers.liquid.as_slice()[k]);
+            if within(d, inland) {
+                hollow += 1;
+                assert_eq!(now, 0.0, "the hollow at {:?} is wet", lat_lon(fine, k));
+            } else {
+                assert_eq!(now, was, "the water at {:?} has gone", lat_lon(fine, k));
+            }
+        }
+        println!("{dried} cells dried, of {hollow} in the hollow");
+        assert!(dried == hollow && hollow > 20);
+        // Another ice than the sea's own leaves the sea alone.
+        layers.liquid = before.clone();
+        let frost = Cap {
+            from_sea: 0.0,
+            ..cap
+        };
+        assert_eq!(close_off(&mut layers, &[frost]), 0);
+        assert_eq!(layers.liquid.as_slice(), before.as_slice());
+    }
+
+    /// F485. The sea stands 400 m lower than before its water went into the ice, and hilly ground
+    /// that it left lies under the ice. No more of the hills shows on the ice there than over the
+    /// same hills raised out of the old sea's reach, some three fifths of hills this wide. All of
+    /// them did while they were read as level ground at the old sea's height.
+    #[test]
+    fn ice_hides_the_hills_of_ground_the_sea_has_left() {
+        let grid = CubeSphere::new(32);
+        let (graph, _) = crate::presets::preset("Earth").unwrap().to_graph();
+        let water = ice_of(&graph, "H2O");
+        let coarse = CubeSphere::new(CLIMATE_FACE_SIZE);
+        let traps = Traps {
+            by_height: Vec::new(),
+            growth: None,
+            vapour: vec![(water, Field::filled(coarse, 10.0f32))],
+            warmest: vec![Field::filled(coarse, 230.0f32)],
+            rows: None,
+        };
+        let hills = |d: [f64; 3]| 120.0 * (11.0 * d[0]).sin() * (9.0 * d[1] + 1.0).cos();
+        let north = |d: [f64; 3]| lon_lat_from_direction(d).1.to_degrees() > 35.0;
+        // The surface and the ice over the hills, or over hills where their valleys were.
+        let over = |raised: f64, turned: f64| -> (Field<f32>, Field<f32>) {
+            let ground = |d: [f64; 3]| (turned * hills(d) - 200.0 + raised) as f32;
+            let mut layers = LayerSet::new(grid);
+            layers.bedrock = Field::from_fn(grid, |_, d| if north(d) { ground(d) } else { -3e3 });
+            layers.liquid = Field::from_fn(grid, |_, d| if north(d) { 0.0 } else { 2.6e3 });
+            let mean = Field::filled(coarse, 230.0f32);
+            let fine = Fine {
+                warmer: None,
+                facing: None,
+                datum: 0.0,
+                mean_temp: Some(&mean),
+                precip: None,
+                seas: None,
+            };
+            let mut caps = lay(&graph, &mut layers, &traps, &[], Some(&fine));
+            let at = caps
+                .iter()
+                .position(|c| c.ice.species == "H2O")
+                .expect("water");
+            (layers.height(), caps.swap_remove(at).thickness)
+        };
+        // How much of the hills shows on the ice over them, and how thick it is.
+        let shows = |raised: f64| -> (f64, f64) {
+            let ((up, ice), (down, _)) = (over(raised, 1.0), over(raised, -1.0));
+            let deep = (0..grid.cell_count()).filter(|&k| ice.as_slice()[k] > 1_000.0);
+            let (mut on, mut all, mut thick, mut cells) = (0.0, 0.0, 0.0, 0.0);
+            for k in deep {
+                let hill = hills(grid.center(grid.cell(k)));
+                on += 0.5 * (up.as_slice()[k] - down.as_slice()[k]) as f64 * hill;
+                all += hill * hill;
+                thick += ice.as_slice()[k] as f64;
+                cells += 1.0;
+            }
+            (on / all, thick / cells)
+        };
+        let (low, high) = (shows(0.0), shows(600.0));
+        println!(
+            "of hills the sea has left {:.3} shows on {:.0} m of ice, of higher ones {:.3} on {:.0} m",
+            low.0, low.1, high.0, high.1
+        );
+        assert!(
+            (low.0 - high.0).abs() < 0.02 && low.0 < 0.8,
+            "{low:?} {high:?}"
+        );
+        assert!((low.1 / high.1 - 1.0).abs() < 0.1, "{low:?} {high:?}");
+    }
+
+    /// F485. Land has come up from a shallow sea since a polar ice sheet was laid. Two pieces go
+    /// under the ice: a strip along its coast where the year never thaws, as thick as an ice sheet's
+    /// margin is, and a pond that the ice shuts in, as high as the ice about it. So does the near end
+    /// of a spit that was always there, too narrow for the grid the ice flowed on. The spit's far end,
+    /// a strip where it thaws, an island out at sea and land that the ice had left bare all stay so.
+    #[test]
+    fn ice_goes_out_over_new_land_that_never_thaws() {
+        let (grid, flow) = (CubeSphere::new(96), CubeSphere::new(24));
+        let radius = 2.0e6;
+        let degrees = |d: [f64; 3]| {
+            let (lon, lat) = lon_lat_from_direction(d);
+            (lat.to_degrees(), lon.to_degrees())
+        };
+        let sheet = |d: [f64; 3]| degrees(d).0 > 60.0;
+        let round = |lat: f64, lon: f64, reach: f64| {
+            let c = crate::grid::direction_from_lon_lat(lon.to_radians(), lat.to_radians());
+            move |d: [f64; 3]| angle_between(c, d).to_degrees() < reach
+        };
+        let (pond, island) = (round(76.0, 40.0, 4.0), round(20.0, 0.0, 5.0));
+        let strip = |d: [f64; 3], middle: f64| {
+            let (lat, lon) = degrees(d);
+            (46.0..=60.0).contains(&lat) && (lon - middle).abs() < 35.0
+        };
+        let (cold, warm, old) = (0.0, 120.0, -80.0);
+        let spit = |d: [f64; 3]| {
+            let (lat, lon) = degrees(d);
+            (46.0..=60.0).contains(&lat) && lon.abs() > 178.0
+        };
+        let land = |d: [f64; 3]| {
+            let strips = [cold, warm, old].iter().any(|&lon| strip(d, lon));
+            island(d) || pond(d) || spit(d) || strips
+        };
+        let ground = |d: [f64; 3]| match () {
+            _ if land(d) => 5.0f32,
+            _ if sheet(d) => 300.0,
+            _ => -30.0,
+        };
+        let start = || {
+            let mut layers = LayerSet::new(grid);
+            layers.bedrock = Field::from_fn(grid, |_, d| ground(d));
+            layers.liquid = Field::from_fn(grid, |_, d| (-ground(d)).max(0.0));
+            let iced = |d: [f64; 3]| if sheet(d) && !pond(d) { 1_000.0 } else { 0.0 };
+            layers.ice = Field::from_fn(grid, |_, d| iced(d));
+            let (graph, _) = crate::presets::preset("Earth").unwrap().to_graph();
+            let cap = Cap {
+                ice: ice_of(&graph, "H2O"),
+                thickness: layers.ice.clone(),
+                laid: 5.0,
+                from_sea: 5.0,
+                shelf: None,
+                calving_km3_yr: 0.0,
+                shelf_inflow_km3_yr: 0.0,
+                sia: None,
+                flowed: Some(Flowed {
+                    grid: flow,
+                    bed: Vec::new(),
+                    sea: (0..flow.cell_count())
+                        .map(|k| flow.center(flow.cell(k)))
+                        .map(|d| !sheet(d) && !strip(d, old))
+                        .collect(),
+                    thickness: (0..flow.cell_count())
+                        .map(|k| {
+                            if sheet(flow.center(flow.cell(k))) {
+                                1_000.0
+                            } else {
+                                0.0
+                            }
+                        })
+                        .collect(),
+                    edge: 600.0,
+                }),
+            };
+            (layers, cap)
+        };
+        let at = |k: usize| grid.center(grid.cell(k));
+        let sea: Vec<bool> = (0..grid.cell_count())
+            .map(|k| (!sheet(at(k)) || pond(at(k))) && !strip(at(k), old) && !spit(at(k)))
+            .collect();
+        let coarse = CubeSphere::new(CLIMATE_FACE_SIZE);
+        let year = Field::from_fn(coarse, |_, d| {
+            let lon = degrees(d).1;
+            if (80.0..160.0).contains(&lon) {
+                280.0f32
+            } else {
+                272.0
+            }
+        });
+        let (mut layers, mut cap) = start();
+        let taken = advance(&mut layers, &mut cap, (&sea, 0.0), (&year, 0.0065), radius);
+        let (mut covered, mut volume) = (0, 0.0);
+        for k in 0..grid.cell_count() {
+            let (d, h) = (at(k), cap.thickness.as_slice()[k] as f64);
+            assert_eq!(h, layers.ice.as_slice()[k] as f64);
+            let new = !sheet(d) || pond(d);
+            // The flow's cells are 4 degrees wide, so its coast ends within 10 degrees of the ice.
+            let near = spit(d) && degrees(d).0 > 58.5;
+            if near || !spit(d) || degrees(d).0 < 50.0 {
+                let under = !new || pond(d) || strip(d, cold) || near;
+                assert_eq!(h > 0.0, under, "{:?}", degrees(d));
+            }
+            covered += usize::from(new && h > 0.0);
+            volume += if new {
+                h * grid.cell_area(grid.cell(k))
+            } else {
+                0.0
+            };
+            if pond(d) {
+                assert!((h + 5.0 - 1_300.0).abs() < 1.0, "{h}");
+            } else if strip(d, cold) && degrees(d).1.abs() < 3.0 {
+                // Its sides are further off than its front here.
+                let far = (degrees(d).0 - 46.0).to_radians() * radius;
+                let margin = 600.0 * (far / (flow.delta() * radius)).sqrt();
+                let cell = 600.0 * (far / (flow.delta() * radius) + 0.2).sqrt() - margin;
+                assert!((h - margin).abs() < cell + 1.0, "{h} where {margin}");
+            }
+        }
+        let liquid = ice_density("H2O") / cap.ice.volatile.liquid_density;
+        let water = volume * liquid / (4.0 * std::f64::consts::PI);
+        println!("{taken} cells of new land went under {water:.2} m of water's ice");
+        assert!(taken == covered && taken > 150, "{taken} {covered}");
+        assert!(
+            (cap.from_sea - 5.0 - water).abs() < 1e-6,
+            "{}",
+            cap.from_sea
+        );
+        // The same land 400 m under the sea's full level is warmer by as much as it lies lower.
+        let (mut layers, mut cap) = start();
+        let (full, lapse) = (405.0, 0.0065);
+        let taken = advance(&mut layers, &mut cap, (&sea, full), (&year, lapse), radius);
+        assert_eq!(taken, 0);
+    }
+
+    /// F485. Ground that the sea has left is as much warmer as it lies lower. Where the warmest month
+    /// stays a degree under melting at the old sea's height, a coast keeps its ice and ground 400 m
+    /// lower does not.
+    #[test]
+    fn ground_the_sea_has_left_is_warmer_for_the_ice() {
+        let grid = CubeSphere::new(32);
+        let (graph, _) = crate::presets::preset("Earth").unwrap().to_graph();
+        let water = ice_of(&graph, "H2O");
+        let coarse = CubeSphere::new(CLIMATE_FACE_SIZE);
+        let warmest = (water.volatile.t_triple - 1.0) as f32;
+        let traps = Traps {
+            by_height: Vec::new(),
+            growth: None,
+            vapour: vec![(water, Field::filled(coarse, 10.0f32))],
+            warmest: vec![Field::filled(coarse, warmest)],
+            rows: None,
+        };
+        let holds = |height: f32| -> f64 {
+            let north = |d: [f64; 3]| d[2] > 0.6;
+            let mut layers = LayerSet::new(grid);
+            layers.bedrock = Field::from_fn(grid, |_, d| if north(d) { height } else { -3_000.0 });
+            layers.liquid = Field::from_fn(grid, |_, d| if north(d) { 0.0 } else { 2_600.0 });
+            let mean = Field::filled(coarse, warmest - 30.0);
+            let fine = Fine {
+                warmer: None,
+                facing: None,
+                datum: 0.0,
+                mean_temp: Some(&mean),
+                precip: None,
+                seas: None,
+            };
+            let caps = lay(&graph, &mut layers, &traps, &[], Some(&fine));
+            let cap = caps.iter().find(|c| c.ice.species == "H2O");
+            cap.map_or(0.0, |c| c.laid)
+        };
+        let (coast, bared) = (holds(10.0), holds(-390.0));
+        println!(
+            "{coast:.1} m of water in the ice on the old coast, {bared:.1} on ground 400 m lower"
+        );
+        assert!(coast > 10.0 && bared == 0.0, "{coast} {bared}");
+    }
+
+    /// F485. Ice keeps its surface over a trough its glaciers have cut. The sea gives what a working
+    /// liquid's ice takes for it, and another ice keeps its volume.
+    #[test]
+    fn ice_keeps_its_surface_over_what_its_glaciers_cut() {
+        let grid = CubeSphere::new(48);
+        let (graph, _) = crate::presets::preset("Mars").unwrap().to_graph();
+        let iced = |d: [f64; 3]| d[2] > 0.5;
+        let trough = |d: [f64; 3]| d[2] > 0.4 && d[0].abs() < 0.05;
+        for from_sea in [3.0, 0.0] {
+            let mut cap = Cap {
+                ice: ice_of(&graph, "H2O"),
+                thickness: Field::from_fn(grid, |_, d| if iced(d) { 800.0 } else { 0.0 }),
+                laid: 3.0,
+                from_sea,
+                shelf: None,
+                calving_km3_yr: 0.0,
+                shelf_inflow_km3_yr: 0.0,
+                sia: None,
+                flowed: None,
+            };
+            let mut layers = LayerSet::new(grid);
+            // Another ice lies under it.
+            layers.ice = Field::from_fn(grid, |_, d| if iced(d) { 850.0 } else { 0.0 });
+            let cut = Field::from_fn(grid, |_, d| if trough(d) { 1_200.0f32 } else { 0.0 });
+            follow(&mut layers, &mut cap, cut.as_slice());
+            let areas = grid.face_areas();
+            let volume = |of: &dyn Fn(usize) -> f64| -> f64 {
+                let cells = 0..grid.cell_count();
+                cells.map(|k| of(k) * areas[k % areas.len()]).sum()
+            };
+            let ice = cap.thickness.as_slice();
+            let now = volume(&|k| ice[k] as f64);
+            let at = |k: usize| grid.center(grid.cell(k));
+            let was = volume(&|k| if iced(at(k)) { 800.0 } else { 0.0 });
+            let mut deepened = 0;
+            for (k, (&own, &all)) in ice.iter().zip(layers.ice.as_slice()).enumerate() {
+                let here = iced(at(k));
+                assert_eq!(own > 0.0, here);
+                let under = all - own;
+                assert!(
+                    (under - if here { 50.0 } else { 0.0 }).abs() < 1e-3,
+                    "{under}"
+                );
+                if from_sea > 0.0 && here {
+                    let more = if trough(at(k)) { 1_200.0 } else { 0.0 };
+                    deepened += usize::from(more > 0.0);
+                    assert!((own - 800.0 - more).abs() < 1e-3, "{own}");
+                }
+            }
+            if from_sea > 0.0 {
+                let liquid = ice_density("H2O") / cap.ice.volatile.liquid_density;
+                let taken = (now - was) * liquid / (4.0 * std::f64::consts::PI);
+                println!("{deepened} cells of trough under ice took {taken:.2} m from the sea");
+                assert!(deepened > 20 && taken > 1.0);
+                assert!((cap.from_sea - from_sea - taken).abs() < 1e-6 * taken);
+                assert!((cap.laid - 3.0 - taken).abs() < 1e-6 * taken);
+            } else {
+                assert!((now / was - 1.0).abs() < 1e-6, "{now} {was}");
+                assert_eq!((cap.laid, cap.from_sea), (3.0, 0.0));
+            }
+        }
     }
 
     /// F287: an ice cap over an island in a sea 3 km deep stands from the higher of its edge's

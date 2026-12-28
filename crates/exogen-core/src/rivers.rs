@@ -52,34 +52,15 @@ impl Rivers {
         let areas = grid.face_areas();
         let area = |k: usize| areas[k % areas.len()];
         let depth = self.lakes.as_mut_slice();
-        let mut seen = vec![false; depth.len()];
-        let (mut lake, mut gone) = (Vec::new(), 0.0);
-        for first in 0..depth.len() {
-            if seen[first] || depth[first] <= 0.0 {
-                continue;
-            }
-            seen[first] = true;
-            lake.clear();
-            lake.push(first);
-            let mut at = 0;
-            while at < lake.len() {
-                let c = grid.cell(lake[at]);
-                at += 1;
-                for (i, j) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                    let q = grid.index(grid.neighbor(c, i, j));
-                    if !seen[q] && depth[q] > 0.0 {
-                        seen[q] = true;
-                        lake.push(q);
-                    }
-                }
-            }
+        let mut gone = 0.0;
+        for lake in crate::fields::patches(grid, |k| depth[k] > 0.0).1 {
             let iced: f64 = lake
                 .iter()
                 .filter(|&&k| ice[k] > 0.0)
                 .map(|&k| area(k))
                 .sum();
             let whole = iced > 0.5 * lake.iter().map(|&k| area(k)).sum::<f64>();
-            for &k in &lake {
+            for k in lake {
                 if whole || ice[k] > 0.0 {
                     depth[k] = 0.0;
                     gone += area(k);

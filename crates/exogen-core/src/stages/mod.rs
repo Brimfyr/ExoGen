@@ -515,7 +515,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 284;
+pub const FINISH_VERSION: u64 = 285;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -3479,11 +3479,6 @@ pub fn finish(
         slope.as_ref(),
         &climate_state.year,
     );
-    // The caps' ice over the ground's colour, and the climate again over their albedo
-    // (F241).
-    let dry = |&l: &f32| if l > 0.0 { 0.0 } else { 1.0 };
-    let land: Vec<f32> = layers.liquid.as_slice().iter().map(dry).collect();
-    let albedo = caps::over(&albedo, &climate_state.laid, &land);
     let mut hydro = climate_pass::run_hydrology(
         graph,
         (grid, body_radius),
@@ -3492,6 +3487,10 @@ pub fn finish(
         &mut climate_state,
         (&slopes, present),
     );
+    // The caps' ice over the ground's colour (F241), once it lies where it will (F485).
+    let dry = |&l: &f32| if l > 0.0 { 0.0 } else { 1.0 };
+    let land: Vec<f32> = layers.liquid.as_slice().iter().map(dry).collect();
+    let albedo = caps::over(&albedo, &climate_state.laid, &land);
     hillslope.add(hydro.hillslope);
     if std::env::var_os("EXOGEN_DEBUG").is_some() {
         eprintln!(
