@@ -40,6 +40,35 @@ impl Ice {
             .collect()
     }
 
+    /// The snow a volatile's rain falls as (F271, F486), in its frost's colour where that was set
+    /// from a real body's and white as water's where not: fine frosts of water, carbon dioxide,
+    /// ammonia and sulfur dioxide are all bright through the visible (Hapke et al. 1981). In the
+    /// energy balance every volatile's snow reflects as water's does, its air over it (ICE_ALBEDO).
+    pub fn snow_of(volatile: &'static crate::constants::Volatile) -> Self {
+        Self {
+            species: volatile.name,
+            colour: frost_colour(volatile.name).unwrap_or(SNOW_COLOUR),
+            volatile,
+        }
+    }
+
+    /// How dense its snow is against water's (F486): as its ice is against water's, for snow as
+    /// loose. A layer of either as deep hides the ground as well.
+    pub fn snow_against_water(&self) -> f64 {
+        crate::stages::caps::ice_density(self.species) / crate::stages::caps::ice_density("H2O")
+    }
+
+    /// Whether its ice floats on its liquid (F487), as of these volatiles water's alone does.
+    pub fn floats(&self) -> bool {
+        crate::stages::caps::ice_density(self.species) < self.volatile.liquid_density
+    }
+
+    /// Its snow's density, kg/m³, and the mass that hides the ground, kg/m² (F271, F486).
+    pub fn snow_masses(&self) -> (f64, f64) {
+        let against = self.snow_against_water();
+        (SNOW_DENSITY * against, SNOW_COVER_MASS * against)
+    }
+
     /// The ice's albedo in the energy balance: a frost's apart from its colour (F257), water
     /// ice's its colour's mean.
     pub fn albedo(&self) -> f64 {

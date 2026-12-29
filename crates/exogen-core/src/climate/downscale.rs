@@ -139,18 +139,21 @@ impl Downscale {
     /// there as the frost is, at `densities.0`. Each its freeze and melt phases, its peak's
     /// thickness and its peak's phase, a field apiece, and which ice lies (F253): 1 the
     /// land's frost, 2 the sea's ice, 3 the land's snow, its year run on the ground's own
-    /// height over the sea at `sea_level` (F271, F273), 0 none.
+    /// height over the sea at `sea_level` (F271, F273), and none where `open` has a lake that
+    /// no snow lies on (F487); 0 none.
     pub fn seasons(
         &self,
         cryosphere: &Cryosphere,
         mean: &Field<f32>,
         (height, liquid, sea_level): (&Field<f32>, &Field<f32>, f64),
         densities: (f64, f64),
-        rain: Option<&Field<f32>>,
+        (rain, open): (Option<&Field<f32>>, Option<&Field<f32>>),
     ) -> [Field<f32>; 5] {
         let src = mean.grid();
         let warmth = PaddedField::new(&src, mean.as_slice());
         let grid = height.grid();
+        let (snow_density, snow_mass) =
+            (cryosphere.snows()).map_or((SNOW_DENSITY, SNOW_COVER_MASS), |ice| ice.snow_masses());
         let windows: Vec<(Window, f32)> = (0..grid.cell_count())
             .into_par_iter()
             .map(|k| {
@@ -186,10 +189,14 @@ impl Downscale {
                 };
                 // Each cell's own rain over the year, kg/m²/s (F290).
                 let own = rain.map(|r| r.get(c) as f64 / (SECONDS_PER_DAY * 365.25));
-                let snow = cryosphere.snow_over(d, above, self.lapse, own);
-                let snowier = !frosted || snow.peak / SNOW_COVER_MASS > peak / FROST_COVER_MASS;
+                let snow = if open.is_some_and(|lakes| lakes.get(c) > 0.0) {
+                    Window::default()
+                } else {
+                    cryosphere.snow_over(d, above, self.lapse, own)
+                };
+                let snowier = !frosted || snow.peak / snow_mass > peak / FROST_COVER_MASS;
                 if snow.peak > 0.0 && snowier {
-                    let peak = snow.peak / SNOW_DENSITY;
+                    let peak = snow.peak / snow_density;
                     return (Window { peak, ..snow }, 3.0);
                 }
                 if !frosted {

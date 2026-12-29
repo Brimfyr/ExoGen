@@ -325,13 +325,12 @@ fn a_wet_surface_dries_under_an_unsaturated_air() {
         breeze,
         humidity,
         wet: 1.0,
-        marine: 1.0,
-        vapour: 1.0,
+        ..Contact::default()
     };
     // The ground at its air's potential temperature, the surface layer neutral (M63).
     let layer = earth.surface_layer;
     let ground = 288.0 + layer.gravity / layer.heat_capacity * WIND_REFERENCE_HEIGHT;
-    assert_eq!(earth.drying(288.0, ground, &c(1.0, 1.0)), 0.0);
+    assert_eq!(earth.drying(288.0, 288.0, &c(1.0, 1.0)), 0.0);
     let (fifth, half, dry) = (
         earth.drying(288.0, ground, &c(0.8, 1.0)),
         earth.drying(288.0, ground, &c(0.5, 1.0)),
@@ -363,16 +362,14 @@ fn the_ground_exchanges_with_its_air_as_its_stability_lets_it() {
         let c = Contact {
             breeze: 1.0,
             humidity: 0.5,
-            wet: 0.0,
-            marine: 1.0,
-            vapour: 1.0,
+            ..Contact::default()
         };
         // Each site's exchange per kelvin, and its neutral's.
         let sites = |t: f64, c: &Contact| {
             let still = eb.coupling_by(t, 1.0, c);
             let latent = eb.latent_slope(t) * c.breeze;
             [
-                (eb.land_coupling(t, air, c), still),
+                (eb.land_coupling(t, air, c).0, still),
                 (eb.sea_coupling_at(t, air, c), still + latent),
                 (eb.coupling_at(t, air, c), still),
             ]
@@ -5708,7 +5705,7 @@ fn titan_s_methane_rains_by_its_ground_s_sunlight(again: &Again) {
 /// The test world with a sea of ammonia (the user, 2026-11-24): the Earth-like's body and
 /// star, `distance` AU out, under 3 bar of nitrogen holding 3 percent of ammonia's vapour,
 /// its inventory 500 m of ammonia and no water.
-fn ammonia_world(distance: f64) -> ParamGraph {
+pub(crate) fn ammonia_world(distance: f64) -> ParamGraph {
     let mut project = crate::presets::preset("Earth").unwrap();
     let map = |pairs: &[(&str, f64)]| {
         crate::params::Value::Map(pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect())
@@ -5925,6 +5922,583 @@ fn snow_melts_at_its_point() {
     );
 }
 
+/// F486. Snow lies on ground where more of it falls through the year than goes, and nowhere else.
+/// Each ground here has as much falling and as much heat as the case says, so where its snow
+/// must end is known.
+#[test]
+fn snow_lies_where_more_falls_than_goes() {
+    let water = Ice::snow_of(volatile("H2O").unwrap());
+    let orbit = |days: f64, steps: usize, weather: &dyn Fn(usize) -> (f64, f64, f64)| {
+        // At each step what falls, kg/m²/s, the heat at the sea's level, W/m², and what is drawn.
+        let each: Vec<(f64, f64, f64)> = (0..steps).map(weather).collect();
+        SnowYear {
+            fall: vec![each.iter().map(|w| w.0 as f32).collect()],
+            air: vec![vec![250.0; steps]],
+            // 10 W/m² less for each kelvin the air is colder.
+            takes: each
+                .iter()
+                .map(|w| SNOW_AIR_COLDER.map(|c| [(w.1 - 10.0 * c) as f32, w.2 as f32]))
+                .collect(),
+            ice: water,
+            dt: days * SECONDS_PER_DAY / steps as f64,
+            point: 273.16,
+            steps,
+        }
+    };
+    let here = [(0, 1.0)];
+    let year = 365.25;
+    // Air far under freezing, a star that never sets, and 1e-4 kg/m²/s falling, for which 33.4 W/m²
+    // is enough: snow must end where the ground's air is 6.66 K colder, between two levels.
+    for (days, steps) in [(year, 96), (6.1, 96), (6.1, 24)] {
+        let sunny = orbit(days, steps, &|_| (1e-4, 100.0, 0.0));
+        let ends = (0..200)
+            .map(|k| 0.1 * k as f64)
+            .find(|&cold| sunny.lies(&here, cold, None).is_some())
+            .expect("snow on high ground");
+        let deep = sunny.lies(&here, 7.0, None).unwrap();
+        println!(
+            "a year of {days} days in {steps} steps: snow from {ends:.1} K colder, {:.0} kg/m²",
+            deep[0]
+        );
+        assert!((ends - 6.66).abs() < 0.1, "{ends}");
+        assert!(deep.iter().all(|&m| m as f64 == SNOW_MOST_MASS), "{deep:?}");
+        // Twice the rain on the cell itself lets it lie where 66.8 W/m² reach it, and no lower.
+        assert!(sunny.lies(&here, 3.5, Some(2e-4)).is_some());
+        assert!(sunny.lies(&here, 3.1, Some(2e-4)).is_none());
+        // Air so dry that it draws as much as falls leaves none on any height.
+        let dry = orbit(days, steps, &|_| (1e-4, -200.0, 1.01e-4));
+        assert!(dry.lies(&here, 40.0, None).is_none());
+        // Where a tenth of a kilogram a year is left over, a thousand years' lies there, however
+        // short the world's own year.
+        let spare = 0.1 / (year * SECONDS_PER_DAY);
+        let slow = orbit(days, steps, &|_| (1e-4, -200.0, 1e-4 - spare));
+        let lies = slow.lies(&here, 0.0, None).unwrap()[steps - 1] as f64;
+        assert!((lies - 0.1 * SNOW_GATHERS_YR).abs() < 1.5, "{lies}");
+    }
+    // A winter that snows and a summer that melts more than it brought: a winter's fall at its end,
+    // and none by the summer's.
+    let steps = 96;
+    let seasons = orbit(year, steps, &|k| {
+        (1e-5, if k < steps / 2 { -50.0 } else { 50.0 }, 0.0)
+    });
+    let lies = seasons.lies(&here, 0.0, None).unwrap();
+    let fell = 1e-5 * 0.5 * year * SECONDS_PER_DAY;
+    println!(
+        "a winter's snow: {:.1} of {fell:.1} kg/m² at its end",
+        lies[steps / 2 - 1]
+    );
+    assert!((lies[steps / 2 - 1] as f64 / fell - 1.0).abs() < 1e-3);
+    assert_eq!(lies[steps - 1], 0.0);
+}
+
+/// F486. Another volatile's snow: as loose as water's, so that as deep a layer hides the ground,
+/// and as dark as its ground where it melts, at its own point.
+#[test]
+fn another_volatile_s_snow_goes_by_its_own_ice() {
+    let of = |name: &str| Ice::snow_of(volatile(name).unwrap());
+    let (water, methane) = (of("H2O"), of("CH4"));
+    assert_eq!(water.snow_masses(), (SNOW_DENSITY, SNOW_COVER_MASS));
+    assert_eq!((water.colour, of("NH3").colour), (SNOW_COLOUR, SNOW_COLOUR));
+    assert_eq!(methane.colour, CH4_FROST_COLOUR);
+    let (dense, hides) = methane.snow_masses();
+    assert!((dense - 170.8).abs() < 0.1, "{dense}");
+    // As deep a layer of either hides the ground as well.
+    assert!((hides / dense - SNOW_COVER_MASS / SNOW_DENSITY).abs() < 1e-12);
+    // Water's by the ramp of the year's balance, methane's at 3.3 K under its point.
+    for (point, t, share) in [
+        (273.15, 273.15, 0.0),
+        (273.15, 268.15, 0.5),
+        (273.15, 263.15, 1.0),
+        (90.69, 90.69, 0.0),
+        (90.69, 89.03, 0.5),
+        (90.69, 87.0, 1.0),
+    ] {
+        assert!((bright_share(point, t) - share).abs() < 0.01, "{point} {t}");
+    }
+}
+
+/// F487. A wet ground gives its air the vapour that stands over it less what the air holds: none
+/// at the air's dew point, more the warmer it is, and a colder ground takes some back, however
+/// much colder. The sea's law in its two parts comes to the same, and so does what the ground's
+/// step sheds. By the law before it a ground 30 K colder than its air heated it still.
+#[test]
+fn a_wet_ground_and_its_air_are_even_at_the_dew_point() {
+    let preset = |name: &str| crate::presets::preset(name).unwrap().to_graph().0;
+    for (name, graph, air) in [
+        ("Earth", preset("Earth"), 295.0),
+        ("Titan", preset("Titan"), 94.0),
+        ("Ammonia", ammonia_world(1.5), 215.0),
+    ] {
+        let eb = EnergyBalance::from_graph(&graph);
+        let liquid = eb.liquid.expect("a liquid");
+        let wet = Contact {
+            humidity: 0.7,
+            wet: 1.0,
+            ..Contact::default()
+        };
+        let dry = Contact { wet: 0.0, ..wet };
+        let dew = saturation_temperature(liquid, 0.7 * vapour_pressure(liquid, air));
+        // What land at `t` gives air at `a`, W/m², in the two parts the air's step reads.
+        let gives = |eb: &EnergyBalance, t: f64, a: f64, contact: &Contact| {
+            let (coupling, beyond) = eb.land_coupling(t, a, contact);
+            coupling * (t - a) + beyond
+        };
+        let latent = |t: f64| gives(&eb, t, air, &wet) - gives(&eb, t, air, &dry);
+        println!(
+            "{name}: air at {air} K has its dew point at {dew:.2}; ground as warm gives it {:.1} W/m² of latent heat, ground at the dew point {:.1e}, ground 30 K colder {:.1e}",
+            latent(air),
+            latent(dew),
+            latent(air - 30.0)
+        );
+        assert!(latent(dew).abs() < 1e-9 * latent(air), "{name}");
+        assert!(latent(dew + 1.0) > 0.0 && latent(air) > latent(dew + 1.0));
+        for colder in [1.0, 5.0, 15.0, 30.0] {
+            assert!(latent(dew - colder) < 0.0, "{name}, {colder} K colder");
+        }
+        for t in [air - 30.0, dew, air, air + 5.0] {
+            let (sea, bare) = (
+                eb.sea_coupling_at(t, air, &wet),
+                eb.coupling_at(t, air, &wet),
+            );
+            let of_sea = (sea - bare) * (t - air) + eb.drying(air, t, &wet);
+            let off = 1e-9 * latent(air).max(latent(t).abs());
+            assert!((of_sea - latent(t)).abs() < off, "{name} at {t}: {of_sea}");
+            let shed = eb.land_shed(air, wet)(t).0 - eb.ground_radiation(t, air, wet.vapour).0;
+            let given = gives(&eb, t, air, &wet);
+            assert!(
+                (shed - given).abs() < off.max(1e-9),
+                "{name} at {t}: {shed}"
+            );
+        }
+        // Air a little warmer takes less by the slope the air's step reads, the exchange held.
+        let neutral = EnergyBalance {
+            surface_layer: Default::default(),
+            ..eb.clone()
+        };
+        let slope = neutral.land_coupling(air + 1.0, air, &wet).0;
+        let [given, next] = [air, air + 0.01].map(|a| gives(&neutral, air + 1.0, a, &wet));
+        let found = (given - next) / 0.01;
+        assert!(
+            (found / slope - 1.0).abs() < 0.01,
+            "{name}: {slope} {found}"
+        );
+    }
+}
+
+/// F487. A year over ground wet with ammonia under a bar of nitrogen. Its vapour thickens with
+/// warmth ten times as fast as water's does on Earth. However dry its air, that is never warmer
+/// than air whose dew point is its warmest ground. By the law before it each of these ran away
+/// without end, and a whole world of the kind stopped the program.
+#[test]
+fn an_ammonia_world_s_air_keeps_to_its_ground() {
+    let mut graph = ammonia_world(1.5);
+    graph.set("atmosphere.surface_pressure", 101_325.0).unwrap();
+    let mut eb = EnergyBalance::from_graph(&graph);
+    eb.rows = true;
+    let liquid = eb.liquid.unwrap();
+    let climate = eb.solve(CubeSphere::new(CLIMATE_FACE_SIZE));
+    let ground = Ground::from_graph(&graph);
+    for (breeze, humidity) in [(1.0, 0.7), (1.0, 0.3), (2.0, 0.5)] {
+        let contact = Contact {
+            breeze,
+            humidity,
+            wet: 1.0,
+            ..Contact::default()
+        };
+        let coupling = Coupling {
+            layout: (CYCLE_LATITUDES, 1),
+            contacts: vec![contact; CYCLE_LATITUDES],
+            snowfall: Vec::new(),
+            falling: Vec::new(),
+            steps: 0,
+            currents: None,
+            wind: Vec::new(),
+            wind_steps: 0,
+            clouds: None,
+            warm: Vec::new(),
+        };
+        let cycle = eb.cycle_with(&climate, &ground, None, None, Some(&coupling));
+        let highest = |v: &mut dyn Iterator<Item = f64>| v.fold(f64::MIN, f64::max);
+        let warmest = highest(&mut cycle.surfaces[0].iter().map(|&t| t as f64));
+        let air = highest(&mut cycle.air[0].iter().copied());
+        let most = saturation_temperature(liquid, vapour_pressure(liquid, warmest) / humidity);
+        println!(
+            "wind {breeze} times the stated and air {humidity} saturated: its warmest air {air:.1} K over ground of {warmest:.1} K at most, whose dew point it is at {most:.1}"
+        );
+        assert!(cycle.air[0].iter().all(|a| a.is_finite() && *a > 100.0));
+        assert!(air > warmest && air < most, "{air} {warmest} {most}");
+    }
+}
+
+/// F487. Snow in freezing dry air gives it vapour, until the ground it covers gives as much as
+/// falls, and the sunlight pays for it, over however many steps the year is run. Open lakes bear
+/// none: ammonia's ice sinks in them, and water's floats.
+#[test]
+fn snow_in_dry_air_covers_what_its_air_leaves_it() {
+    use super::cycle::Place;
+    let run = |graph: &ParamGraph, sun: f64, fall: f64, lakes: f64, snowy: f64, steps: usize| {
+        let eb = EnergyBalance::from_graph(graph);
+        let snow = eb.snow.expect("snow");
+        let contact = Contact {
+            humidity: 0.5,
+            lakes,
+            ..Contact::default()
+        };
+        let place = Place {
+            lat: 0.0,
+            lon: 0.0,
+            weight: 1.0,
+            steady: snow.point - 20.0,
+            albedo: 0.5,
+            sea_albedo: 0.06,
+            snow: snowy,
+            sea: 0.0,
+            cap: 0.0,
+            cap_mass: 0.0,
+            contact,
+            bears: snow.bears(lakes),
+        };
+        let layout = Layout {
+            places: vec![place],
+            links: vec![Vec::new()],
+            n_lon: 1,
+            snowfall: vec![vec![fall as f32; steps]],
+            falling: vec![vec![fall as f32; steps]],
+            currents: None,
+            wind: Vec::new(),
+            decks: vec![Vec::new()],
+            modes: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+        };
+        let ground = Ground::from_graph(graph);
+        let column = Column::new(&ground, eb.year / 365.0, eb.year);
+        let light = |_: usize, _: &Place| Sun::at(sun, 0.5);
+        let timing = (steps, eb.year / steps as f64, 0);
+        let year = eb.lockstep(
+            &ground,
+            &column,
+            &layout,
+            timing,
+            light,
+            None,
+            (0, None, 60),
+        );
+        let r = &year.runs[0];
+        (eb, (r.t[0], year.air[steps - 1], r.snow, r.albedo), contact)
+    };
+    let earth = crate::presets::preset("Earth").unwrap().to_graph().0;
+    let ammonia = ammonia_world(1.5);
+    // Snow no brighter than its ground, which no warmth of its own making can melt away.
+    for (graph, sun, falls) in [
+        (&earth, 300.0, [5e-7, 2e-6]),
+        (&ammonia, 100.0, [5e-6, 2e-5]),
+    ] {
+        for (fall, steps) in [(falls[0], 96), (falls[1], 96), (falls[1], 24)] {
+            let (eb, (t, a, lies, albedo), contact) = run(graph, sun, fall, 0.0, 0.5, steps);
+            let snow = eb.snow.unwrap();
+            let volatile = snow.ice.volatile;
+            let exchange = eb.surface_layer.exchange(t, a, SURFACE_WIND_SPEED);
+            let draws = eb.evaporation
+                * exchange
+                * (vapour_pressure(volatile, t) - 0.5 * vapour_pressure(volatile, a));
+            let covers = 1.0 - (-lies / snow.hides).exp();
+            let kept = eb.ground_sun((sun, 0.5), (a, 1.0), albedo) + eb.heat_flux;
+            let paid = volatile.l_sub * fall;
+            let spends =
+                eb.ground_radiation(t, a, 1.0).0 + eb.coupling_at(t, a, &contact) * (t - a) + paid;
+            println!(
+                "{} in {steps} steps: {lies:.2} kg/m² covers {covers:.3} of ground at {t:.1} K under air at {a:.1}; it gives {:.3e} kg/m²/s of the {fall:.1e} that falls; the ground keeps {kept:.2} W/m² and spends {spends:.2}, {paid:.2} of it on the snow",
+                volatile.name,
+                covers * draws
+            );
+            assert!(t < snow.point && covers > 0.1 && covers < 0.95, "{covers}");
+            assert!(
+                (covers * draws / fall - 1.0).abs() < 0.01,
+                "{covers} {draws}"
+            );
+            assert!((spends / kept - 1.0).abs() < 0.01, "{spends} {kept}");
+        }
+    }
+    // Bright snow on ammonia's land, and with half of it lakes, and all.
+    let of = |lakes: f64| run(&ammonia, 100.0, 1e-5, lakes, ICE_ALBEDO, 96);
+    let (eb, half, _) = of(0.5);
+    let bright = (half.3 - 0.5) / (eb.snow_albedo((0.5, ICE_ALBEDO), half.2, half.0) - 0.5);
+    println!(
+        "half lakes: {:.2} kg/m², {bright:.3} of what the snow would brighten its ground by",
+        half.2
+    );
+    assert!(
+        (bright - 0.5).abs() < 0.02 && half.2 > 1.0,
+        "{bright} {half:?}"
+    );
+    let (_, whole, _) = of(1.0);
+    assert!(whole.2 == 0.0 && whole.3 == 0.5, "{whole:?}");
+    // Water's lakes freeze over and bear it as the land does.
+    let of = |lakes: f64| run(&earth, 300.0, 2e-6, lakes, 0.5, 96).1;
+    assert_eq!(of(1.0), of(0.0));
+}
+/// F487. Of the volatiles ExoGen knows water's ice alone floats on its liquid, so that no other's
+/// lakes freeze over and bear snow.
+#[test]
+fn only_water_s_ice_floats() {
+    for v in &crate::constants::VOLATILES {
+        let snow = LandSnow::new(v, v.t_triple);
+        let floats = v.name == "H2O";
+        assert_eq!(snow.ice.floats(), floats, "{}", v.name);
+        let bears = [0.0, 0.25, 1.0].map(|lakes| snow.bears(lakes));
+        let open = if floats { [1.0; 3] } else { [1.0, 0.75, 0.0] };
+        assert_eq!(bears, open, "{}", v.name);
+    }
+}
+
+/// F486. What snow takes, by the world's own balance: TRAPPIST-1e's, on ground beside its star at
+/// noon. In air at -2 °C, 1.8 km up, the star melts more than any rain there brings. By night in
+/// the same air nothing melts, nor under the star 5 km up, and mild air melts snow by night too,
+/// but less.
+#[test]
+#[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
+fn a_star_that_never_sets_melts_snow_in_freezing_air() {
+    use super::cycle::Place;
+    let world = locked_ocean_world();
+    let eb = EnergyBalance::from_graph(&world);
+    let lapse = world.f64("climate.lapse_rate");
+    let LandSnow { ice, point, .. } = eb.snow.expect("water's snow");
+    assert!(ice.species == "H2O" && point == ice.volatile.t_triple);
+    let place = Place {
+        lat: 0.0,
+        lon: 0.0,
+        weight: 1.0,
+        steady: 283.0,
+        albedo: 0.2,
+        sea_albedo: 0.06,
+        snow: 0.2 + eb.brightening * (ICE_ALBEDO - 0.2),
+        sea: 0.0,
+        cap: 0.0,
+        cap_mass: 0.0,
+        contact: Contact {
+            humidity: 0.7,
+            ..Contact::default()
+        },
+        bears: 1.0,
+    };
+    let layout = Layout {
+        places: vec![place],
+        links: vec![Vec::new()],
+        n_lon: 1,
+        snowfall: vec![vec![0.0]],
+        falling: vec![vec![0.0]],
+        currents: None,
+        wind: Vec::new(),
+        decks: vec![Vec::new()],
+        modes: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+    };
+    let takes = |air: f64, sun: f64| {
+        let light = |_: usize, _: &Place| Sun::at(sun, if sun > 0.0 { 1.0 } else { 0.0 });
+        let all = eb.snow_takes(&layout, &[air], light, 1);
+        assert_eq!(all.len(), 1);
+        all[0]
+    };
+    // The heat at a height, read between the levels.
+    let at = |of: &SnowTakes, above: f64, i: usize| {
+        let cold = lapse * above;
+        let j = (0..SNOW_LEVELS - 2)
+            .take_while(|&j| cold > SNOW_AIR_COLDER[j + 1])
+            .count();
+        let x = (cold - SNOW_AIR_COLDER[j]) / (SNOW_AIR_COLDER[j + 1] - SNOW_AIR_COLDER[j]);
+        of[j][i] as f64 + x * (of[j + 1][i] - of[j][i]) as f64
+    };
+    let high = (283.0 - point + 2.0) / lapse;
+    let (day, night) = (takes(283.0, 900.0), takes(283.0, 0.0));
+    let melts = |heat: f64| heat.max(0.0) / ice.volatile.l_fus * SECONDS_PER_DAY;
+    println!(
+        "{high:.0} m up in air at -2 °C the star melts {:.0} kg/m² a day ({:.0} W/m²); by night {:.0} W/m²; 5 km up {:.0} W/m²; at the sea's level by night {:.0}",
+        melts(at(&day, high, 0)),
+        at(&day, high, 0),
+        at(&night, high, 0),
+        at(&day, 5_000.0, 0),
+        at(&night, 0.0, 0)
+    );
+    assert!(melts(at(&day, high, 0)) > 15.0);
+    assert!(at(&night, high, 0) < 0.0 && at(&day, 5_000.0, 0) < 0.0);
+    assert!(at(&night, 0.0, 0) > 0.0 && at(&night, 0.0, 0) < at(&day, 0.0, 0));
+    // The colder the air, the less heat it brings. Snow at its melting point gives colder air more
+    // vapour, and snow that is itself the colder gives it less.
+    for of in [&day, &night] {
+        for j in 1..SNOW_LEVELS {
+            assert!(of[j][0] < of[j - 1][0], "{of:?}");
+            assert!(
+                of[j][1] >= 0.0 && (of[j - 1][0] > 0.0 || of[j][1] <= of[j - 1][1]),
+                "{of:?}"
+            );
+        }
+    }
+    // Reading between the levels is within 10 W/m² of working it out there, half a kelvin of air.
+    for colder in [2.0, 6.0, 10.0, 14.0, 20.0, 40.0] {
+        let there = takes(283.0 - colder, 900.0)[0][0] as f64;
+        let read = at(&day, colder / lapse, 0);
+        println!("{colder} K colder: {there:.1} W/m², read as {read:.1}");
+        assert!((there - read).abs() < 10.0, "{colder}: {there} {read}");
+    }
+}
+
+/// F486. A world locked to its star, with a continent under it and one opposite. The user saw snow
+/// on such a plateau in the middle of TRAPPIST-1e's day, 1.6 km up, on ground at 11 °C. Under the
+/// star snow may lie on high mountains alone. In the dark whatever falls stays, at the sea's level
+/// too.
+#[test]
+#[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
+fn a_locked_world_s_snow_lies_high_up_or_in_the_dark() {
+    let world = locked_ocean_world();
+    let grid = CubeSphere::new(CLIMATE_FACE_SIZE);
+    let share = Field::from_fn(grid, |_, d| if d[0].abs() > 0.8 { 0.0f32 } else { 1.0 });
+    let (cycle, _) = water_over(&world, &share);
+    let cryosphere = cycle.cryosphere.as_ref().expect("a cryosphere");
+    let lapse = world.f64("climate.lapse_rate");
+    let lies = |lon: f64, lat: f64, above: f64, rain: Option<f64>| {
+        let d = direction_from_lon_lat(lon.to_radians(), lat.to_radians());
+        cryosphere.snow_over(d, above, lapse, rain).peak
+    };
+    // How low snow comes under the star, along its equator and off it.
+    let mut lowest = f64::INFINITY;
+    for lon in [-30.0, -15.0, 0.0, 15.0, 30.0] {
+        for lat in [-20.0, 0.0, 20.0] {
+            let line = (0..60)
+                .map(|k| 200.0 * k as f64)
+                .find(|&h| lies(lon, lat, h, None) > 0.0);
+            println!("{lat:3} N {lon:3} E: snow from {line:?} m up");
+            lowest = lowest.min(line.unwrap_or(f64::INFINITY));
+        }
+    }
+    // Next to nothing falls opposite the star on this world, so give it 5 kg/m² a year.
+    let little = Some(5.0 / (365.25 * SECONDS_PER_DAY));
+    let dark = lies(180.0, 0.0, 0.0, little);
+    assert_eq!(lies(0.0, 0.0, 0.0, little), 0.0);
+    println!(
+        "under the star snow lies from {lowest:.0} m up; opposite {dark:.0} kg/m² at the sea's level"
+    );
+    assert!(lowest > 2_000.0 && lowest < 9_000.0, "{lowest}");
+    assert!(dark > 0.5 * SNOW_MOST_MASS, "{dark}");
+}
+
+/// The share of the body whose land lies under snow at some time of its year: by the climate's own
+/// places, by the maps' law at each place's height, by both, and by one of the two alone.
+fn snow_by_climate_and_maps(
+    cycle: &Cycle,
+    rain: &crate::moisture::Moisture,
+    lapse: f64,
+) -> [f64; 4] {
+    let cryosphere = cycle.cryosphere.as_ref().expect("a cryosphere");
+    let snow = LandSnow::new(cryosphere.snows().expect("snow").volatile, 0.0);
+    let hides = snow.hides * std::f64::consts::LN_2;
+    let steps = cycle.masses[2].len() / cycle.sites.len();
+    let mut areas = [0.0; 4];
+    for (p, site) in cycle.sites.iter().enumerate() {
+        let year = &cycle.masses[2][p * steps..(p + 1) * steps];
+        let climate = year.iter().any(|&m| m as f64 > hides);
+        let d = direction_from_lon_lat(site.lon, site.lat);
+        let own = Some(rain.precipitation[p]);
+        let maps = cryosphere.snow_over(d, rain.heights[p], lapse, own).peak > hides;
+        let lies = [climate, maps, climate && maps, climate != maps];
+        let land = 0.5 * site.weight * rain.land[p] * snow.bears(rain.lakes[p]);
+        for (area, _) in areas.iter_mut().zip(lies).filter(|(_, lies)| *lies) {
+            *area += land;
+        }
+    }
+    areas
+}
+
+/// F487. The snow that cools a world's climate is the snow its maps show, and it fell from the
+/// same year's rain: here on an Earth-sized world with a sea of ammonia, under 3 bar of nitrogen.
+/// The climate's own snow never went into the air until M131, and a world without water ran one
+/// year only, under the rain of a year run dry, three times its own. Its sea and its lakes stay
+/// open, for ammonia's ice sinks in them.
+#[test]
+#[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
+fn a_cold_world_s_climate_and_its_maps_hold_the_same_snow() {
+    use crate::stages::{coupled_year, loop_rivers};
+    let graph = ammonia_world(1.7);
+    assert_eq!(graph.str("volatiles.working_liquid"), "ammonia");
+    let radius = graph.f64("body.radius");
+    let grid = CubeSphere::new(32);
+    let mut layers = crate::fields::LayerSet::new(grid);
+    // Low land beside a basin its ammonia nearly fills, so that every place stands near the
+    // level its climate runs at.
+    layers.bedrock = Field::from_fn(grid, |_, d| if d[0] > 0.1 { 50.0 } else { -950.0 });
+    let (level, sea) = crate::stages::hydrosphere_fill(&graph, &mut layers, 0.0);
+    let year = coupled_year(&graph, (grid, radius), &layers, level, false, true).unwrap();
+    let (cycle, coupling) = (&year.cycle, year.coupling.as_ref().unwrap());
+    // The rain its settled year brings, over the same ground.
+    let above = Field::from_fn(grid, |c, _| (layers.bedrock.get(c) - level as f32).max(0.0));
+    let coarse = year.climate.temperature.grid();
+    let heights = loop_rivers::place_heights(cycle, &above, coarse);
+    let air = year.water_air.as_ref().unwrap();
+    let drains = loop_rivers::drains_of(&graph, (grid, radius), air, &layers, cycle, level);
+    let rain = cycle.moisture_over(air, &heights, Some(&drains)).unwrap();
+    let earth_year = 365.25 * SECONDS_PER_DAY;
+    let steps = coupling.steps;
+    let over = |of: &dyn Fn(usize) -> f64| -> f64 {
+        let sites = cycle.sites.iter().enumerate();
+        sites
+            .map(|(p, s)| 0.5 * s.weight * of(p) * earth_year)
+            .sum()
+    };
+    let under = over(&|p| {
+        let falls = &coupling.falling[p * steps..(p + 1) * steps];
+        falls.iter().map(|&f| f as f64).sum::<f64>() / steps as f64
+    });
+    let own = over(&|p| rain.precipitation[p]);
+    let lapse = graph.f64("climate.lapse_rate");
+    let [by_climate, by_maps, both, one] = snow_by_climate_and_maps(cycle, &rain, lapse);
+    println!(
+        "a sea over {sea:.2} of it, its mean {:.1} K; it ran under {under:.1} kg/m² of rain a year and brings {own:.1}; snow lies over {by_climate:.3} of it by its climate, {by_maps:.3} by its maps, {both:.3} by both and {one:.3} by one alone",
+        cycle.surface_mean()
+    );
+    // As much of its rain falls as snow by the maps' law as by its climate's.
+    let cryosphere = cycle.cryosphere.as_ref().unwrap();
+    let maps = cryosphere.snow_year.as_ref().unwrap();
+    let share = |t: f32| {
+        let over = (t as f64 - maps.point - RAIN_SNOW_OFFSET) / RAIN_SNOW_WIDTH;
+        1.0 / (1.0 + over.clamp(-50.0, 50.0).exp())
+    };
+    let by_maps = over(&|p| {
+        let falls = maps.fall[p].iter().zip(&maps.air[p]);
+        falls.map(|(&f, &t)| f as f64 * share(t)).sum::<f64>() / steps as f64
+    });
+    let by_climate = over(&|p| {
+        let falls = &coupling.snowfall[p * steps..(p + 1) * steps];
+        falls.iter().map(|&f| f as f64).sum::<f64>() / steps as f64
+    });
+    println!(
+        "of its rain {by_climate:.1} kg/m² a year falls as snow by its climate and {by_maps:.1} by its maps"
+    );
+    // On the finer ground, half of it lakes.
+    let lakes = Field::from_fn(grid, |_, d| if d[1] > 0.0 { 10.0f32 } else { 0.0 });
+    let downscale = Downscale::from_graph(&graph);
+    let ground = (&layers.bedrock, &layers.liquid, level);
+    let kinds = |open: Option<&Field<f32>>| {
+        let of = (None, open);
+        let [.., kind] = downscale.seasons(cryosphere, &cycle.mean, ground, (1.0, 917.0), of);
+        let snowy = |k: usize| kind.as_slice()[k] == 3.0;
+        let count = |wet: bool| {
+            let there = (0..grid.cell_count()).filter(|&k| (lakes.as_slice()[k] > 0.0) == wet);
+            there.filter(|&k| snowy(k)).count()
+        };
+        let sea = (0..grid.cell_count()).filter(|&k| layers.liquid.as_slice()[k] > 0.0);
+        (count(true), count(false), sea.filter(|&k| snowy(k)).count())
+    };
+    let (dry, open) = (kinds(None), kinds(Some(&lakes)));
+    println!(
+        "cells under snow on one half, on the other and on the sea: {dry:?}, and where the first half is lakes {open:?}"
+    );
+    assert!((under / own - 1.0).abs() < 0.2, "{under} {own}");
+    assert!(
+        (by_maps / by_climate - 1.0).abs() < 0.1,
+        "{by_maps} {by_climate}"
+    );
+    assert!(both > 0.1 && one < 0.15 * both, "{both} {one}");
+    assert!(dry.0 > 0 && dry.1 > 0 && dry.2 == 0, "{dry:?}");
+    assert_eq!(open, (0, dry.1, 0));
+}
+
 /// F271: the Earth-like's year at its own wind lays snow on its northern land through its
 /// winter and melts it through its summer: Earth's northern snow covers some 47 million
 /// km² in January, nearly half of its land, and some 2 million in August (Robinson et al.
@@ -5962,6 +6536,14 @@ fn the_earth_like_s_snow_comes_and_goes(again: &Again) {
         .fold(0.0f64, f64::max);
     println!("the land's runoff at most {most_shed:.3} of its precipitation");
     assert!(most_shed <= 1.02, "{most_shed}");
+    // F487: the snow of its climate is the snow of its maps.
+    let earth = crate::presets::preset("Earth").unwrap().to_graph().0;
+    let lapse = earth.f64("climate.lapse_rate");
+    let [by_climate, by_maps, both, one] = snow_by_climate_and_maps(year, water, lapse);
+    println!(
+        "snow lies over {by_climate:.3} of it by its climate, {by_maps:.3} by its maps, {both:.3} by both and {one:.3} by one alone"
+    );
+    assert!(both > 0.05 && one < 0.15 * both, "{both} {one}");
 }
 
 /// F268: the locked ocean world's water falls under its star, where its air converges,

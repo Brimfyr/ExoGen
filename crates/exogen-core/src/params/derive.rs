@@ -655,6 +655,56 @@ pub mod physics {
         1.0 / (1.0 / v.t_triple - (v.r_specific / l) * (p / v.p_triple).ln())
     }
 
+    /// The temperature at which a volatile's rain freezes in air that holds `gases`, each at its
+    /// pressure, Pa (F486), K; none where it never does.
+    ///
+    /// Its liquid takes up gases that mix with it. A solid in balance with a liquid that is the
+    /// share x of it stands at ln x = (L / R) (1 / Tm - 1 / T), an ideal solution's, and what is
+    /// dissolved, 1 - x, stands under DISSOLVED_ACTIVITY times that share of its own saturation
+    /// pressure. That pressure rises from nothing at the melting point, comes to a most and falls
+    /// again. Under more than the most the liquid takes up gas as it cools, for ever, and never
+    /// freezes: so methane does on Titan, under 1.5 bar of nitrogen (Engle et al. 2024, by
+    /// experiment).
+    pub fn freezing_point(v: &Volatile, gases: &[(&Volatile, f64)]) -> Option<f64> {
+        let mixes = |name: &str| MIXING_VOLATILES.contains(&name);
+        let taken = gases
+            .iter()
+            .filter(|(g, p)| *p > 0.0 && g.name != v.name && mixes(g.name) && mixes(v.name))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some(&(gas, pressure)) = taken else {
+            return Some(v.t_triple);
+        };
+        let under = |t: f64| {
+            let x = ((v.l_fus / v.r_specific) * (1.0 / v.t_triple - 1.0 / t)).exp();
+            (1.0 - x) * DISSOLVED_ACTIVITY * vapour_pressure(gas, t)
+        };
+        // Down from the melting point in small steps to the first where it stands under as much.
+        const STEPS: usize = 400;
+        let at = |k: usize| v.t_triple * (1.0 - 0.5 * k as f64 / STEPS as f64);
+        let k = (1..=STEPS).find(|&k| under(at(k)) >= pressure)?;
+        let (mut lo, mut hi) = (at(k), at(k - 1));
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if under(mid) >= pressure {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(0.5 * (lo + hi))
+    }
+
+    /// The gases of an air of this `composition`, by volume, each at its share of `pressure`, Pa.
+    pub fn partial_pressures(
+        composition: &std::collections::BTreeMap<String, f64>,
+        pressure: f64,
+    ) -> Vec<(&'static Volatile, f64)> {
+        let whole = composition.values().sum::<f64>().max(1e-300);
+        (composition.iter())
+            .filter_map(|(name, share)| Some((volatile(name)?, pressure * share / whole)))
+            .collect()
+    }
+
     /// Phase state code of a species with a condensed inventory at surface conditions.
     pub fn phase_state(v: &Volatile, t: f64, p_total: f64, has_inventory: bool) -> f64 {
         if !has_inventory {
@@ -4212,6 +4262,37 @@ mod tests {
         assert!((earth - 291.6).abs() < 4.0, "Earth {earth}");
         assert!((mars - 213.0).abs() < 6.0, "Mars {mars}");
         assert!((titan - 93.7).abs() < 4.0, "Titan {titan}");
+    }
+
+    /// F486. Methane's rain under the air it falls through: at its melting point with no nitrogen
+    /// in it, colder the more there is, and never under Titan's, as Engle et al. (2024) found
+    /// liquid of over 0.8 methane never to freeze under 1.5 bar. Water and ammonia, which take up
+    /// next to none of their air, freeze at their melting points under any.
+    #[test]
+    fn methane_never_freezes_under_a_thick_nitrogen_air() {
+        let of = |name: &str| volatile(name).unwrap();
+        let under = |liquid: &str, gas: &str, p: f64| freezing_point(of(liquid), &[(of(gas), p)]);
+        assert_eq!(freezing_point(of("CH4"), &[]), Some(90.69));
+        assert_eq!(under("CH4", "CO2", 1e5), Some(90.69));
+        for liquid in ["H2O", "NH3", "CO2", "SO2"] {
+            assert_eq!(under(liquid, "N2", 1.5e5), Some(of(liquid).t_triple));
+        }
+        assert_eq!(under("CH4", "N2", 1.4e5), None);
+        let mut last = 90.69;
+        for p in [1e2, 1e3, 1e4, 2e4, 3e4] {
+            let t = under("CH4", "N2", p).expect("a thin air lets it freeze");
+            println!("methane under {p:.0} Pa of nitrogen freezes at {t:.2} K");
+            assert!(t < last && t > 80.0, "{t} {last}");
+            last = t;
+        }
+        assert!((last - 85.5).abs() < 1.0, "{last}");
+        // An air of several gases: Titan's.
+        let titan =
+            std::collections::BTreeMap::from([("N2".to_string(), 0.95), ("CH4".to_string(), 0.05)]);
+        assert_eq!(
+            freezing_point(of("CH4"), &partial_pressures(&titan, 1.467e5)),
+            None
+        );
     }
 
     #[test]

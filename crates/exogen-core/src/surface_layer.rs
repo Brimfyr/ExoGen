@@ -55,6 +55,21 @@ impl SurfaceLayer {
         }
         over_neutral(self.richardson(ground, air, wind))
     }
+
+    /// The air RAIN_SNOW_HEIGHT m over a ground at `ground` K, K, under air at `air` K at the
+    /// wind's reference height and a wind of `wind` m/s (F487): on the way from the one to the
+    /// other that the same profiles give, in potential temperature. The stiller the air and the
+    /// colder the ground under it, the nearer to the ground's. The air's own where the body's
+    /// gravity or its air's heat capacity is not known.
+    pub fn near_ground(&self, ground: f64, air: f64, wind: f64) -> f64 {
+        if self.gravity <= 0.0 || self.heat_capacity <= 0.0 {
+            return air;
+        }
+        let dry = self.gravity / self.heat_capacity;
+        let lift = air - ground + dry * WIND_REFERENCE_HEIGHT;
+        let way = way_up(self.richardson(ground, air, wind));
+        ground + way * lift - dry * RAIN_SNOW_HEIGHT
+    }
 }
 
 /// The integrated profile functions psi_M and psi_H at zeta = z / L (Paulson 1970): the Dyer
@@ -83,11 +98,21 @@ pub fn at_zeta(zeta: f64) -> (f64, f64) {
     (zeta * h / (m * m), log * log / (m * h))
 }
 
-/// The table of `at_zeta` over zeta, from the most unstable to the most stable,
-/// SURFACE_LAYER_STEPS to a decade of |zeta| from SURFACE_LAYER_ZETA's least to its most
-/// either side of neutral.
-fn table() -> &'static [(f64, f64)] {
-    static TABLE: OnceLock<Vec<(f64, f64)>> = OnceLock::new();
+/// How far the air RAIN_SNOW_HEIGHT m up stands from its ground toward the air at the wind's
+/// reference height, in potential temperature, at that height's zeta = z / L (F487).
+pub fn way_at_zeta(zeta: f64) -> f64 {
+    let log = VON_KARMAN / AIR_EXCHANGE_COEFFICIENT.sqrt();
+    let from = profiles(zeta * (-log).exp()).1;
+    let part = RAIN_SNOW_HEIGHT / WIND_REFERENCE_HEIGHT;
+    let up_to = |share: f64| log + share.ln() - profiles(zeta * share).1 + from;
+    up_to(part) / up_to(1.0)
+}
+
+/// The table of `at_zeta` and `way_at_zeta` over zeta, from the most unstable to the most
+/// stable, SURFACE_LAYER_STEPS to a decade of |zeta| from SURFACE_LAYER_ZETA's least to its
+/// most either side of neutral: the Richardson number, the exchange and the way.
+fn table() -> &'static [(f64, f64, f64)] {
+    static TABLE: OnceLock<Vec<(f64, f64, f64)>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let (least, unstable, stable) = SURFACE_LAYER_ZETA;
         let side = |most: f64| {
@@ -99,18 +124,35 @@ fn table() -> &'static [(f64, f64)] {
         zetas.reverse();
         zetas.push(0.0);
         zetas.extend(side(stable));
-        zetas.into_iter().map(at_zeta).collect()
+        let row = |zeta: f64| {
+            let (ri, exchange) = at_zeta(zeta);
+            (ri, exchange, way_at_zeta(zeta))
+        };
+        zetas.into_iter().map(row).collect()
     })
+}
+
+/// The table's entries about the bulk Richardson number `ri`, and how far it stands from the one
+/// to the other; past its ends its last.
+fn about(ri: f64) -> ([(f64, f64, f64); 2], f64) {
+    let t = table();
+    let i = t.partition_point(|e| e.0 < ri).clamp(1, t.len() - 1);
+    let (a, b) = (t[i - 1], t[i]);
+    ([a, b], ((ri - a.0) / (b.0 - a.0)).clamp(0.0, 1.0))
+}
+
+/// How far the air RAIN_SNOW_HEIGHT m up stands from its ground toward the air at the wind's
+/// reference height at the bulk Richardson number `ri` (F487).
+pub fn way_up(ri: f64) -> f64 {
+    let ([a, b], s) = about(ri);
+    a.2 + s * (b.2 - a.2)
 }
 
 /// The exchange of heat and vapour over its neutral at the bulk Richardson number `ri`, read
 /// between the table's entries; past its ends its last.
 pub fn over_neutral(ri: f64) -> f64 {
-    let t = table();
-    let i = t.partition_point(|&(r, _)| r < ri).clamp(1, t.len() - 1);
-    let ((r0, f0), (r1, f1)) = (t[i - 1], t[i]);
-    let s = ((ri - r0) / (r1 - r0)).clamp(0.0, 1.0);
-    f0 + s * (f1 - f0)
+    let ([a, b], s) = about(ri);
+    a.1 + s * (b.1 - a.1)
 }
 
 #[cfg(test)]
@@ -187,5 +229,39 @@ mod tests {
         assert!(calm < windy && windy < 1.0);
         assert!(earth.exchange(293.0, 288.0, 2.0) > 1.0);
         assert_eq!(SurfaceLayer::default().exchange(250.0, 300.0, 1.0), 1.0);
+    }
+
+    /// F487: the air 2 m up. In neutral air it has come the share of the way that a logarithm's
+    /// profile gives, ln(2 m / z0) of ln(10 m / z0). Over a ground colder than its air it comes
+    /// the less far the more stable it is, down to (2 / 10)^1.5 of the way, and over a warm one
+    /// the farther. So under a deep inversion it is all but as cold as the ground.
+    #[test]
+    fn the_air_near_a_cold_ground_is_cold() {
+        let log = VON_KARMAN / AIR_EXCHANGE_COEFFICIENT.sqrt();
+        assert!((way_up(0.0) - (log - 5f64.ln()) / log).abs() < 1e-9);
+        let t = table();
+        assert!(t.windows(2).all(|w| w[1].2 < w[0].2));
+        assert!((t[t.len() - 1].2 - 0.2f64.powf(1.5)).abs() < 1e-3);
+        assert!(way_up(-1.0) > 0.9);
+        let earth = SurfaceLayer {
+            gravity: 9.81,
+            heat_capacity: 1004.0,
+        };
+        let [mild, still, summer] = [
+            (268.0, 270.0, 8.0),
+            (240.0, 260.0, 2.0),
+            (293.0, 288.0, 3.0),
+        ]
+        .map(|(ground, air, wind)| earth.near_ground(ground, air, wind));
+        println!(
+            "2 m up: {mild:.2} K over ground at 268 under a windy 270, {still:.2} over 240 under a still 260, {summer:.2} over 293 under 288"
+        );
+        assert!((269.0..270.0).contains(&mild), "{mild}");
+        assert!((240.0..246.0).contains(&still), "{still}");
+        assert!((288.0..289.5).contains(&summer), "{summer}");
+        assert_eq!(
+            SurfaceLayer::default().near_ground(250.0, 300.0, 1.0),
+            300.0
+        );
     }
 }

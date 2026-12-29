@@ -690,19 +690,98 @@ pub struct Cryosphere {
 }
 
 /// The land's snow's year at the cycle's places (F273): each place's precipitation through
-/// the cycle's steps, kg/m²/s, and its air at the datum, K, none where its land holds no
-/// snow's year; the body's melt for each kelvin of its air past the melting point, kg/m²/s/K,
-/// what melted over the air's degrees past the point where the snow lay short of its most,
-/// Earth's snow's where none both lay and melted;
-/// the step, s, the point, K, and the steps.
+/// the cycle's steps, kg/m²/s, and the air near its land at the datum, K (F487), none where its
+/// land holds no snow's year; what snow there takes in each step, step after step within each
+/// place, and of what volatile it is (F486); the step, s, the point it melts at, K, and the
+/// steps.
 #[derive(Clone, Debug)]
 pub(super) struct SnowYear {
     pub(super) fall: Vec<Vec<f32>>,
     pub(super) air: Vec<Vec<f32>>,
-    pub(super) melt: f64,
+    pub(super) takes: Vec<SnowTakes>,
+    pub(super) ice: Ice,
     pub(super) dt: f64,
     pub(super) point: f64,
     pub(super) steps: usize,
+}
+
+/// What snow takes at a place in a step (F486), under its air and under air as much colder as
+/// each of SNOW_AIR_COLDER: the heat that reaches it at its melting point, W/m², less than
+/// nothing where it stays colder, and the vapour the air draws from it, kg/m²/s.
+pub(super) type SnowTakes = [[f32; 2]; SNOW_LEVELS];
+
+impl SnowYear {
+    /// The snow that lies through the year at its steps' ends, kg/m², on ground between the
+    /// places `live`, each by its weight, under air `cold` K colder than theirs and `rain`,
+    /// kg/m²/s over the year, where it is known; none where none ever lies.
+    pub(super) fn lies(
+        &self,
+        live: &[(usize, f64)],
+        cold: f64,
+        rain: Option<f64>,
+    ) -> Option<Vec<f32>> {
+        let total: f64 = live.iter().map(|c| c.1).sum();
+        if total <= 0.0 {
+            return None;
+        }
+        let steps = self.steps;
+        // The two of the levels that the air here stands between, and how far from one to the
+        // other.
+        let j = (SNOW_AIR_COLDER[1..SNOW_LEVELS - 1].iter())
+            .take_while(|&&level| cold > level)
+            .count();
+        let x = (cold - SNOW_AIR_COLDER[j]) / (SNOW_AIR_COLDER[j + 1] - SNOW_AIR_COLDER[j]);
+        let (mut fall, mut air) = (vec![0.0f64; steps], vec![0.0f64; steps]);
+        let mut takes = vec![[0.0f64; 2]; steps];
+        for &(p, w) in live {
+            let w = w / total;
+            for k in 0..steps {
+                fall[k] += w * self.fall[p][k] as f64;
+                air[k] += w * self.air[p][k] as f64;
+                let at = &self.takes[p * steps + k];
+                for (sum, (&a, &b)) in takes[k].iter_mut().zip(at[j].iter().zip(&at[j + 1])) {
+                    *sum += w * (a as f64 + x * (b - a) as f64);
+                }
+            }
+        }
+        if let Some(rain) = rain.filter(|r| r.is_finite() && *r >= 0.0) {
+            let mean = fall.iter().sum::<f64>() / steps as f64;
+            for f in fall.iter_mut() {
+                *f = if mean > 0.0 { rain * *f / mean } else { rain };
+            }
+        }
+        let share = |t: f64| {
+            let x = (t - self.point - RAIN_SNOW_OFFSET) / RAIN_SNOW_WIDTH;
+            1.0 / (1.0 + x.clamp(-50.0, 50.0).exp())
+        };
+        // What falls in each step less what would go of any snow there, kg/m².
+        let gains: Vec<f64> = (0..steps)
+            .map(|k| {
+                let [heat, drawn] = takes[k].map(|v| v.max(0.0));
+                self.dt * (fall[k] * share(air[k] - cold) - heat / self.ice.volatile.l_fus - drawn)
+            })
+            .collect();
+        if gains.iter().all(|&g| g <= 0.0) {
+            return None;
+        }
+        let mut series = vec![0.0f32; steps];
+        let mut run = |mut m: f64| {
+            for (lies, gain) in series.iter_mut().zip(&gains) {
+                m = (m + gain).clamp(0.0, SNOW_MOST_MASS);
+                *lies = m as f32;
+            }
+            m
+        };
+        // Snow that melts away each year comes to its own year in two. Snow that lies on grows by
+        // as much in each year after, for as long as it has had to gather.
+        let first = run(0.0);
+        let second = run(first);
+        let years = SNOW_GATHERS_YR * 365.25 * SECONDS_PER_DAY / (self.dt * steps as f64);
+        if second > first {
+            run(second + (second - first) * years);
+        }
+        Some(series)
+    }
 }
 
 impl Cryosphere {
@@ -717,15 +796,24 @@ impl Cryosphere {
         self.snow.iter().any(|w| w.peak > 0.0)
     }
 
+    /// The volatile whose snow lies on the land, where one's does (F486).
+    pub fn snows(&self) -> Option<Ice> {
+        self.snow_year.as_ref().map(|y| y.ice)
+    }
+
     /// The window of the land's snow in a direction on ground `above` m over the datum
     /// (F273): its year run on the ground there, the precipitation of the places about it
     /// falling as snow by the share the air's temperature at its height gives (F268), the
-    /// air the places' lapsed to it by `lapse` K/m, and melting by the body's melt for each
-    /// kelvin of the air past the point; so that the snow lies the longer and the deeper on
-    /// higher ground, along the terrain's heights rather than the places' cells. Where the
-    /// cell's own rain is known, `rain` kg/m²/s over the year, the year's fall is it, spread
-    /// through the year as the places' falls are (F290): the places' own, read between them,
-    /// left the cells where four dry places met without snow, in their squares.
+    /// air the places' lapsed to it by `lapse` K/m; so that the snow lies the longer and the
+    /// deeper on higher ground, along the terrain's heights rather than the places' cells.
+    /// Where the cell's own rain is known, `rain` kg/m²/s over the year, the year's fall is it,
+    /// spread through the year as the places' falls are (F290): the places' own, read between
+    /// them, left the cells where four dry places met without snow, in their squares.
+    ///
+    /// It melts by the heat that reaches it there and goes into the air by the air's dryness
+    /// (F486), as the places' own snow does. Until M131 it melted by the degrees of the air past
+    /// the point alone. High ground under a star that never sets, its air a little under freezing
+    /// all year, kept its snow on ground at 11 °C.
     pub fn snow_over(&self, d: [f64; 3], above: f64, lapse: f64, rain: Option<f64>) -> Window {
         let Some(year) = &self.snow_year else {
             return Window::default();
@@ -737,44 +825,11 @@ impl Cryosphere {
             .copied()
             .filter(|&(p, w)| w > 0.0 && year.fall[p].len() == year.steps)
             .collect();
-        let total: f64 = live.iter().map(|c| c.1).sum();
-        if total <= 0.0 {
+        let Some(series) = year.lies(&live, lapse * above.max(0.0), rain) else {
             return Window::default();
-        }
-        let steps = year.steps;
-        let (mut fall, mut air) = (vec![0.0f64; steps], vec![0.0f64; steps]);
-        for &(p, w) in &live {
-            for k in 0..steps {
-                fall[k] += w / total * year.fall[p][k] as f64;
-                air[k] += w / total * year.air[p][k] as f64;
-            }
-        }
-        if let Some(rain) = rain.filter(|r| r.is_finite() && *r >= 0.0) {
-            let mean = fall.iter().sum::<f64>() / steps as f64;
-            for f in fall.iter_mut() {
-                *f = if mean > 0.0 { rain * *f / mean } else { rain };
-            }
-        }
-        let cold = lapse * above.max(0.0);
-        let share = |t: f64| {
-            let x = (t - year.point - RAIN_SNOW_OFFSET) / RAIN_SNOW_WIDTH;
-            1.0 / (1.0 + x.clamp(-50.0, 50.0).exp())
         };
-        if (0..steps).all(|k| fall[k] * share(air[k] - cold) <= 0.0) {
-            return Window::default();
-        }
-        let (mut m, mut series) = (0.0f64, vec![0.0f32; steps]);
-        for round in 0..SNOW_FINE_YEARS {
-            for k in 0..steps {
-                let t = air[k] - cold;
-                m = (m + year.dt * fall[k] * share(t)).min(SNOW_MOST_MASS);
-                m = (m - year.dt * year.melt * (t - year.point).max(0.0)).max(0.0);
-                if round + 1 == SNOW_FINE_YEARS {
-                    series[k] = m as f32;
-                }
-            }
-        }
-        let cover = SNOW_COVER_MASS * std::f64::consts::LN_2;
+        let steps = year.steps;
+        let cover = year.ice.snow_masses().1 * std::f64::consts::LN_2;
         Window::of(&series, cover, |t| {
             (t / steps as f64 - self.equinox).rem_euclid(1.0)
         })

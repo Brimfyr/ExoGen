@@ -47,9 +47,9 @@ use crate::insolation::{
 use crate::params::ParamGraph;
 use crate::params::derive::is_icy;
 use crate::params::derive::physics::{
-    blackbody_share_below, mean_heat_capacity, mean_molecular_mass, molar_mass, regolith_heat,
-    saturation_temperature, species_columns, sunlight_pattern, vapour_pressure, volatile,
-    water_column,
+    blackbody_share_below, freezing_point, mean_heat_capacity, mean_molecular_mass, molar_mass,
+    partial_pressures, regolith_heat, saturation_temperature, species_columns, sunlight_pattern,
+    vapour_pressure, volatile, water_column,
 };
 
 mod column;
@@ -73,7 +73,7 @@ pub(crate) use downscale::{kept_share, surface_normal};
 pub(crate) use traps::read_table;
 
 use column::{Column, Light, Sun, Trial, Work, sea_albedo_at, spray_albedo_at};
-use cryosphere::{Places, SnowYear, Sweep, year_curve};
+use cryosphere::{Places, SnowTakes, SnowYear, Sweep, year_curve};
 use cycle::{Layout, Run, TiltYear, Warm, settle, snapshot_anomaly, transport_solve};
 use sea::{Guide, Margin, Sea, ice_settles, sea_currents, sea_ice_cover, sea_transport};
 use traps::{frost_albedo, frost_colour};
@@ -147,6 +147,9 @@ pub struct EnergyBalance {
     /// The working liquid's vapour, whose latent heat the sea and the wet land give the air
     /// (F269): water's, methane's, any liquid's under an atmosphere.
     pub liquid: Option<&'static crate::constants::Volatile>,
+    /// The snow that liquid's rain falls as where it freezes (F271, F486); none where it never
+    /// does. Water's, where its ice brightens the ground.
+    pub snow: Option<LandSnow>,
     /// Whether a fast spinner's places stand on its latitudes' rows alone (F259): the years
     /// of the orbit's cycles, run cheaply.
     pub rows: bool,
@@ -518,6 +521,16 @@ impl EnergyBalance {
             }
             _ => 0.0,
         };
+        // The snow its rain falls as where it freezes (F271, F486).
+        let brightens = graph.bool("climate.ice_albedo_feedback")
+            && graph.str("volatiles.working_liquid") == "water";
+        let snow = liquid
+            .filter(|w| evaporation > 0.0 && (brightens || w.name != "H2O"))
+            .and_then(|w| {
+                let pressure = graph.f64("atmosphere.surface_pressure");
+                let point = freezing_point(w, &partial_pressures(composition, pressure))?;
+                Some(LandSnow::new(w, point))
+            });
         // The air and the ground keep all the sunlight they absorb, the haze's stratosphere's
         // emission the column's own (M65), alike at every place in the year's balance; the
         // cycle's places by the sun's height, with what their air takes of it (M58).
@@ -556,8 +569,8 @@ impl EnergyBalance {
             albedo: graph.f64("atmosphere.bond_albedo"),
             low_sun: LOW_SUN_ALBEDO
                 * (graph.f64("atmosphere.column_mass") / LOW_SUN_COLUMN).clamp(0.0, 1.0),
-            ice: graph.bool("climate.ice_albedo_feedback")
-                && graph.str("volatiles.working_liquid") == "water",
+            ice: brightens,
+            snow,
             brightening: ice_brightening(graph.f64("star.teff")),
             transport: if airless {
                 0.0
@@ -955,7 +968,7 @@ impl EnergyBalance {
     fn latent_slope(&self, t: f64) -> f64 {
         match self.liquid {
             Some(w) if self.evaporation > 0.0 => {
-                let l = if t >= w.t_triple { w.l_vap } else { w.l_sub };
+                let l = latent_heat(w, t);
                 l * self.evaporation * vapour_pressure(w, t) * l / (w.r_specific * t * t)
             }
             _ => 0.0,
@@ -970,21 +983,31 @@ impl EnergyBalance {
             .exchange(t, air, contact.breeze * SURFACE_WIND_SPEED)
     }
 
-    /// The latent heat a wet surface at `t` K gives its air at `air` K by the air's deficit
-    /// under saturation at the place's contact, W/m² of wet surface (M59; Penman 1948,
-    /// Monteith 1965): what the deficit draws at the place's wind as the surface layer's
-    /// stability lets it (M63), its saturation the moisture's where known; none under a
-    /// saturated air, as the cycle ran before the moisture.
+    /// The vapour a wet surface at `t` K lets go to air at `air` K at the place's contact, as the
+    /// surface layer's `stability` lets it (M63), and what that air gives back of its own,
+    /// kg/m²/s of wet surface (F487): by the pressure that stands over each, the air's its
+    /// saturation's share where the moisture knows it. None without a working liquid.
+    fn vapour_off(&self, t: f64, air: f64, contact: &Contact, stability: f64) -> (f64, f64) {
+        let Some(w) = self.liquid.filter(|_| self.evaporation > 0.0) else {
+            return (0.0, 0.0);
+        };
+        let lets = self.evaporation * contact.breeze * stability;
+        let held = contact.humidity * vapour_pressure(w, air);
+        (lets * vapour_pressure(w, t), lets * held)
+    }
+
+    /// The latent heat a wet surface at `t` K gives its air at `air` K beyond what
+    /// `latent_slope` carries between the two, W/m² of wet surface (M59; Penman 1948, Monteith
+    /// 1965): so that both together are the heat of the vapour it lets go less what its air
+    /// gives back (F487). Its air's deficit alone, which Penman's law has here, parts from that
+    /// by the square of the kelvins between them.
     fn drying(&self, air: f64, t: f64, contact: &Contact) -> f64 {
-        match self.liquid {
-            Some(w) if self.evaporation > 0.0 => {
-                let l = if air >= w.t_triple { w.l_vap } else { w.l_sub };
-                let deficit = (1.0 - contact.humidity).max(0.0) * vapour_pressure(w, air);
-                let stability = self.stability(t, air, contact);
-                l * self.evaporation * contact.breeze * stability * deficit
-            }
-            _ => 0.0,
-        }
+        let Some(w) = self.liquid else {
+            return 0.0;
+        };
+        let (off, back) = self.vapour_off(t, air, contact, self.stability(t, air, contact));
+        let along = latent_heat(w, t) / (w.r_specific * t * t) * (t - air);
+        latent_heat(w, t) * (off * (1.0 - along) - back)
     }
 
     /// The heat the air over a place exchanges with its ground per kelvin at the place's
@@ -1002,12 +1025,47 @@ impl EnergyBalance {
     }
 
     /// The heat the air at `air` K exchanges with a place's land at `t` K per kelvin at its
-    /// contact (F269, M63): its ground's, and the latent heat of what its wet ground gives the
-    /// air.
-    fn land_coupling(&self, t: f64, air: f64, contact: &Contact) -> f64 {
+    /// contact, W/m²/K (F269, M63): its ground's, and the latent heat of the vapour the air gives
+    /// back for each kelvin it is warmer; and what its wet ground gives it beyond that, W/m², so
+    /// that both make up the heat of the vapour the ground lets go less what comes back (F487).
+    fn land_coupling(&self, t: f64, air: f64, contact: &Contact) -> (f64, f64) {
         let stability = self.stability(t, air, contact);
-        let latent = self.latent_slope(t) * contact.breeze * stability * contact.wet;
-        self.coupling_by(t, stability, contact) + latent
+        let coupling = self.coupling_by(t, stability, contact);
+        let (latent, falls) = match self.liquid.filter(|_| contact.wet > 0.0) {
+            Some(w) => {
+                let (off, back) = self.vapour_off(t, air, contact, stability);
+                let heat = latent_heat(w, t) * contact.wet;
+                let rises = latent_heat(w, air) / (w.r_specific * air * air);
+                (heat * (off - back), heat * back * rises)
+            }
+            None => (0.0, 0.0),
+        };
+        (coupling + falls, latent - falls * (t - air))
+    }
+
+    /// The snow that lies through a step of `dt` s, kg/m², of the `laid` that lay as it began or
+    /// fell in it, on ground at `t` K under air at `air` K (F487). The ground it covers gives
+    /// the air vapour as freely as wet ground does, so that m + dt E cover(m) = laid, E what a
+    /// whole cover would give: as the step ends, or where its air is dry the cover whose vapour
+    /// is what falls, however long the step.
+    fn snow_through(&self, laid: f64, (t, air): (f64, f64), contact: &Contact, dt: f64) -> f64 {
+        let Some(snow) = self.snow.filter(|_| laid > 0.0) else {
+            return 0.0;
+        };
+        let (off, back) = self.vapour_off(t, air, contact, self.stability(t, air, contact));
+        let draws = dt * (off - back).max(0.0);
+        // The left side is concave, so Newton's steps from nothing rise to the root and never
+        // pass it.
+        let mut m = 0.0;
+        for _ in 0..SNOW_STEP_NEWTON {
+            let cover = snow.cover(m);
+            let step = (laid - m - draws * cover) / (1.0 + draws * (1.0 - cover) / snow.hides);
+            m += step;
+            if step <= 1e-6 * laid {
+                break;
+            }
+        }
+        m.clamp(0.0, laid)
     }
 
     /// The heat the air at `air` K exchanges with a place's sea at `t` K per kelvin at its
@@ -1017,30 +1075,36 @@ impl EnergyBalance {
         self.coupling_by(t, stability, contact) + self.latent_slope(t) * contact.breeze * stability
     }
 
-    /// The land's radiation and the heat it gives air at `air` K, its latent heat's among
-    /// it, at the place's contact (F269), with their slope, at the ground's temperature; the
-    /// surface layer's stability read at it (M63), the slope by the exchange it lets, as a
-    /// model's surface layer is read from the state the step starts from.
+    /// The land's radiation and the heat it gives air at `air` K, the latent heat of what its
+    /// wet ground lets go less what its air gives back among it (F487), at the place's contact
+    /// (F269), with their slope, at the ground's temperature; the surface layer's stability
+    /// read at it (M63), the slope by the exchange it lets, as a model's surface layer is read
+    /// from the state the step starts from.
     fn land_shed(&self, air: f64, contact: Contact) -> impl Fn(f64) -> (f64, f64) + Copy + '_ {
         let down = self.down_at(air, contact.vapour);
-        let drying = match self.liquid {
-            Some(w) if self.evaporation > 0.0 => {
-                let l = if air >= w.t_triple { w.l_vap } else { w.l_sub };
-                let deficit = (1.0 - contact.humidity).max(0.0) * vapour_pressure(w, air);
-                Some((l * self.evaporation * contact.breeze, deficit))
-            }
-            _ => None,
-        };
+        let wet = (self
+            .liquid
+            .filter(|_| self.evaporation > 0.0 && contact.wet > 0.0))
+        .map(|w| {
+            let lets = self.evaporation * contact.breeze * contact.wet;
+            (w, lets, contact.humidity * vapour_pressure(w, air))
+        });
         move |t: f64| {
             let (r, slope) = down.ground_radiation(t, air);
             let stability = self.stability(t, air, &contact);
-            let latent = self.latent_slope(t) * contact.breeze * stability * contact.wet;
-            let h = self.coupling_by(t, stability, &contact) + latent;
-            let dried = match drying {
-                Some((coeff, deficit)) => (coeff * stability * deficit) * contact.wet,
-                None => 0.0,
+            let h = self.coupling_by(t, stability, &contact);
+            let (latent, rises) = match wet {
+                Some((w, lets, held)) => {
+                    let (l, over) = (latent_heat(w, t), vapour_pressure(w, t));
+                    let gives = l * lets * stability;
+                    (
+                        gives * (over - held),
+                        gives * over * l / (w.r_specific * t * t),
+                    )
+                }
+                None => (0.0, 0.0),
             };
-            (r + h * (t - air) + dried, slope + h)
+            (r + h * (t - air) + latent, slope + h + rises)
         }
     }
 
@@ -1098,10 +1162,17 @@ impl EnergyBalance {
     /// A place's land's albedo under its snow (F271) at its temperature: its ground's,
     /// brightening under snow of albedo `snow` by the snow's cover, and the less as the snow
     /// nears its melting, by the ramp the energy balance's ice and snow brighten the ground by
-    /// (F235, F245): melting snow is the darker and the patchier.
+    /// (F235, F245): melting snow is the darker and the patchier. Another volatile's by a ramp as
+    /// long against its freezing point (F486).
     fn snow_albedo(&self, (ground, snow): (f64, f64), mass: f64, t: f64) -> f64 {
-        let (share, _) = self.ice_share(t);
-        ground + (snow - ground).max(0.0) * snow_cover(mass) * share
+        let share = match self.snow {
+            Some(s) if s.ice.species != "H2O" => bright_share(s.point, t),
+            _ => self.ice_share(t).0,
+        };
+        let cover = self
+            .snow
+            .map_or_else(|| snow_cover(mass), |s| s.cover(mass));
+        ground + (snow - ground).max(0.0) * cover * share
     }
 
     /// The albedo of ice or snow whose albedo under the Sun's light is `ice`, over ground of
@@ -1361,6 +1432,56 @@ pub fn frosted_albedo(
     })
 }
 
+/// How far snow that melts at `point` K brightens its ground at `t` K (F486): not at all as it
+/// melts, and wholly once it is as much colder, against that point, as water's snow at the ice
+/// line is.
+fn bright_share(point: f64, t: f64) -> f64 {
+    let (cold, melting) = ICE_LINE_RANGE;
+    ((point - t) / (point * (1.0 - cold / melting))).clamp(0.0, 1.0)
+}
+
+/// The heat a volatile's surface at `t` K spends on each kilogram of vapour it lets go, J/kg: its
+/// liquid's to its melting point, its ice's below it.
+fn latent_heat(w: &crate::constants::Volatile, t: f64) -> f64 {
+    if t >= w.t_triple { w.l_vap } else { w.l_sub }
+}
+
+/// The snow a body's working liquid falls as where it freezes (F271, F486): its ice, the
+/// temperature it melts at, K, and the mass of it that hides the ground, kg/m².
+#[derive(Clone, Copy, Debug)]
+pub struct LandSnow {
+    pub ice: Ice,
+    pub point: f64,
+    pub hides: f64,
+}
+
+impl LandSnow {
+    pub fn new(volatile: &'static crate::constants::Volatile, point: f64) -> Self {
+        let ice = Ice::snow_of(volatile);
+        Self {
+            ice,
+            point,
+            hides: ice.snow_masses().1,
+        }
+    }
+
+    /// The share of the ground `m` kg/m² of it covers.
+    pub fn cover(&self, m: f64) -> f64 {
+        1.0 - (-m.max(0.0) / self.hides).exp()
+    }
+
+    /// The share of a place's land it can lie on, `lakes` of it lakes (F487). Lakes whose ice
+    /// floats freeze over and carry it. Water's alone does, and any other's stay open while they
+    /// last, for their ice sinks.
+    pub fn bears(&self, lakes: f64) -> f64 {
+        if self.ice.floats() {
+            1.0
+        } else {
+            1.0 - lakes.clamp(0.0, 1.0)
+        }
+    }
+}
+
 /// The share of the land snow of `m` kg/m² of water covers (F271).
 pub fn snow_cover(m: f64) -> f64 {
     1.0 - (-m.max(0.0) / SNOW_COVER_MASS).exp()
@@ -1525,6 +1646,8 @@ pub struct Contact {
     /// Its column's vapour through the year over its law's at its air's mean (M69), by which
     /// its clear sky is read; the law's before the moisture.
     pub vapour: f64,
+    /// The share of its land its lakes cover through the year (F433); none before the moisture.
+    pub lakes: f64,
 }
 
 impl Default for Contact {
@@ -1535,6 +1658,7 @@ impl Default for Contact {
             wet: 0.0,
             marine: 1.0,
             vapour: 1.0,
+            lakes: 0.0,
         }
     }
 }
@@ -1699,6 +1823,7 @@ impl Coupling {
                 wet: mean(|c| c.wet),
                 marine: mean(|c| c.marine),
                 vapour: mean(|c| c.vapour),
+                lakes: mean(|c| c.lakes),
             };
         }
         Contact::default()

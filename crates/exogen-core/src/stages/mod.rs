@@ -47,6 +47,9 @@ pub mod tessera;
 pub mod tidal;
 pub mod volcanism;
 
+#[cfg(test)]
+pub(crate) use climate_pass::coupled_year;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -515,7 +518,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 285;
+pub const FINISH_VERSION: u64 = 286;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {

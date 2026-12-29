@@ -105,17 +105,29 @@ pub(crate) fn coupled_year(
             .and_then(|air| cycle.moisture_over(air, &over_sea, drains.as_ref()));
         cycle.coupling(first.as_ref())
     };
+    let sea = ocean.as_ref().zip(share.as_ref());
     let cycle = match &coupling {
-        Some(c) => {
-            let sea = ocean.as_ref().zip(share.as_ref());
-            balance.cycle_with(&climate, &ground, sea, None, Some(c))
-        }
+        Some(c) => balance.cycle_with(&climate, &ground, sea, None, Some(c)),
         None => cycle,
+    };
+    // Water's year settles with its rain as it runs under its own clouds. Another liquid's has
+    // none yet, and where its rain may freeze it runs on until its snow and it agree (F487).
+    let snows = balance.snow.is_some_and(|s| s.ice.species != "H2O");
+    let (cycle, coupling) = match (coupling, water_air.as_ref()) {
+        (Some(coupling), Some(air)) if snows => {
+            let (cycle, coupling) = balance.cycle_under_own_rain(
+                (&climate, &ground),
+                sea,
+                (cycle, coupling),
+                (air, &over_sea, drains.as_ref()),
+            );
+            (cycle, Some(coupling))
+        }
+        (coupling, _) => (cycle, coupling),
     };
     let (cycle, coupling, cloud_years) = if with_own_clouds {
         match (coupling, sky.as_ref(), water_air.as_ref()) {
             (Some(stated), Some(sky), Some(air)) => {
-                let sea = ocean.as_ref().zip(share.as_ref());
                 let own = balance.cycle_under_own_clouds(
                     (&climate, &ground),
                     (sea, None),
@@ -200,8 +212,10 @@ pub(crate) fn run_climate_and_caps(
     // Water's caps as they show (F289): where the land's snow lies through the year, the snow
     // that builds them, so that no step in shade runs where the seasons' snow meets them; else
     // the ice itself.
-    let snows = cycle.cryosphere.as_ref().is_some_and(|c| c.holds_snow());
-    let water = if snows {
+    let snows = (cycle.cryosphere.as_ref())
+        .filter(|c| c.holds_snow())
+        .and_then(|c| c.snows());
+    let water = if snows.is_some_and(|ice| ice.species == "H2O") {
         SNOW_COLOUR
     } else {
         materials::end_member("water_ice").map_or([0.80, 0.82, 0.86], |m| m.fresh)
@@ -1138,71 +1152,78 @@ pub(crate) fn run_downscale(
         }
     }
     // The ices that come and go through the year (F246): each one's window at each cell.
-    let (mut cryosphere, cryosphere_ice, cryosphere_ices, cryosphere_snapshot) =
-        match &state.cycle.cryosphere {
-            Some(cryo) => {
-                let frost_density = state
-                    .cycle
-                    .frost
-                    .map_or(1.0, |f| caps::ice_density(f.species));
-                let densities = (frost_density, caps::ice_density("H2O"));
-                let ground = (&shape, &layers.liquid, sea_level);
-                let rain = hydro.water.as_ref().map(|w| &w[0]);
-                let [freeze, melt, peak, at, kind] =
-                    state
-                        .downscale
-                        .seasons(cryo, &state.cycle.mean, ground, densities, rain);
-                // Each ice with what an engine draws it by (F253), and each cell's place among
-                // them from 1.
-                let mut ices = Vec::new();
-                let mut index = [0.0f32; 4];
-                if let Some(f) = state.cycle.frost.filter(|_| cryo.holds(false)) {
-                    ices.push(crate::climate::SeasonalIce {
-                        name: format!("{} frost", f.species),
-                        species: f.species,
-                        sea: false,
-                        colour: f.colour,
-                        density: frost_density,
-                        cover_mass: FROST_COVER_MASS,
-                        curve: cryo.curves[0],
-                    });
-                    index[1] = ices.len() as f32;
-                }
-                if let Some(seas) = state.cycle.seas.as_ref().filter(|_| cryo.holds(true)) {
-                    ices.push(crate::climate::SeasonalIce {
-                        name: "sea ice".to_string(),
-                        species: "H2O",
-                        sea: true,
-                        colour: seas.ocean.colour,
-                        density: densities.1,
-                        cover_mass: SEA_ICE_COVER_MASS,
-                        curve: cryo.curves[1],
-                    });
-                    index[2] = ices.len() as f32;
-                }
-                // The land's snow (F271).
-                if cryo.holds_snow() {
-                    ices.push(crate::climate::SeasonalIce {
-                        name: "snow".to_string(),
-                        species: "H2O",
-                        sea: false,
-                        colour: SNOW_COLOUR,
-                        density: SNOW_DENSITY,
-                        cover_mass: SNOW_COVER_MASS,
-                        curve: cryo.curves[2],
-                    });
-                    index[3] = ices.len() as f32;
-                }
-                let ice = Field::from_fn(grid, |c, _| index[kind.get(c) as usize]);
-                ([freeze, melt, peak, at], ice, ices, cryo.snapshot)
+    let (mut cryosphere, cryosphere_ice, cryosphere_ices, cryosphere_snapshot) = match &state
+        .cycle
+        .cryosphere
+    {
+        Some(cryo) => {
+            let frost_density = state
+                .cycle
+                .frost
+                .map_or(1.0, |f| caps::ice_density(f.species));
+            let densities = (frost_density, caps::ice_density("H2O"));
+            let ground = (&shape, &layers.liquid, sea_level);
+            let rain = hydro.water.as_ref().map(|w| &w[0]);
+            // The lakes that stay open, for their ice sinks (F487).
+            let sinks = cryo.snows().is_some_and(|snow| !snow.floats());
+            let open = (hydro.rivers.as_ref()).filter(|_| sinks).map(|r| &r.lakes);
+            let [freeze, melt, peak, at, kind] =
+                state
+                    .downscale
+                    .seasons(cryo, &state.cycle.mean, ground, densities, (rain, open));
+            // Each ice with what an engine draws it by (F253), and each cell's place among
+            // them from 1.
+            let mut ices = Vec::new();
+            let mut index = [0.0f32; 4];
+            if let Some(f) = state.cycle.frost.filter(|_| cryo.holds(false)) {
+                ices.push(crate::climate::SeasonalIce {
+                    name: format!("{} frost", f.species),
+                    species: f.species,
+                    sea: false,
+                    colour: f.colour,
+                    density: frost_density,
+                    cover_mass: FROST_COVER_MASS,
+                    curve: cryo.curves[0],
+                });
+                index[1] = ices.len() as f32;
             }
-            None => (
-                std::array::from_fn(|_| Field::new(grid)),
-                Field::new(grid),
-                Vec::new(),
-                f64::NAN,
-            ),
-        };
+            if let Some(seas) = state.cycle.seas.as_ref().filter(|_| cryo.holds(true)) {
+                ices.push(crate::climate::SeasonalIce {
+                    name: "sea ice".to_string(),
+                    species: "H2O",
+                    sea: true,
+                    colour: seas.ocean.colour,
+                    density: densities.1,
+                    cover_mass: SEA_ICE_COVER_MASS,
+                    curve: cryo.curves[1],
+                });
+                index[2] = ices.len() as f32;
+            }
+            // The land's snow (F271, F486), on the climate's places or on high ground alone.
+            let lies = cryo.holds_snow() || kind.as_slice().contains(&3.0);
+            if let Some(snow) = cryo.snows().filter(|_| lies) {
+                let (density, cover_mass) = snow.snow_masses();
+                ices.push(crate::climate::SeasonalIce {
+                    name: "snow".to_string(),
+                    species: snow.species,
+                    sea: false,
+                    colour: snow.colour,
+                    density,
+                    cover_mass,
+                    curve: cryo.curves[2],
+                });
+                index[3] = ices.len() as f32;
+            }
+            let ice = Field::from_fn(grid, |c, _| index[kind.get(c) as usize]);
+            ([freeze, melt, peak, at], ice, ices, cryo.snapshot)
+        }
+        None => (
+            std::array::from_fn(|_| Field::new(grid)),
+            Field::new(grid),
+            Vec::new(),
+            f64::NAN,
+        ),
+    };
     // The frost at the snapshot's season, exported apart from the ground's colour (F248).
     let frost = match state.cycle.frost {
         Some(f) => {

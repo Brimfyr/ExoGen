@@ -52,10 +52,10 @@ pub struct Cycle {
     /// The cycle's places under an atmosphere, as the wind and the moisture read them, and
     /// each place's frost, its sea's ice and its land's snow (F271), kg/m², and its land's
     /// surface and its sea's, K, at the end of each step, place after place, the tilts' mean
-    /// (F268); and the snow its land's melt took through each step, kg/m², NaN where its year's
-    /// snow is unknown (F277).
+    /// (F268); the snow its land's melt took through each step, kg/m², NaN where its year's
+    /// snow is unknown (F277); and the share of its land whose snow gave its air vapour (F487).
     pub sites: Vec<crate::wind::Site>,
-    pub masses: [Vec<f32>; 4],
+    pub masses: [Vec<f32>; 5],
     pub surfaces: [Vec<f32>; 2],
     /// Each place's surface temperatures through the cycle, as quantiles, and the albedo its
     /// ground stood at (F256).
@@ -141,9 +141,10 @@ pub(super) struct TiltYear {
     pub(super) partials: Vec<f64>,
     pub(super) air: Vec<f64>,
     /// Each place's frost, its sea's ice and its land's snow at the end of each step, kg/m²,
-    /// place after place (F246, F271), and its land's surface and its sea's, K (F268); and the
-    /// snow its land's melt took through each step, kg/m² (F277).
-    pub(super) masses: [Vec<f32>; 4],
+    /// place after place (F246, F271), and its land's surface and its sea's, K (F268); the
+    /// snow its land's melt took through each step, kg/m² (F277), and the share of its land
+    /// whose snow gave its air vapour (F487).
+    pub(super) masses: [Vec<f32>; 5],
     pub(super) surfaces: [Vec<f32>; 2],
     /// What the frost's own gas's caps gained over each place's area in a year, kg/m²
     /// (F258).
@@ -155,6 +156,9 @@ pub(super) struct TiltYear {
     pub(super) albedo: f64,
     /// Its places' state at its end, to start the year after it from (M68).
     pub(super) end: Option<std::sync::Arc<Warm>>,
+    /// What snow at each place takes in each step, step after step within each place (F486);
+    /// empty where no snow is followed.
+    pub(super) takes: Vec<SnowTakes>,
 }
 
 /// The lockstep through its last cycle (F239, F245): the places' runs; where the atmosphere
@@ -168,9 +172,10 @@ pub(super) struct Lockstep {
     pub(super) partials: Vec<f64>,
     pub(super) air: Vec<f64>,
     /// Each place's frost, its sea's ice and its land's snow at the end of each step, kg/m²,
-    /// place after place (F246, F271), and its land's surface and its sea's, K (F268); and the
-    /// snow its land's melt took through each step, kg/m² (F277).
-    pub(super) masses: [Vec<f32>; 4],
+    /// place after place (F246, F271), and its land's surface and its sea's, K (F268); the
+    /// snow its land's melt took through each step, kg/m² (F277), and the share of its land
+    /// whose snow gave its air vapour (F487).
+    pub(super) masses: [Vec<f32>; 5],
     pub(super) surfaces: [Vec<f32>; 2],
     /// What the frost's own gas's caps gained over each place's area in the cycle, kg/m²
     /// (F258).
@@ -384,6 +389,41 @@ impl EnergyBalance {
         }
     }
 
+    /// The year `start` ran at `coupling`, again and again at the wind, the rain and the snow of
+    /// the year before it (F487), until the body's mean surface temperature changes by less than
+    /// CLOUD_PASSES's kelvin from one year to the next, within the most years it may take under
+    /// its own clouds; `air` the moisture's air and `heights` each place's ground over the sea, m.
+    /// The first year runs dry, over ground as warm as its air, which rains and snows many times
+    /// what it does once the ground's own vapour cools it.
+    pub fn cycle_under_own_rain(
+        &self,
+        (climate, ground): (&Climate, &Ground),
+        sea: Option<(&Ocean, &Field<f32>)>,
+        (start, coupling): (Cycle, Coupling),
+        (air, heights, drains): (
+            &crate::moisture::Air,
+            &[f64],
+            Option<&crate::moisture::Drains>,
+        ),
+    ) -> (Cycle, Coupling) {
+        let (mut cycle, mut coupling) = (start, coupling);
+        for _ in 0..self.cloud_years {
+            let water = cycle.moisture_over(air, heights, drains);
+            let Some(next) = water.and_then(|wet| cycle.coupling(Some(&wet))) else {
+                break;
+            };
+            let on = next.clone().from_end_of(&cycle);
+            let before = cycle.surface_mean();
+            cycle = self.cycle_with(climate, ground, sea, None, Some(&on));
+            coupling = next;
+            let change = (cycle.surface_mean() - before).abs();
+            if change.is_nan() || change < CLOUD_PASSES.0 {
+                break;
+            }
+        }
+        (cycle, coupling)
+    }
+
     /// The year as `cycle` runs it, its air's exchange with the ground at each place's
     /// contact from a year's wind and moisture, `coupling` (F269).
     pub fn cycle_with(
@@ -471,6 +511,7 @@ impl EnergyBalance {
                 .iter()
                 .enumerate()
                 .map(|(j, &eps)| TiltYear {
+                    takes: Vec::new(),
                     years: (0..n_lat * n_lon)
                         .into_par_iter()
                         .map(|k| {
@@ -492,7 +533,7 @@ impl EnergyBalance {
                     growth: None,
                     partials: Vec::new(),
                     air: Vec::new(),
-                    masses: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+                    masses: Default::default(),
                     surfaces: [Vec::new(), Vec::new()],
                     caps: Vec::new(),
                     settled: (0, true),
@@ -607,9 +648,9 @@ impl EnergyBalance {
         let e = self.sky.eccentricity;
         let equinox = snapshot_anomaly(0.0, self.sky.perihelion_season, e) / TAU / orbits as f64;
         let phase = |t: f64| (t / steps as f64 - equinox).rem_euclid(1.0);
-        // The tilts' mean masses, the land's frost's, the sea's ice's and the land's snow's,
-        // and the snow its melt took, place after place, step after step.
-        let masses: [Vec<f32>; 4] = std::array::from_fn(|j| {
+        // The tilts' mean masses, the land's frost's, the sea's ice's and the land's snow's, the
+        // snow its melt took and the share that gave vapour, place after place, step after step.
+        let masses: [Vec<f32>; 5] = std::array::from_fn(|j| {
             (0..if steps > 0 { places * steps } else { 0 })
                 .map(|i| each.iter().map(|t| t.masses[j][i]).sum::<f32>() / each.len() as f32)
                 .collect()
@@ -622,7 +663,7 @@ impl EnergyBalance {
         let covers = [
             FROST_COVER_MASS * std::f64::consts::LN_2,
             SEA_ICE_COVER_MASS * std::f64::consts::LN_2,
-            SNOW_COVER_MASS * std::f64::consts::LN_2,
+            self.snow.map_or(SNOW_COVER_MASS, |s| s.hides) * std::f64::consts::LN_2,
         ];
         let cryosphere = (steps > 0).then(|| {
             let windows = |j: usize| -> Vec<Window> {
@@ -644,49 +685,43 @@ impl EnergyBalance {
                 .map(|p| dry(p).then(|| land[p].peak > 0.0))
                 .collect();
             let land_margin = Margin::new((n_lat, n_lon), land_held, &land_shares, &guide);
-            // The land's snow's year at each place, to be run again on finer ground (F273):
-            // the body's melt for each kelvin of the air past the point, what melted over the
-            // air's degrees past it by the share of the ground the snow covered, where it lay
-            // short of its most.
-            let snow_year = layout.as_ref().filter(|_| self.ice).and_then(|l| {
-                let point = self.liquid?.t_triple;
-                let dt = self.year / steps as f64;
+            // The land's snow's year at each place, to be run again on finer ground (F273), with
+            // what snow takes there (F486), the tilts' mean.
+            let snow_year = layout.as_ref().and_then(|l| {
+                let LandSnow { ice, point, .. } = self.snow?;
+                if each.iter().any(|t| t.takes.len() != places * steps) {
+                    return None;
+                }
+                let mean = |k: usize, j: usize, i: usize| {
+                    let sum: f32 = each.iter().map(|t| t.takes[k][j][i]).sum();
+                    sum / each.len().max(1) as f32
+                };
+                // The air near its land, by which its rain falls as snow (F487).
                 let air: Vec<Vec<f32>> = (0..places)
                     .map(|p| {
+                        let wind = l.places[p].contact.breeze * SURFACE_WIND_SPEED;
+                        let near = |t: &TiltYear, k: usize| {
+                            let land = t.surfaces[0][p * steps + k] as f64;
+                            let air = t.air[k * places + p];
+                            self.surface_layer.near_ground(land, air, wind)
+                        };
                         (0..steps)
                             .map(|k| {
-                                let sum: f64 = each.iter().map(|t| t.air[k * places + p]).sum();
+                                let sum: f64 = each.iter().map(|t| near(t, k)).sum();
                                 (sum / each.len().max(1) as f64) as f32
                             })
                             .collect()
                     })
                     .collect();
-                let (mut melted, mut degrees) = (0.0, 0.0);
-                for (p, place) in l.places.iter().enumerate() {
-                    let fall = &l.snowfall[p];
-                    let lay = &masses[2][p * steps..(p + 1) * steps];
-                    if fall.len() != steps || lay.iter().any(|&m| m as f64 >= SNOW_MOST_MASS) {
-                        continue;
-                    }
-                    let w = place.weight * place.land();
-                    for k in 0..steps {
-                        let before = lay[(k + steps - 1) % steps] as f64;
-                        let melt = (before + dt * fall[k] as f64 - lay[k] as f64).max(0.0);
-                        let past = (air[p][k] as f64 - point).max(0.0) * dt;
-                        let covered = w * snow_cover(before);
-                        (melted, degrees) = (melted + w * melt, degrees + covered * past);
-                    }
-                }
-                let melt = if degrees > 0.0 {
-                    melted / degrees
-                } else {
-                    SNOW_MELT_PER_DEGREE
-                };
                 Some(SnowYear {
                     fall: l.falling.clone(),
                     air,
-                    melt,
-                    dt,
+                    takes: (0..places * steps)
+                        .map(|k| std::array::from_fn(|j| std::array::from_fn(|i| mean(k, j, i))))
+                        .collect(),
+                    ice,
+                    // The cycle's, of all the orbits it repeats in.
+                    dt: self.year * orbits as f64 / steps as f64,
                     point,
                     steps,
                 })
@@ -1029,6 +1064,7 @@ impl EnergyBalance {
                 // Under its clouds (M67) its land at its own albedo, the caps' over it by
                 // their share of the cell, its ice and snow brightening it, its sea at
                 // SEA_ALBEDO: its air and its clouds lie over them in its light.
+                let contact = coupling.map_or_else(Contact::default, |c| c.at((n_lat, n_lon), k));
                 let (albedo, snow, sea_albedo) = match &self.clouds {
                     Some(sky) => {
                         let own = sky.ground;
@@ -1050,18 +1086,19 @@ impl EnergyBalance {
                     sea,
                     cap,
                     cap_mass,
-                    contact: coupling.map_or_else(Contact::default, |c| c.at((n_lat, n_lon), k)),
+                    contact,
+                    bears: self.snow.map_or(1.0, |s| s.bears(contact.lakes)),
                 }
             })
             .collect();
         let snowfall = (0..n_lat * n_lon)
-            .map(|k| match coupling.filter(|_| self.ice) {
+            .map(|k| match coupling.filter(|_| self.snow.is_some()) {
                 Some(c) => c.snowfall_at((n_lat, n_lon), CYCLE_YEAR_STEPS, k),
                 None => Vec::new(),
             })
             .collect();
         let falling = (0..n_lat * n_lon)
-            .map(|k| match coupling.filter(|_| self.ice) {
+            .map(|k| match coupling.filter(|_| self.snow.is_some()) {
                 Some(c) => c.falling_at((n_lat, n_lon), CYCLE_YEAR_STEPS, k),
                 None => Vec::new(),
             })
@@ -1165,7 +1202,11 @@ impl EnergyBalance {
                     });
                     let (flux, decl) = sun[record.k];
                     let (sd, cd) = decl.sin_cos();
-                    let shed = self.land_shed(record.air, p.contact);
+                    let over = Contact {
+                        wet: record.wet,
+                        ..p.contact
+                    };
+                    let shed = self.land_shed(record.air, over);
                     let mut t = record.t.clone();
                     let mut mass = record.mass;
                     let mut sum = 0.0;
@@ -1217,7 +1258,9 @@ impl EnergyBalance {
                 }
             })
             .collect();
+        let takes = self.snow_takes(layout, &lockstep.air, light, steps);
         TiltYear {
+            takes,
             years,
             range: lockstep.range,
             growth: lockstep.growth,
@@ -1276,7 +1319,9 @@ impl EnergyBalance {
             })
             .collect();
         let orbits = orbits.max(1) as f64;
+        let takes = self.snow_takes(layout, &lockstep.air, light, steps);
         TiltYear {
+            takes,
             years,
             range: lockstep.range,
             growth: lockstep.growth.map(|g| g / orbits),
@@ -1289,6 +1334,66 @@ impl EnergyBalance {
             albedo: lockstep.albedo,
             end,
         }
+    }
+
+    /// What snow on each place's land takes in each of a cycle's steps, step after step within
+    /// each place (F486), from the `air` over the places, K, place after place within each step,
+    /// and their `light`. At its melting point it takes what its ground keeps of the sunlight,
+    /// for snow about to melt is as dark (F271), and the body's own heat, and gives the sky and
+    /// the air what a ground at that point does. It gives the air vapour too, as far as the air
+    /// holds less than stands over it, at that point or as cold as it lies under it; moister air
+    /// warms it by the vapour that settles on it. Empty where no snow is followed or the year's
+    /// precipitation is not known.
+    pub(super) fn snow_takes(
+        &self,
+        layout: &Layout,
+        air: &[f64],
+        light: impl Fn(usize, &Place) -> Sun + Sync,
+        steps: usize,
+    ) -> Vec<SnowTakes> {
+        let n = layout.places.len();
+        let known = layout.falling.iter().any(|f| f.len() == steps);
+        let Some(LandSnow { ice, point, .. }) = self.snow.filter(|_| known) else {
+            return Vec::new();
+        };
+        let ice = ice.volatile;
+        (0..n * steps)
+            .into_par_iter()
+            .map(|i| {
+                let (p, k) = (i / steps, i % steps);
+                let place = &layout.places[p];
+                // The vapour snow gives is reckoned apart from the heat its air exchanges with it.
+                let over = Contact {
+                    wet: 0.0,
+                    ..place.contact
+                };
+                let day = light(k, place).pair();
+                SNOW_AIR_COLDER.map(|colder| {
+                    let a = (air[k * n + p] - colder).max(COSMIC_BACKGROUND_K);
+                    let shed = self.land_shed(a, over);
+                    let drawn = |t: f64| {
+                        let (off, back) = self.vapour_off(t, a, &over, self.stability(t, a, &over));
+                        off - back
+                    };
+                    let takes = |t: f64| {
+                        let ground = (place.albedo, place.snow);
+                        let albedo = self.snow_albedo(ground, f64::INFINITY, t);
+                        let kept = self.ground_sun(day, (a, over.vapour), albedo) + self.heat_flux;
+                        kept - shed(t).0 - ice.l_sub * drawn(t)
+                    };
+                    let heat = takes(point);
+                    let mut t = point;
+                    if heat < 0.0 {
+                        for _ in 0..SNOW_SURFACE_NEWTON {
+                            let left = takes(t);
+                            let slope = 2.0 * (left - takes(t - 0.5));
+                            t = (t - left / slope.min(-1.0)).clamp(COSMIC_BACKGROUND_K, point);
+                        }
+                    }
+                    [heat as f32, drawn(t).max(0.0) as f32]
+                })
+            })
+            .collect()
     }
 
     /// Places run in step through their cycles under one atmosphere (F239, F245).
@@ -1443,7 +1548,14 @@ impl EnergyBalance {
                     .zip(air.par_iter().zip(layout.decks.par_iter()))
                     .for_each(|(((diag, rhs), (r, p)), (&a, decks))| {
                         let contact = &p.contact;
-                        let land = self.land_coupling(r.t[0], a, contact) * p.land();
+                        // Its land bare of frost, its snow giving vapour with its wet ground
+                        // (F487).
+                        let over = Contact {
+                            wet: if r.mass > 0.0 { 0.0 } else { r.wet },
+                            ..*contact
+                        };
+                        let (land, beyond) = self.land_coupling(r.t[0], a, &over);
+                        let (land, beyond) = (land * p.land(), beyond * p.land());
                         // Its sea's ice's tops under its clear sky and under its clouds (M71), by the
                         // share its clouds cover.
                         let covered = match (&self.clouds, decks.get(k)) {
@@ -1489,10 +1601,11 @@ impl EnergyBalance {
                         // The snow that falls on its land froze in it, its latent heat of fusion
                         // the air's, as the ground's melting of it takes it back (F271); and the
                         // snow that falls on its sea's ice (M64).
-                        let frozen = match (self.liquid.filter(|_| self.ice), r.snowfall.get(k)) {
-                            (Some(l), Some(&fall)) => {
+                        let frozen = match (self.snow, r.snowfall.get(k)) {
+                            (Some(snow), Some(&fall)) => {
                                 let iced = r.sea.as_ref().map_or(0.0, |s| sea_ice_cover(s.ice));
-                                l.l_fus * fall as f64 * (p.land() + p.sea * iced)
+                                let on = p.land() * p.bears + p.sea * iced;
+                                snow.ice.volatile.l_fus * fall as f64 * on
                             }
                             _ => 0.0,
                         };
@@ -1511,6 +1624,7 @@ impl EnergyBalance {
                             + slope * a
                             + r.sun_air
                             + r.dried
+                            + beyond
                             - own;
                     });
                 transport_solve(layout, &air_links, (&diag, &rhs), &mut air, true);
@@ -1574,12 +1688,18 @@ impl EnergyBalance {
                         let sun = self.light_over(&light(k, p), air, deck);
                         // The snow that falls on the land through the step lies on it, and
                         // brightens it by its cover where the year's snow is known (F271).
-                        r.albedo = match r.snowfall.get(k) {
-                            Some(&fall) => {
-                                r.snow = (r.snow + dt * fall as f64).min(SNOW_MOST_MASS);
-                                self.snow_albedo((p.albedo, p.snow), r.snow, r.t[0])
+                        r.snowy = 0.0;
+                        r.albedo = match (r.snowfall.get(k), self.snow) {
+                            (Some(&fall), Some(snow)) => {
+                                let laid = if p.bears > 0.0 { dt * fall as f64 } else { 0.0 };
+                                r.snow = (r.snow + laid).min(SNOW_MOST_MASS);
+                                let at = (r.t[0], a);
+                                let lies = self.snow_through(r.snow, at, &p.contact, dt);
+                                r.snowy = snow.cover(lies);
+                                let under = self.snow_albedo((p.albedo, p.snow), lies, r.t[0]);
+                                p.albedo + p.bears * (under - p.albedo)
                             }
-                            None => self.land_albedo((p.albedo, p.snow), r.t[0]),
+                            _ => self.land_albedo((p.albedo, p.snow), r.t[0]),
                         };
                         r.start.copy_from_slice(&r.t);
                         // What the place reflects of its light (M67): its sea, its caps and
@@ -1604,7 +1724,10 @@ impl EnergyBalance {
                                 + cap * sun.planet(frost_albedo)
                                 + (1.0 - wet - cap).max(0.0) * sun.planet(land_albedo));
                         let (bare, bare_air) = sun.split(r.albedo);
-                        let shed = self.land_shed(a, p.contact);
+                        // Its snow gives the air vapour as freely as wet ground does (F487), and
+                        // the ground under it none.
+                        r.wet = r.snowy + (1.0 - r.snowy) * p.contact.wet;
+                        let shed = self.land_shed(a, r.over(p));
                         let heat = self.heat_flux;
                         match (frost, ceiling) {
                             (Some(f), Some(top)) => {
@@ -1663,12 +1786,6 @@ impl EnergyBalance {
                         let sea = if r.sea.is_some() { p.sea } else { 0.0 };
                         let rest = (1.0 - sea - cap).max(0.0);
                         r.sun_air = sea * sea_air + cap * cap_air + rest * land_air;
-                        // The latent heat its air's deficit drew from its wet land, bare of
-                        // frost, its air's when the vapour condenses (M59).
-                        if r.mass <= 0.0 {
-                            let drying = self.drying(a, r.start[0], &p.contact);
-                            r.dried += rest * p.contact.wet * drying;
-                        }
                     });
                 if let (Some(drift), Some(ocean)) = (drift.as_mut(), ocean) {
                     let has_wind = layout.wind.len() == steps * n;
@@ -1710,7 +1827,7 @@ impl EnergyBalance {
                                         let sun =
                                             self.light(day.lit, day.mu, (a, p.contact.vapour));
                                         let gains = (sun.split(r.albedo).0, sun.split(f.albedo).0);
-                                        let shed = self.land_shed(a, p.contact);
+                                        let shed = self.land_shed(a, r.over(p));
                                         let heat = self.heat_flux;
                                         let rows = (&mut r.work, &mut r.trial);
                                         let open = f64::INFINITY;
@@ -1749,7 +1866,7 @@ impl EnergyBalance {
                                     ),
                                     self.heat_flux,
                                 );
-                                let bare = self.land_shed(a, p.contact);
+                                let bare = self.land_shed(a, r.over(p));
                                 let rows = (&mut r.work, &mut r.trial);
                                 let ends = (point, shed.0, f.latent);
                                 let (t, start) = (&mut r.t, &r.start);
@@ -1780,14 +1897,15 @@ impl EnergyBalance {
                 };
                 // The land's snow (F271): where it lies and the step left the ground above its
                 // melting point, the ground stood at the point through the step instead and the
-                // step's warmth melted the snow.
-                if let Some(liquid) = self.liquid.filter(|_| self.ice) {
-                    let melt = (liquid.t_triple, liquid.l_fus);
+                // step's warmth melted the snow. What is left loses the vapour it gave the air,
+                // whose heat the ground's step took, or gains what the air laid on it (F487).
+                if let Some(snow) = self.snow {
                     runs.par_iter_mut()
                         .zip(places.par_iter())
                         .zip(air.par_iter())
                         .for_each(|((r, p), &a)| {
                             r.melted = 0.0;
+                            let melt = (snow.point, snow.ice.volatile.l_fus * p.bears);
                             if r.snow > 0.0 && r.t[0] > melt.0 {
                                 let gains = (
                                     self.ground_sun(
@@ -1797,12 +1915,18 @@ impl EnergyBalance {
                                     ),
                                     self.heat_flux,
                                 );
-                                let shed = self.land_shed(a, p.contact)(melt.0);
+                                let shed = self.land_shed(a, r.over(p))(melt.0);
                                 let rows = (&mut r.work, &mut r.trial);
                                 let (t, snow) = (&mut r.t, &mut r.snow);
                                 let before = *snow;
                                 column.thaw(t, &r.start, rows, dt, gains, shed, melt, snow);
                                 r.melted = before - r.snow;
+                            }
+                            if r.snow > 0.0 && r.mass <= 0.0 {
+                                let stability = self.stability(r.t[0], a, &p.contact);
+                                let (off, back) = self.vapour_off(r.t[0], a, &p.contact, stability);
+                                let gone = dt * r.snowy * (off - back);
+                                r.snow = (r.snow - gone).clamp(0.0, SNOW_MOST_MASS);
                             }
                         });
                 }
@@ -2674,6 +2798,9 @@ impl Cycle {
                         .as_ref()
                         .and_then(|v| v.get(p).copied())
                         .unwrap_or(1.0),
+                    lakes: moisture
+                        .and_then(|m| m.lakes.get(p).copied())
+                        .unwrap_or(0.0),
                 }
             })
             .collect();
@@ -2768,7 +2895,7 @@ impl Cycle {
             sea: at(&self.surfaces[1], k),
             ice: at(&self.masses[1], k),
             snow: (self.masses[3].len() == n * steps)
-                .then(|| (at(&self.masses[2], k), at(&self.masses[3], k))),
+                .then(|| [2, 3, 4].map(|j| at(&self.masses[j], k))),
             gust: wind.speed[k],
             drift: (
                 &wind.drift_east[k * n..(k + 1) * n],
@@ -3028,6 +3155,8 @@ pub(super) struct Place {
     pub(super) cap_mass: f64,
     /// What its air exchanges with its ground reads of the year's wind and moisture (F269).
     pub(super) contact: Contact,
+    /// The share of its land snow can lie on (F487).
+    pub(super) bears: f64,
 }
 
 impl Place {
@@ -3140,6 +3269,7 @@ impl Layout {
                     cap: s.ice,
                     cap_mass: 0.0,
                     contact: Contact::default(),
+                    bears: 1.0,
                 })
                 .collect(),
             links: place_links((n_lat, n_lon)),
@@ -3174,7 +3304,7 @@ impl Layout {
 }
 
 /// A step of a place's ground recorded through the lockstep (F239, F245): the step, the
-/// ground, its frost, the frost point, the air over it and the land's albedo.
+/// ground, its frost, the frost point, the air over it, the land's albedo and how wet it stood.
 pub(super) struct Record {
     pub(super) k: usize,
     pub(super) t: Vec<f64>,
@@ -3182,6 +3312,7 @@ pub(super) struct Record {
     pub(super) point: f64,
     pub(super) air: f64,
     pub(super) albedo: f64,
+    pub(super) wet: f64,
 }
 
 /// A place's ground, its frost and its sea through the lockstep (F239, F245), and its last
@@ -3219,14 +3350,15 @@ pub(super) struct Run {
     /// The steps recorded.
     pub(super) records: Vec<Record>,
     /// The frost, the sea's ice and the land's snow at the end of each step of the cycle,
-    /// kg/m² (F246, F271), and the snow the land's melt took through each step, kg/m², NaN
-    /// where its year's snow is unknown (F277); and the snow the step's melt took, kg/m².
-    pub(super) masses: [Vec<f32>; 4],
+    /// kg/m² (F246, F271), the snow the land's melt took through each step, kg/m², NaN where
+    /// its year's snow is unknown (F277), and the share of the land whose snow gave its air
+    /// vapour (F487); and the snow the step's melt took, kg/m².
+    pub(super) masses: [Vec<f32>; 5],
     pub(super) melted: f64,
     /// The sunlight its air took at the step, W/m² over the place (M58).
     pub(super) sun_air: f64,
-    /// The latent heat the air's deficit drew from its wet surfaces at the step, W/m² over
-    /// the place (M59).
+    /// The latent heat the air's deficit drew from its open sea at the step, W/m² over the place
+    /// (M59).
     pub(super) dried: f64,
     /// The land's snow, kg/m² of its water, the snow that falls on it through each step of the
     /// cycle, kg/m²/s, none where its year's snow is unknown, and the column as the step began
@@ -3234,6 +3366,10 @@ pub(super) struct Run {
     pub(super) snow: f64,
     pub(super) snowfall: Vec<f32>,
     pub(super) start: Vec<f64>,
+    /// The share of its land that gives its air vapour at the step from its snow, and from its
+    /// snow or its wet ground (F487).
+    pub(super) snowy: f64,
+    pub(super) wet: f64,
     /// The surface's temperature at the end of each step of the cycle (F256), and its sea's
     /// (F268).
     pub(super) surface: Vec<f32>,
@@ -3333,11 +3469,14 @@ impl Run {
                 vec![0.0; steps],
                 vec![0.0; steps],
                 vec![melt_unknown; steps],
+                vec![0.0; steps],
             ],
             melted: 0.0,
             sun_air: 0.0,
             dried: 0.0,
             snow: 0.0,
+            snowy: 0.0,
+            wet: place.contact.wet,
             snowfall: if snowfall.len() == steps {
                 snowfall.to_vec()
             } else {
@@ -3392,6 +3531,14 @@ impl Run {
             emitted + rest * e * black(self.t[0]),
             reflects + rest * (1.0 - e),
         )
+    }
+
+    /// The land's contact with its air as the step has it, its snow giving vapour (F487).
+    pub(super) fn over(&self, place: &Place) -> Contact {
+        Contact {
+            wet: self.wet,
+            ..place.contact
+        }
     }
 
     /// The frost's gas the place holds out of the air over its area, kg/m²: its frost on the
@@ -3463,6 +3610,7 @@ impl Run {
         self.masses[2][k] = self.snow as f32;
         if !self.snowfall.is_empty() {
             self.masses[3][k] = self.melted as f32;
+            self.masses[4][k] = self.snowy as f32;
         }
         self.surface[k] = self.t[0] as f32;
         self.sea_surface[k] = self.sea.map_or(0.0, |s| s.surface) as f32;
@@ -3474,6 +3622,7 @@ impl Run {
                 point,
                 air,
                 albedo: self.albedo,
+                wet: self.wet,
             });
         }
     }

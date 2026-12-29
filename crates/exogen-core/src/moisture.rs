@@ -63,7 +63,8 @@ use crate::grid::projection::{PaddedField, sample_bilinear};
 use crate::grid::{CubeSphere, lon_lat_from_direction};
 use crate::params::ParamGraph;
 use crate::params::derive::physics::{
-    mean_heat_capacity, mean_molecular_mass, vapour_pressure, volatile,
+    freezing_point, mean_heat_capacity, mean_molecular_mass, partial_pressures, vapour_pressure,
+    volatile,
 };
 use crate::wind::Site;
 use std::f64::consts::{PI, TAU};
@@ -71,8 +72,10 @@ use std::f64::consts::{PI, TAU};
 /// What the moisture reads of the body, its air and its liquid (F268).
 #[derive(Clone, Copy, Debug)]
 pub struct Air {
-    /// The working liquid's vapour.
+    /// The working liquid's vapour, and the temperature its rain freezes at, K, none where it
+    /// never does (F486).
     pub vapour: &'static Volatile,
+    pub freezes: Option<f64>,
     /// The surface pressure at the datum, Pa, the air's molecular mass, kg/mol, its heat
     /// capacity, J/kg/K, and its scale height, m.
     pub pressure: f64,
@@ -115,6 +118,7 @@ impl Air {
         let circulation = crate::wind::Air::from_graph(graph);
         Some(Self {
             vapour,
+            freezes: freezing_point(vapour, &partial_pressures(composition, pressure)),
             pressure,
             molar_mass: mean_molecular_mass(composition),
             heat_capacity: mean_heat_capacity(composition),
@@ -193,10 +197,15 @@ impl Air {
         saturated / time * rise.exp()
     }
 
-    /// The share of the precipitation at `t` that falls as snow: half at a kelvin above the
-    /// liquid's freezing point, the rest in a logistic a kelvin wide (Jennings et al. 2018).
+    /// The share of the precipitation that falls as snow where the air near the ground,
+    /// RAIN_SNOW_HEIGHT m up (F487), stands at `t`: half at a kelvin above the liquid's freezing
+    /// point, the rest in a logistic a kelvin wide (Jennings et al. 2018); none where it never
+    /// freezes (F486).
     fn snow_share(&self, t: f64) -> f64 {
-        let x = (t - self.vapour.t_triple - RAIN_SNOW_OFFSET) / RAIN_SNOW_WIDTH;
+        let Some(point) = self.freezes else {
+            return 0.0;
+        };
+        let x = (t - point - RAIN_SNOW_OFFSET) / RAIN_SNOW_WIDTH;
         1.0 / (1.0 + x.clamp(-50.0, 50.0).exp())
     }
 
@@ -296,7 +305,8 @@ pub type Solve<'s> = dyn Fn(&[Vec<(usize, f64)>], &[f64], &[f64], &mut [f64]) + 
 /// the wind, m/s, the land's surface and the sea's at the datum, K, the sea's ice, kg/m², the
 /// year's snowpack on the land, its snow at the step's end and what its melt took through the
 /// step, kg/m² of the land, NaN where its year's snow is unknown and none without the year's
-/// snowpack (F277), and the gusts about the wind.
+/// snowpack (F277), and the share of the land whose snow gave its air vapour through the step
+/// (F487), and the gusts about the wind.
 pub struct Weather<'a> {
     pub air: &'a [f64],
     pub east: &'a [f32],
@@ -304,7 +314,7 @@ pub struct Weather<'a> {
     pub land: Vec<f64>,
     pub sea: Vec<f64>,
     pub ice: Vec<f64>,
-    pub snow: Option<(Vec<f64>, Vec<f64>)>,
+    pub snow: Option<[Vec<f64>; 3]>,
     /// The body's mean wind at the step, m/s, the weather's gusts about each place's mean
     /// wind.
     pub gust: f64,
@@ -1007,6 +1017,10 @@ pub fn rain<'a>(
     // holds (F433): beta's, the ground's wetness, as its heat for its air reads it.
     let mut draw = vec![0.0; n];
     let mut store = vec![0.0; n];
+    // The share of its land whose snow gives the air vapour as freely as wet ground does, the
+    // climate's own year's, from the store and no more than it holds, and the ground under it
+    // none (F487).
+    let mut pack = vec![0.0; n];
     // The surface layer over each place's sea and its land (M63), its exchange over its
     // neutral.
     let layer = crate::surface_layer::SurfaceLayer {
@@ -1015,6 +1029,9 @@ pub fn rain<'a>(
     };
     let (mut over_sea, mut over_land) = (vec![1.0; n], vec![1.0; n]);
     let (mut humid, mut sea_q, mut soil_q) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+    // The air near each place's land, or its sea where it has none, by which its rain falls as
+    // snow (F487).
+    let mut near = vec![0.0; n];
     let (mut east, mut north) = (vec![0.0; n], vec![0.0; n]);
     let (mut heats, mut eddies) = (vec![0.0; n], vec![0.0; n]);
     let mut carries = vec![0.0; n];
@@ -1074,7 +1091,12 @@ pub fn rain<'a>(
                 if sites[p].sea > 0.0 {
                     over_sea[p] = layer.exchange(now.sea[p], now.air[p], speed);
                 }
-                pond[p] = (0.0, 0.0);
+                near[p] = if land[p] > 0.0 {
+                    layer.near_ground(soil, ground[p], speed)
+                } else {
+                    layer.near_ground(now.sea[p], ground[p], speed)
+                };
+                (pond[p], pack[p]) = ((0.0, 0.0), 0.0);
                 if land[p] > 0.0 {
                     over_land[p] = layer.exchange(soil, ground[p], speed);
                     // A bucket gives no more through the step than it holds as the step
@@ -1085,6 +1107,11 @@ pub fn rain<'a>(
                     let most = x * soil_q[p];
                     if most > 0.0 {
                         draw[p] = beta[p].min(bucket[p] / (most * dt));
+                        if let Some([_, melted, gives]) = &now.snow
+                            && melted[p].is_finite()
+                        {
+                            pack[p] = gives[p].min(store[p] / (most * dt));
+                        }
                     }
                     // Its lakes give their air what a wet ground would (F433), Penman's: the
                     // heat its ground has for its air and its air's drying power shared as a
@@ -1107,10 +1134,9 @@ pub fn rain<'a>(
                 // own; the wet land into air at its column's saturation (M74), its buckets'
                 // share of it; its lakes theirs (F433).
                 let open = sites[p].sea * (-now.ice[p] / SEA_ICE_COVER_MASS).exp() * over_sea[p];
-                let wet = land[p]
-                    * (1.0 - lake[p])
-                    * (draw[p] + (1.0 - draw[p]) * damp[p])
-                    * over_land[p];
+                let bare = draw[p] + (1.0 - draw[p]) * damp[p];
+                let wet =
+                    land[p] * (1.0 - lake[p]) * (pack[p] + (1.0 - pack[p]) * bare) * over_land[p];
                 let sea = (sea_q[p] - marine * humid[p]).max(0.0);
                 let ponds = land[p] * lake[p];
                 gives[p] = exchange[p] * (open * sea + wet * soil_q[p]) + ponds * pond[p].0;
@@ -1320,24 +1346,27 @@ pub fn rain<'a>(
                 let (mut ran, mut drawn) = (0.0, 0.0);
                 if land[p] > 0.0 {
                     let deficit = soil_q[p] - r * humid[p];
-                    let dried = exchange[p] * over_land[p] * draw[p] * deficit;
+                    let from_snow = exchange[p] * over_land[p] * pack[p] * deficit;
+                    let bare = exchange[p] * over_land[p] * (1.0 - pack[p]);
+                    let dried = bare * draw[p] * deficit;
                     // What the air would take from the land wet beyond what its bucket
                     // gives, and what its ground gives of that from its table (F436).
-                    let wanted = exchange[p] * over_land[p] * (1.0 - draw[p]) * deficit;
+                    let wanted = bare * (1.0 - draw[p]) * deficit;
                     drawn = wanted * damp[p];
-                    let pack = now
+                    let laid = now
                         .snow
                         .as_ref()
-                        .map(|(lying, melted)| (lying[p], melted[p]));
-                    let wet = match pack.filter(|&(_, melted)| melted.is_finite()) {
+                        .map(|[lying, melted, _]| (lying[p], melted[p]));
+                    let wet = match laid.filter(|&(_, melted)| melted.is_finite()) {
                         Some((lying, melted)) => {
-                            let cold = air.snow_share(ground[p]);
+                            let cold = air.snow_share(near[p]);
                             let share = if lying + melted > 0.0 {
                                 melted / (lying + melted)
                             } else {
                                 1.0 - cold
                             };
-                            store[p] = (store[p] + dt * fell * cold).min(SNOW_MOST_MASS);
+                            let gains = dt * (fell * cold - from_snow);
+                            store[p] = (store[p] + gains).clamp(0.0, SNOW_MOST_MASS);
                             let melts = store[p] * share.clamp(0.0, 1.0);
                             store[p] -= melts;
                             fell * (1.0 - cold) + melts / dt
@@ -1364,7 +1393,7 @@ pub fn rain<'a>(
                 }
                 if last {
                     out.falling[k * n + p] = fell as f32;
-                    out.snow[k * n + p] = air.snow_share(ground[p]) as f32;
+                    out.snow[k * n + p] = air.snow_share(near[p]) as f32;
                     out.saturations[k * n + p] = r as f32;
                     out.precipitation[p] += fell / steps as f64;
                     out.evaporation[p] += given / steps as f64;
@@ -1540,6 +1569,7 @@ mod tests {
     fn earth_air() -> Air {
         Air {
             vapour: volatile("H2O").unwrap(),
+            freezes: Some(volatile("H2O").unwrap().t_triple),
             pressure: 101_325.0,
             molar_mass: 0.028_97,
             heat_capacity: 1_004.0,
@@ -1891,6 +1921,23 @@ mod tests {
         years: f64,
         drains: Option<&Drains>,
     ) -> Moisture {
+        strip_under(air, ground, wind, drifts, years, (drains, None))
+    }
+
+    /// The snow at a latitude all year (F277, F487): what lies, what melts through a step, and
+    /// the share of its land whose snow gives its air vapour; and how much warmer than its air
+    /// its ground stands there, K.
+    type Laid<'a> = &'a dyn Fn(f64) -> [f64; 4];
+
+    /// The strip under the snow `snow` gives at each latitude.
+    fn strip_under(
+        air: &Air,
+        ground: impl Fn(f64) -> (f64, f64),
+        wind: impl Fn(f64) -> f64,
+        drifts: bool,
+        years: f64,
+        (drains, snow): (Option<&Drains>, Option<Laid<'_>>),
+    ) -> Moisture {
         let (n_lat, steps) = (46usize, 360usize);
         let dphi = PI / (n_lat - 1) as f64;
         let sites: Vec<Site> = (0..n_lat)
@@ -1917,14 +1964,24 @@ mod tests {
         let seas: Vec<f64> = temps.iter().map(|t| t + 1.0).collect();
         let north: Vec<f32> = sites.iter().map(|s| wind(s.lat) as f32).collect();
         let east = vec![0.0f32; n_lat];
+        let laid = snow.map(|of| {
+            let at = |j: usize| sites.iter().map(|s| of(s.lat)[j]).collect::<Vec<f64>>();
+            [at(0), at(1), at(2)]
+        });
+        let warmer = |s: &Site| snow.map_or(1.0, |of| of(s.lat)[3]);
+        let lands: Vec<f64> = temps
+            .iter()
+            .zip(&sites)
+            .map(|(t, s)| t + warmer(s))
+            .collect();
         let weather = |_: usize| Weather {
             air: &temps,
             east: &east,
             north: &north,
-            land: seas.clone(),
+            land: lands.clone(),
             sea: seas.clone(),
             ice: vec![0.0; n_lat],
-            snow: None,
+            snow: laid.clone(),
             gust: 6.0,
             drift: (&east, if drifts { &north } else { &east }),
             equator: 0.0,
@@ -1965,6 +2022,71 @@ mod tests {
             drains,
         )
         .expect("a year")
+    }
+
+    /// F487. The vapour snow gives its air had fallen as snow. On polar land a tenth of whose
+    /// snow melts at each step, what falls in a year either goes back into the air or runs off,
+    /// however much its snow gives. And where no snow falls, a climate that had some there adds
+    /// nothing.
+    #[test]
+    fn snow_gives_its_air_what_fell() {
+        let air = earth_air();
+        let year = |(from, to): (f64, f64), gives: f64, warmer: f64| {
+            let there = |lat: f64| (from..to).contains(&lat.abs().to_degrees());
+            let ground = |lat: f64| (if there(lat) { 0.0 } else { 1.0 }, 0.0);
+            let snow = |lat: f64| match there(lat) {
+                true => [45.0, 5.0, gives, warmer],
+                false => [0.0, 0.0, 0.0, 1.0],
+            };
+            let m = strip_under(&air, ground, |_| 0.0, false, 1.0, (None, Some(&snow)));
+            let over = |of: &[f64]| {
+                let land = (0..m.weights.len()).filter(|&p| m.land[p] > 0.5);
+                let (sum, area) = land.fold((0.0, 0.0), |(s, a), p| {
+                    (s + m.weights[p] * of[p], a + m.weights[p])
+                });
+                sum / area * 365.25 * SECONDS_PER_DAY
+            };
+            let [falls, goes, runs] =
+                [&m.precipitation, &m.evaporation, &m.runoff].map(|of| over(of));
+            println!(
+                "land from {from} to {to} degrees, {warmer} K over its air, its snow giving over {gives} of it: {falls:.1} kg/m² falls a year, {goes:.1} goes and {runs:.1} runs off"
+            );
+            [falls, goes, runs]
+        };
+        let polar = (60.0, 91.0);
+        for warmer in [1.0, 6.0] {
+            let [still, some, free] = [0.0, 0.3, 0.9].map(|gives| year(polar, gives, warmer));
+            for [falls, goes, runs] in [still, some, free] {
+                let left = falls - goes - runs;
+                assert!(left.abs() < 0.02 * falls, "{left} of {falls}");
+            }
+            assert!(some[1] > still[1] && free[1] > some[1]);
+        }
+        let warm = (0.0, 30.0);
+        for (a, b) in year(warm, 0.0, 1.0).into_iter().zip(year(warm, 0.9, 1.0)) {
+            assert!((a - b).abs() < 1e-6 * a.abs().max(1.0), "{a} {b}");
+        }
+    }
+
+    /// F487. What falls on frozen ground through a shallow layer of cold air is snow, though the
+    /// air 10 m up is far over freezing, and over ground as warm as that air it is rain.
+    #[test]
+    fn snow_falls_on_frozen_ground_under_warm_air() {
+        let air = earth_air();
+        let there = |lat: f64| (30.0..45.0).contains(&lat.abs().to_degrees());
+        let ground = |lat: f64| (if there(lat) { 0.0 } else { 1.0 }, 0.0);
+        let snows = |warmer: f64| {
+            let snow = |lat: f64| [0.0, 0.0, 0.0, if there(lat) { warmer } else { 1.0 }];
+            let m = strip_under(&air, ground, |_| 0.0, false, 1.0, (None, Some(&snow)));
+            let n = m.weights.len();
+            let land: Vec<usize> = (0..n).filter(|&p| m.land[p] > 0.5).collect();
+            land.iter().map(|&p| m.snow[p] as f64).sum::<f64>() / land.len() as f64
+        };
+        let [frozen, mild] = [-30.0, 1.0].map(snows);
+        println!(
+            "under air at 278 to 289 K {frozen:.3} of what falls on ground 30 K colder is snow, and {mild:.3} on ground a kelvin warmer"
+        );
+        assert!(frozen > 0.95 && mild < 0.05, "{frozen} {mild}");
     }
 
     /// F431: a column rains its saturated vapour over Earth's time where its ground absorbs
@@ -2637,5 +2759,17 @@ mod tests {
         assert!((onset - 1.0).abs() < 1e-9, "{onset}");
         assert!(air.rain(0.8 * 65.0, 65.0) > 10.0 * air.rain(0.6 * 65.0, 65.0));
         assert!(air.snow_share(260.0) > 0.99 && air.snow_share(280.0) < 0.01);
+        // Methane's rain under Titan's nitrogen never freezes, and under a tenth of a bar it does
+        // (F486).
+        let methane = volatile("CH4").unwrap();
+        let under = |pressure: f64| Air {
+            vapour: methane,
+            freezes: freezing_point(methane, &[(volatile("N2").unwrap(), pressure)]),
+            ..air
+        };
+        assert_eq!(under(1.4e5).snow_share(70.0), 0.0);
+        let thin = under(1e4);
+        let point = thin.freezes.unwrap();
+        assert!((thin.snow_share(point + RAIN_SNOW_OFFSET) - 0.5).abs() < 1e-9 && point < 90.0);
     }
 }

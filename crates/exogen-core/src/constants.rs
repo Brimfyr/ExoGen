@@ -2850,6 +2850,9 @@ pub const SECONDS_PER_DAY: f64 = 86_400.0;
 /// hemisphere's land, the rest in a logistic RAIN_SNOW_WIDTH kelvin wide.
 pub const RAIN_SNOW_OFFSET: f64 = 1.0;
 pub const RAIN_SNOW_WIDTH: f64 = 1.0;
+/// F487: the height of the air that law reads, m: Jennings et al.'s stations measured it some 1.5
+/// to 2 m up, and their gridded data at 2.
+pub const RAIN_SNOW_HEIGHT: f64 = 2.0;
 /// F268: the land's bucket (Manabe 1969): SOIL_CAPACITY m of the liquid, evaporating at the
 /// full rate of wet ground while BUCKET_FULL_SHARE full and in proportion below.
 pub const SOIL_CAPACITY: f64 = 0.15;
@@ -2896,12 +2899,26 @@ pub const OROGRAPHIC_SHADOW_NEWTON: usize = 12;
 pub const SNOW_COVER_MASS: f64 = 8.44;
 pub const SNOW_DENSITY: f64 = 300.0;
 pub const SNOW_MOST_MASS: f64 = 1_000.0;
-/// F273: the years the land's snow runs on finer ground to come to its own year; and its melt
-/// for each kelvin of the air past its point, kg/m²/s/K, where the body's own snow never both
-/// lies and melts, so that its own cannot be found: Earth's snow's, some 4.5 mm a day (Hock
-/// 2003: 2.5 to 11.6).
-pub const SNOW_FINE_YEARS: usize = 3;
-pub const SNOW_MELT_PER_DEGREE: f64 = 4.5 / 86_400.0;
+/// F486: what the finer ground's snow takes is worked out under each place's air as it stands at
+/// the sea's level and as much colder as these, K, and read between them by the ground's height.
+/// They stand close where air at a place may cross the melting point, for the heat it brings bends
+/// there.
+pub const SNOW_LEVELS: usize = 8;
+pub const SNOW_AIR_COLDER: [f64; SNOW_LEVELS] = [0.0, 4.0, 8.0, 12.0, 17.0, 24.0, 36.0, 60.0];
+/// F486: the rounds of Newton's method that find how cold snow lies under its melting point.
+pub const SNOW_SURFACE_NEWTON: usize = 6;
+/// F487: the most rounds of Newton's method that find the snow that lies through a step.
+pub const SNOW_STEP_NEWTON: usize = 40;
+/// F486: volatiles whose liquids mix at any share. The rain of one takes up the others from its
+/// air, and freezes the colder for it, or never.
+pub const MIXING_VOLATILES: [&str; 3] = ["CH4", "C2H6", "N2"];
+/// F486: how many times its share of a liquid a gas dissolved in it stands under of its own
+/// saturation pressure: nitrogen in methane, which holds 0.20 of it on Titan (Thompson et al. 1992,
+/// as Lora et al. 2014 take it), for each pair of those.
+pub const DISSOLVED_ACTIVITY: f64 = 2.0;
+/// F486: how long snow has had to gather where more falls through a year than goes, yr (a stated
+/// choice: a climate's year stands for some thousand of its kind).
+pub const SNOW_GATHERS_YR: f64 = 1_000.0;
 /// F271: the land's snow's colour, linear reflectance: aged snow's some 0.8 to 0.9 across the
 /// visible, bluer than its red (Warren 1982).
 pub const SNOW_COLOUR: [f32; 3] = [0.84, 0.87, 0.90];
@@ -3011,13 +3028,16 @@ pub const CYCLE_PRECESSION_SEASONS: usize = 4;
 pub const CAP_POINT_LEVELS: usize = 9;
 /// F241: the densities of the ices the caps lay, kg/m³: water's ice Ih, the default; solid
 /// carbon dioxide near its frost point (Mangan et al. 2017: 1.5 to 1.6 g/cm³); alpha
-/// nitrogen (Scott 1976); solid methane; solid ammonia.
-pub const ICE_DENSITIES: [(&str, f64); 5] = [
+/// nitrogen (Scott 1976); solid methane; solid ammonia; and (F487) solid sulfur dioxide (Post et
+/// al. 1952's cell, in Song et al. 2005) and ethane (van Nes and Vos 1978, in Hudson et al. 2009).
+pub const ICE_DENSITIES: [(&str, f64); 7] = [
     ("H2O", 917.0),
     ("CO2", 1_560.0),
     ("N2", 1_027.0),
     ("CH4", 522.0),
     ("NH3", 817.0),
+    ("SO2", 1_920.0),
+    ("C2H6", 719.0),
 ];
 /// F241: the yield stress of a cap's ice in Nye's (1951) plastic profile, Pa: the basal
 /// shear stress under the ice sheets, 50 to 150 kPa (Cuffey and Paterson 2010), the least a
