@@ -229,6 +229,8 @@ Closed in the eighteenth milestone. The share is the renewal of the peak flux, s
 
 F75 gives an icy moon's shell the tides its rheology dissipates, and F68 a porous interior its own; a rocky body's tides still come from `interior.love_number_k2` and `interior.dissipation_q` by composition class (F13): Io's k₂/Q is 0.012 against the measured 0.015 (Lainey et al. 2009), but a rocky body's dissipation does not change with its temperature, so Io's heat cannot run away or limit itself, and the Laplace resonance's cycles (Bagheri et al. 2026: driven by Io's melt-dependent dissipation) cannot arise from it. The same k₂ and Q set every body's locking timescale. An icy moon's rocky interior below its ocean dissipates nothing unless it is porous.
 
+Found on 2026-12-29: an icy world that circles a star gets no tides in its shell at all, for that law asks for a planet (`shell_tides`). By the same law a Titan-sized one round a red dwarf would get 0.07 mW/m² at an eccentricity of 0.01, and an Earth-sized one nearer in, at 0.1, some 50. A moon's tilt heats nothing anywhere, and Triton's ocean may live on it (Nimmo and Spencer 2015).
+
 Direction: a rocky interior's imaginary Love number from its Maxwell or Andrade rheology at its temperature and melt fraction, as F75 does for a shell (Bagheri et al. 2026; Renaud and Henning 2018), so that its tides rise and fall with its heat.
 
 When: the Io milestone.
