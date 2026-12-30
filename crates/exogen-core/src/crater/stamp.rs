@@ -25,8 +25,8 @@ use crate::constants::{
     ROUGHNESS_HURST,
 };
 use crate::constants::{
-    EJECTA_COVERAGE_TAPER, EJECTA_EDGE_RAGGEDNESS, EJECTA_EXPONENT, EJECTA_FULL_COVER,
-    EJECTA_JET_ONSET, EJECTA_PURE_RADII, MELT_EDGE_WIDTH, MELT_POND_CELLS, MELT_POND_THRESHOLD,
+    EJECTA_EDGE_RAGGEDNESS, EJECTA_EXPONENT, EJECTA_FULL_COVER, EJECTA_JET_ONSET,
+    EJECTA_PURE_RADII, MELT_EDGE_WIDTH, MELT_POND_CELLS, MELT_POND_THRESHOLD,
     OUTER_RING_HEIGHT_FRACTION, RING_CRENULATION, RING_PRESENCE, RING_WIDTH_FRACTION,
 };
 use crate::constants::{
@@ -2165,8 +2165,7 @@ pub fn ejecta_coverage(re: f64, radius: f64, cont: f64, r_max: f64, jet: f64) ->
     let thickness = (cont / re).powf(-EJECTA_EXPONENT) * jet.max(1e-6).powf(jets);
     let raw = 1.0 - (-std::f64::consts::LN_2 * thickness).exp();
     let cover = (raw / EJECTA_FULL_COVER).min(1.0);
-    let taper = ((r_max - re) / (EJECTA_COVERAGE_TAPER * r_max)).clamp(0.0, 1.0);
-    cover * taper
+    cover * super::morphology::tapers(re, r_max)
 }
 
 /// The surface age a cell carries after a deposit of the event's time covered the share

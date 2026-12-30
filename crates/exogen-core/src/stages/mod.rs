@@ -518,7 +518,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 286;
+pub const FINISH_VERSION: u64 = 287;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -1197,7 +1197,7 @@ pub fn run_coarse_loop(
             None
         };
         if let Some(w) = water {
-            rain.rained((t0.max(rained_from), t1), w.year, &w.wear);
+            rain.rained((t0.max(rained_from), t1), w.year, (&w.wear, &w.sea));
         }
         let water = water.filter(|w| rivers_run && w.runs());
         let moved = slopes.step(
@@ -2092,12 +2092,6 @@ pub fn finish(
         }
         kept
     };
-    // What a ring's trough or ridge, m, has kept at a place since its time, once worn and buried
-    // (F471, F472).
-    let weathered = |relief: f64, wavelength: f64, time: f64, place: [f64; 3]| -> f64 {
-        rain.as_ref()
-            .map_or(relief, |r| r.ring_left(relief, wavelength, place, time))
-    };
     // What a relief, m, at a wavelength keeps since its time (F195 over F70): no more than
     // the lid's strength holds up through the steps since, the flow leaving its share of
     // the rest, and each later episode's thinned shell its own share.
@@ -2176,9 +2170,7 @@ pub fn finish(
                         return None;
                     }
                     let inflow = 1.0 - relaxation::survival(diameter, RING_INFLOW_GYR, &local);
-                    let relief = |r: f64, l: f64, place: [f64; 3]| {
-                        weathered(crater_relief(r, l, time, center), l, time, place)
-                    };
+                    let relief = |r: f64, l: f64| crater_relief(r, l, time, center);
                     // The share of a graben no later crater as wide has struck out: the
                     // equilibrium the craters themselves come to, at the graben's width
                     // (F97).
@@ -2198,6 +2190,7 @@ pub fn finish(
                             lithosphere,
                             inflow,
                             relief: &relief,
+                            rain: rain.as_ref(),
                             survives: &survives,
                         },
                         &inputs.scaling,
@@ -2658,7 +2651,8 @@ pub fn finish(
                         // What the rain of its life has left of it, and the sediment about it
                         // (F471, F472), less what the coarse grid's own rivers leave of that.
                         let (wear, silt) = rain.as_ref().map_or((0.0, 0.0), |r| {
-                            r.on_crater(c.center, dim.radius / body_radius, c.time_gyr)
+                            let rim = (c.center, dim.radius / body_radius, dim.rim_height);
+                            r.on_crater(rim, c.time_gyr)
                         });
                         if wear > 0.0 || silt > 0.0 {
                             walls = walls.worn(wear, 1.0).buried(silt);
@@ -3076,8 +3070,9 @@ pub fn finish(
                         let mut rim = 1.0;
                         if let Some(rain) = &rain {
                             let fresh = table.measured_depth();
-                            let (wear, silt) =
-                                rain.on_crater(c.center, dim.radius / body_radius, c.time_gyr);
+                            let high = dim.rim_height * scale;
+                            let (wear, silt) = rain
+                                .on_crater((c.center, dim.radius / body_radius, high), c.time_gyr);
                             let now = table.worn(wear, scale).buried(silt / scale.max(1e-9));
                             rim =
                                 table.rim_of(&now.values, crate::crater::wear::crest(&now.values));
@@ -3314,12 +3309,10 @@ pub fn finish(
             )
         }
     });
-    // Before when the craters too small to draw are worn away or buried (F471, F472).
+    // Before when the craters too small to draw have lost their steep walls (F471, F472), and what
+    // is left of their relief (F491).
     let gone = rain.as_ref().map(|r| r.gone(grid, d_min, &inputs.scaling));
-    let buried = match (buried, &gone) {
-        (Some(b), Some(g)) => Some(b.iter().zip(g).map(|(b, g)| b.max(*g)).collect()),
-        (b, g) => b.or_else(|| g.clone()),
-    };
+    let faded = (rain.as_ref()).map(|r| r.fading(d_min, &inputs.scaling, present));
     let roughness_share = roughness::apply(
         &mut layers,
         body_radius,
@@ -3329,6 +3322,7 @@ pub fn finish(
         present,
         Some(&renewal.keep),
         buried.as_deref(),
+        faded.as_ref(),
         screened
             .as_ref()
             .map(|f| f as &(dyn Fn(usize, f64) -> f64 + Sync)),
@@ -3615,7 +3609,7 @@ pub fn finish(
         out.height.hash(),
         out.maturity.hash(),
         out.rays.hash(),
-        sea_level.to_bits(),
+        out.sea_level.to_bits(),
     ]);
     sink.report(Progress {
         stage: "finishing",

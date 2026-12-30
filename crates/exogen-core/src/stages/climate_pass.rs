@@ -538,12 +538,21 @@ pub(crate) fn run_hydrology(
     let moisture = state
         .water_air
         .and_then(|air| state.cycle.moisture_over(&air, &heights, drains.as_ref()));
+    // How well its rain and its climate agree (F487).
+    let out_of_place = moisture
+        .as_ref()
+        .and_then(|rain| state.cycle.coupling(Some(rain)))
+        .zip(state.coupling.as_ref())
+        .map(|(own, under)| own.moved_from(under, &state.cycle.sites));
+    if let (Some(rain), Some(snow)) = (&moisture, &mut state.cycle.cryosphere) {
+        snow.falls_as(&rain.falling);
+    }
     let grains = crate::aeolian::supply::Supply::new(
         graph,
         moisture
             .as_ref()
             .zip(state.water_air)
-            .map(|(m, air)| (m, air.vapour.t_triple)),
+            .map(|(m, air)| (m, air.melting())),
     );
     // The gusts of the storms its rain falls in (F464).
     let storms = moisture.as_ref().zip(state.water_air).and_then(|(m, air)| {
@@ -609,7 +618,7 @@ pub(crate) fn run_hydrology(
     // Transfer thawed soil before waves, glaciers and rivers read their bed.
     let mut hillslope = super::hillslope::Budget::default();
     if let (Some((shed, _, sea, _)), Some(air)) = (&mut land_water, &state.water_air) {
-        let wet = super::hillslope::wet_field(&state.cycle, shed, air.vapour);
+        let wet = super::hillslope::wet_field(&state.cycle, shed, air);
         hillslope = slopes.step(
             layers,
             Some((&wet, state.sea_level)),
@@ -891,7 +900,7 @@ pub(crate) fn run_hydrology(
                 cover.as_slice(),
                 &|c| land.as_slice()[c] as f64,
                 graph.str("materials.bedrock"),
-                (air.vapour, air.gravity),
+                (air.vapour, air.melting(), air.gravity),
             );
             let (mut rivers, table) = crate::ground::route_through(
                 grid,
@@ -937,7 +946,10 @@ pub(crate) fn run_hydrology(
             lon.to_degrees()
         );
     }
-    let water_summary = moisture.as_ref().map(crate::moisture::Moisture::summary);
+    let water_summary = moisture.as_ref().map(|m| crate::moisture::Summary {
+        out_of_place: out_of_place.unwrap_or(f64::NAN),
+        ..m.summary()
+    });
     if let (Some(w), true) = (&water_summary, std::env::var_os("EXOGEN_DEBUG").is_some()) {
         eprintln!(
             "moisture: {} falls at {:.0} kg/m² a year over the body and evaporates at {:.0}; over the land {:.0} falls, {:.0} evaporates and {:.0} runs off; {:.1}% of the land arid, {:.1}% hyper-arid",

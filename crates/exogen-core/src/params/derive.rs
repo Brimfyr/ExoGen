@@ -2699,6 +2699,10 @@ fn historical_working_liquid(c: &Ctx) -> &'static str {
 /// mean, under its gaseous air's pressure then (F263, F264, F445); none while its star held it
 /// past the runaway (F260), its water steam. Where no liquid stands today, reads the working
 /// liquid that stood in its past.
+///
+/// Methane and ethane are one liquid (F488). It stands whole while either of them would, as the
+/// finish fills it. Read one by one, a cold world's sea held only its ethane through its history
+/// and forty times as much on its map.
 pub fn volatiles_liquid_history(c: &Ctx) -> Value {
     let temperatures = c.curve("atmosphere.surface_temperature_history");
     if temperatures.points.is_empty() {
@@ -2725,24 +2729,19 @@ pub fn volatiles_liquid_history(c: &Ctx) -> Value {
                 .eval(t)
                 .max(0.0)
                 .min(bulk_cap_pressure(composition, mean));
-            let standing: f64 = species
-                .iter()
-                .map(|s| {
-                    let Some(v) = volatile(s) else { return 0.0 };
-                    let held = match *s {
-                        "H2O" if t < until => 0.0,
-                        "H2O" => water.eval(t).max(0.0),
-                        _ => inventory.get(*s).copied().unwrap_or(0.0),
-                    };
-                    let code = phase_state(v, mean + rise, p, held > 0.0);
-                    if code == PHASE_LIQUID || code == PHASE_LIQUID_AND_SOLID {
-                        held
-                    } else {
-                        0.0
-                    }
-                })
-                .sum();
-            (t, standing)
+            let (mut held, mut stands) = (0.0, false);
+            for s in species {
+                let Some(v) = volatile(s) else { continue };
+                let own = match *s {
+                    "H2O" if t < until => 0.0,
+                    "H2O" => water.eval(t).max(0.0),
+                    _ => inventory.get(*s).copied().unwrap_or(0.0),
+                };
+                let code = phase_state(v, mean + rise, p, own > 0.0);
+                stands |= code == PHASE_LIQUID || code == PHASE_LIQUID_AND_SOLID;
+                held += own;
+            }
+            (t, if stands { held } else { 0.0 })
         })
         .collect();
     Curve::new(points).into()

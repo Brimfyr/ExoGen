@@ -24,6 +24,7 @@ use crate::grid::CubeSphere;
 use crate::noise::GradientNoise;
 use crate::rng::Rng;
 use crate::stages::plume::{Trough, TroughKind, trough_depths};
+use crate::stages::rain::Past;
 use crate::stages::relaxation::Shell;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -93,9 +94,10 @@ pub struct Basin<'a> {
     pub inflow: f64,
     /// What survives from the impact to the present of a relief, m, at a wavelength, m,
     /// for the graben's own relaxation: the share the flow leaves, no more than the lid's
-    /// strength holds up (F195); and what rain and sediment have left of it at its place
-    /// (F471, F472).
-    pub relief: &'a (dyn Fn(f64, f64, [f64; 3]) -> f64 + Sync),
+    /// strength holds up (F195).
+    pub relief: &'a (dyn Fn(f64, f64) -> f64 + Sync),
+    /// The rain that has worn its ridges and laid their waste in its graben since (F471, F472).
+    pub rain: Option<&'a Past>,
     /// The share of a graben of a width, m, that no later crater as wide has struck out
     /// (F97).
     pub survives: &'a (dyn Fn(f64) -> f64 + Sync),
@@ -161,12 +163,15 @@ pub fn ring_system(
                 let length = length.min(end - along);
                 let shift = RING_OFFSET * spacing * (2.0 * rng.uniform(id, 2) - 1.0);
                 let arc_width = width * rng.range(id, 3, 0.8, 1.2);
-                // The relief the arc was born with, and what its relaxation has left of
-                // it since, at the wavelength of its trough or ridge.
+                // The relief the arc was born with, and what its relaxation and then the rain
+                // have left of it since, at the wavelength of its trough or ridge.
                 let middle = (along + 0.5 * length) / circumference * tau;
                 let place = offset(basin.center, east, north, theta, middle);
                 let born = depth * rng.range(id, 4, 0.6, 1.4);
-                let arc_depth = (basin.relief)(born, 2.0 * arc_width, place);
+                let relaxed = (basin.relief)(born, 2.0 * arc_width);
+                let arc_depth = basin.rain.map_or(relaxed, |r| {
+                    r.ring_left(relaxed, 2.0 * arc_width, place, basin.time_gyr)
+                });
                 let pieces = ((length / (RING_SURVIVAL_PIECE * width)).ceil() as usize).max(1);
                 let mut first: Option<usize> = None;
                 for k in 0..=pieces {
@@ -378,7 +383,7 @@ mod tests {
     fn basin<'a>(
         diameter: f64,
         lithosphere: f64,
-        relief: &'a (dyn Fn(f64, f64, [f64; 3]) -> f64 + Sync),
+        relief: &'a (dyn Fn(f64, f64) -> f64 + Sync),
     ) -> Basin<'a> {
         Basin {
             center: [0.0, 0.0, 1.0],
@@ -388,8 +393,45 @@ mod tests {
             lithosphere,
             inflow: 1.0,
             relief,
+            rain: None,
             survives: &|_| 1.0,
         }
+    }
+
+    /// F471, F490. Rain wears a basin's ridges and fills its graben. A sea much thinner than they are
+    /// high shelters neither, one half as deep half shelters both, and one over their tops wholly.
+    /// For a day M132 had any sea shelter one of the two, and a cold world's basins kept ridges
+    /// 2.7 km high, or troughs 3.9 km deep.
+    #[test]
+    fn rain_wears_ridges_and_graben_alike_in_a_thin_sea() {
+        let grid = CubeSphere::new(8);
+        let keep = |r: f64, _: f64| r;
+        let faults = |deep: Option<f32>| -> Vec<f64> {
+            let past = deep.map(|deep| {
+                let all = |v: f32| vec![v; grid.cell_count()];
+                let mut record = crate::stages::rain::Record::default();
+                record.rained((0.5, 1.5), 1, (&all(0.1), &all(deep)));
+                Past::new(&record, grid, 2.0).unwrap()
+            });
+            let b = Basin {
+                rain: past.as_ref(),
+                ..basin(1_000e3, 19e3, &keep)
+            };
+            let system = ring_system(&b, &callisto(), 2_410e3, 2e3).unwrap();
+            system.faults.iter().map(|f| f.depth).collect()
+        };
+        let [fresh, dry, thin, over] = [None, Some(0.0), Some(5.0), Some(5e3)].map(faults);
+        assert_eq!(over, fresh);
+        for (i, &whole) in fresh.iter().enumerate().filter(|f| f.1.abs() > 200.0) {
+            let (dry, thin) = (dry[i] / whole, thin[i] / whole);
+            assert!(
+                dry < 0.8 && thin >= dry && thin < dry + 0.02,
+                "{whole} m: {dry} {thin}"
+            );
+        }
+        let ridges = fresh.iter().filter(|&&d| d < -200.0).count();
+        let graben = fresh.iter().filter(|&&d| d > 200.0).count();
+        assert!(ridges > 5 && graben > 20, "{ridges} {graben}");
     }
 
     #[test]
@@ -397,7 +439,7 @@ mod tests {
         // F97: a ring system whose graben a fifth survive keeps about a fifth of their
         // length, in stretches, and one untouched keeps all of it.
         let scaling = callisto();
-        let kept = |r: f64, _: f64, _: [f64; 3]| r;
+        let kept = |r: f64, _: f64| r;
         let length = |survival: f64| -> f64 {
             let survives = move |_: f64| survival;
             let b = Basin {
@@ -431,7 +473,7 @@ mod tests {
 
     #[test]
     fn a_thick_lithosphere_holds_and_a_thin_one_breaks_into_rings() {
-        let keep = |r: f64, _: f64, _: [f64; 3]| r;
+        let keep = |r: f64, _: f64| r;
         let s = callisto();
         let r = 2_410e3;
         // A 1,000 km basin, Valhalla's size, on a lithosphere of 19 km: an annulus of graben from
@@ -462,7 +504,7 @@ mod tests {
 
     #[test]
     fn graben_widen_apart_and_shallow_outward() {
-        let keep = |r: f64, _: f64, _: [f64; 3]| r;
+        let keep = |r: f64, _: f64| r;
         let v = ring_system(&basin(1_000e3, 19e3, &keep), &callisto(), 2_410e3, 2e3).unwrap();
         let near = |f: &Trough| angle_between([0.0, 0.0, 1.0], f.points[0]) * 2_410e3;
         let inner: Vec<&Trough> = v
@@ -492,7 +534,7 @@ mod tests {
         // Tyre's and Callanish's graben are 0.06 and 0.055 of the depth their faults meet at,
         // Valhalla's outer graben 0.05 to 0.07 of its lithosphere (Singer et al. 2023): the
         // strain each takes up, its depth over its spacing, about a percent.
-        let keep = |r: f64, _: f64, _: [f64; 3]| r;
+        let keep = |r: f64, _: f64| r;
         for (diameter, lithosphere) in [(1_000e3, 19e3), (1_217e3, 63e3)] {
             let v = ring_system(
                 &basin(diameter, lithosphere, &keep),
@@ -521,8 +563,8 @@ mod tests {
     fn each_arc_keeps_what_its_relaxation_leaves() {
         // Every arc, graben or ridge, stands by what its own relaxation leaves of the relief
         // it was born with, at its own wavelength.
-        let keep = |r: f64, _: f64, _: [f64; 3]| r;
-        let half = |r: f64, l: f64, _: [f64; 3]| if l > 0.0 { 0.5 * r } else { r };
+        let keep = |r: f64, _: f64| r;
+        let half = |r: f64, l: f64| if l > 0.0 { 0.5 * r } else { r };
         let s = callisto();
         let whole = ring_system(&basin(1_000e3, 19e3, &keep), &s, 2_410e3, 2e3).unwrap();
         let halved = ring_system(&basin(1_000e3, 19e3, &half), &s, 2_410e3, 2e3).unwrap();

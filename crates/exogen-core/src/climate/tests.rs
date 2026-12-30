@@ -5724,6 +5724,122 @@ pub(crate) fn ammonia_world(distance: f64) -> ParamGraph {
     project.to_graph().0
 }
 
+/// A methane world cold enough to freeze (M131): Titan a fifth nearer the Sun under a twelfth of its
+/// nitrogen, its inventory 20 m of methane and half a metre of ethane.
+pub(crate) fn methane_world() -> ParamGraph {
+    let mut project = crate::presets::preset("Titan").unwrap();
+    let map = |pairs: &[(&str, f64)]| {
+        crate::params::Value::Map(pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect())
+    };
+    let values = &mut project.values;
+    values.insert("parent.semi_major_axis".into(), 1.16e12.into());
+    values.insert("atmosphere.surface_pressure".into(), 12_000.0.into());
+    values.insert(
+        "atmosphere.composition".into(),
+        map(&[("N2", 0.94), ("CH4", 0.059), ("H2", 0.001)]),
+    );
+    values.insert(
+        "volatiles.inventory".into(),
+        map(&[("H2O", 966_000.0), ("CH4", 20.0), ("C2H6", 0.5)]),
+    );
+    project.to_graph().0
+}
+
+/// F488. A sea of methane and ethane holds as much in its history as the finish pours on its map: all
+/// of it, or none before either would be liquid. The methane world's climate is too warm for its
+/// methane by itself at the body's mean and pressure, and its history had held the ethane alone, a
+/// fortieth of its sea.
+#[test]
+fn a_mixture_s_sea_is_the_same_in_its_history_and_on_its_map() {
+    let titan = crate::presets::preset("Titan").unwrap().to_graph().0;
+    for (graph, gel) in [(methane_world(), 20.5), (titan, 0.84)] {
+        assert_eq!(graph.str("volatiles.working_liquid"), "methane_ethane");
+        let mut layers = crate::fields::LayerSet::new(CubeSphere::new(16));
+        layers.bedrock = Field::from_fn(CubeSphere::new(16), |_, d| (1e3 * d[2]) as f32);
+        crate::stages::hydrosphere_fill(&graph, &mut layers, 0.0);
+        let poured = layers.liquid.area_mean();
+        assert!((poured / gel - 1.0).abs() < 1e-3, "{poured} m of {gel}");
+        let history = graph.curve("volatiles.liquid_history").unwrap();
+        let held: Vec<f64> = history.points.iter().map(|p| p.1).collect();
+        assert!(
+            held.iter().all(|&h| h == 0.0 || (h - gel).abs() < 1e-9),
+            "{held:?}"
+        );
+        assert!(held[0] == 0.0 && (history.eval(graph.f64("body.age")) - gel).abs() < 1e-9);
+    }
+}
+
+/// F486. The ground thaws where its rain does. Methane under a little nitrogen melts at 89.3 K, and
+/// under Titan's never freezes; water melts where it always does. Until M132 the slopes, the soil and
+/// the pores of a methane world's ground stayed frozen up to pure methane's 90.7 K. Its belt whose
+/// warmest days came to 90.0 to 90.7 kept every small crater, and so it had a rugged strip along one
+/// latitude (the user, 2026-12-29).
+#[test]
+fn the_ground_thaws_where_its_rain_does() {
+    let preset = |name: &str| crate::presets::preset(name).unwrap().to_graph().0;
+    let air = |graph: &ParamGraph| crate::moisture::Air::from_graph(graph, 1.0, 0.0).unwrap();
+    let (cold, titan, earth) = (methane_world(), preset("Titan"), preset("Earth"));
+    let point = air(&cold).melting();
+    assert!((point - 89.3).abs() < 0.2, "{point}");
+    assert_eq!(point, EnergyBalance::from_graph(&cold).snow.unwrap().point);
+    assert_eq!(
+        (air(&titan).melting(), air(&earth).melting()),
+        (0.0, 273.16)
+    );
+    // The crust lets liquid through where it is thawed.
+    let lets = |graph: &ParamGraph, t: f64| {
+        let air = air(graph);
+        let ground = (air.vapour, air.melting(), air.gravity);
+        crate::ground::profiles(&[0.0], &|_| t, "water_ice", ground)[0].rock_conductivity
+    };
+    assert!(lets(&cold, 90.0) > 1e2 * lets(&cold, 89.0));
+    assert!((lets(&titan, 89.0) / lets(&titan, 90.0) - 1.0).abs() < 0.1);
+}
+
+/// F487. A year is run again until it makes the rain it ran under. Where each year's rain falls just
+/// where the last one's did not, handing it on halfway settles that by the third year. Handed on
+/// whole it would swing for ever, and a mean over the world stands still all the while.
+#[test]
+fn a_year_is_run_until_it_makes_the_rain_it_ran_under() {
+    use std::cell::Cell;
+    let years = Cell::new(0);
+    // Each year is known by the rain it ran under, at two places alike.
+    let run = |answers: &dyn Fn([f64; 2]) -> [f64; 2], start: [f64; 2], most: usize| {
+        years.set(0);
+        super::cycle::until_it_agrees(
+            (start, start),
+            most,
+            |year| Some(answers(*year)),
+            |_, own, under| {
+                let apart = (own[0] - under[0]).abs() + (own[1] - under[1]).abs();
+                apart / (own[0] + own[1] + under[0] + under[1])
+            },
+            |own, under| [0, 1].map(|i| 0.5 * (own[i] + under[i])),
+            |_, under| {
+                years.set(years.get() + 1);
+                *under
+            },
+        )
+        .1
+    };
+    let swings = |rain: [f64; 2]| rain.map(|r| 1.0 - r);
+    assert_eq!((run(&swings, [0.9, 0.1], 6), years.get()), ([0.5, 0.5], 2));
+    // One that agrees from the start is run no more, and one that never does as often as it may be.
+    assert_eq!(
+        (run(&swings, [0.51, 0.49], 6), years.get()),
+        ([0.51, 0.49], 0)
+    );
+    let never = |rain: [f64; 2]| {
+        if rain[0] > 0.5 {
+            [0.0, 1.0]
+        } else {
+            [1.0, 0.0]
+        }
+    };
+    run(&never, [1.0, 0.0], 5);
+    assert_eq!(years.get(), 5);
+}
+
 /// Diagnostic: the ammonia world by its distance, its working liquid and its temperatures.
 #[test]
 #[ignore = "diagnostic: an ammonia world by its distance"]
@@ -5991,6 +6107,48 @@ fn snow_lies_where_more_falls_than_goes() {
     assert_eq!(lies[steps - 1], 0.0);
 }
 
+/// F486. The maps' snow falls in the course of the maps' rain. Two places have had all of theirs in
+/// a summer storm in the round before, too warm for snow. Rain that comes evenly on the first and
+/// storms on the second again leaves a winter's snow on the one alone, however much falls on a cell.
+#[test]
+fn the_maps_snow_falls_with_the_maps_rain() {
+    let steps = 96;
+    let winter = |k: usize| k < steps / 2;
+    let storm = |k: usize| if k == 70 { 96e-4 } else { 0.0 };
+    let mut year = SnowYear {
+        fall: vec![(0..steps).map(storm).collect(); 2],
+        air: vec![
+            (0..steps)
+                .map(|k| if winter(k) { 250.0 } else { 290.0 })
+                .collect();
+            2
+        ],
+        takes: (0..2 * steps)
+            .map(|i| if winter(i % steps) { -50.0 } else { 50.0 })
+            .map(|heat| [[heat, 0.0]; SNOW_LEVELS])
+            .collect(),
+        ice: Ice::snow_of(volatile("H2O").unwrap()),
+        dt: 365.25 * SECONDS_PER_DAY / steps as f64,
+        point: 273.16,
+        steps,
+    };
+    let peak = |year: &SnowYear, p: usize| -> f64 {
+        let lies = year.lies(&[(p, 1.0)], 0.0, Some(1e-5));
+        lies.map_or(0.0, |l| l.iter().fold(0.0f32, |a, &b| a.max(b)) as f64)
+    };
+    assert_eq!([0, 1].map(|p| peak(&year, p)), [0.0, 0.0]);
+    let now: Vec<f32> = (0..2 * steps)
+        .map(|i| if i % 2 == 0 { 1e-4 } else { storm(i / 2) })
+        .collect();
+    year.falls_as(&now);
+    let winters = 1e-5 * 0.5 * 365.25 * SECONDS_PER_DAY;
+    let [even, stormy] = [0, 1].map(|p| peak(&year, p));
+    println!(
+        "a winter's {winters:.0} kg/m²: {even:.0} where it falls evenly, {stormy:.0} under storms"
+    );
+    assert!((even / winters - 1.0).abs() < 0.01 && stormy == 0.0);
+}
+
 /// F486. Another volatile's snow: as loose as water's, so that as deep a layer hides the ground,
 /// and as dark as its ground where it melts, at its own point.
 #[test]
@@ -6128,6 +6286,65 @@ fn an_ammonia_world_s_air_keeps_to_its_ground() {
         assert!(cycle.air[0].iter().all(|a| a.is_finite() && *a > 100.0));
         assert!(air > warmest && air < most, "{air} {warmest} {most}");
     }
+}
+
+/// F487. Rain that would fall at one place in a year and at the other in the next, for each year
+/// answers the last, comes to fall on both alike once it is handed on halfway. Its contact with the
+/// ground goes with it, and rain on another layout is taken whole.
+#[test]
+fn a_swing_from_year_to_year_dies_when_rain_is_handed_on_halfway() {
+    let steps = 4;
+    let year = |falls: [f32; 2]| Coupling {
+        layout: (2, 1),
+        contacts: falls
+            .map(|f| Contact {
+                humidity: f as f64,
+                wet: 0.5 * f as f64,
+                ..Contact::default()
+            })
+            .to_vec(),
+        snowfall: falls.iter().flat_map(|&f| vec![0.5 * f; steps]).collect(),
+        falling: falls.iter().flat_map(|&f| vec![f; steps]).collect(),
+        steps,
+        currents: None,
+        wind: Vec::new(),
+        wind_steps: 0,
+        clouds: None,
+        warm: Vec::new(),
+    };
+    // Where it fell, the next year's does not.
+    let answers = |c: &Coupling| year([1.0 - c.falling[0], 1.0 - c.falling[steps]]);
+    let mut handed = year([1.0, 0.0]);
+    let whole = answers(&answers(&handed));
+    assert_eq!(whole.falling, handed.falling, "it swings for ever");
+    for round in 0..3 {
+        handed = answers(&handed).after(&handed, CLOUD_PASS_SHARE);
+        let half = |v: &[f32], f: f32| v.iter().all(|&v| v == f);
+        let alike = |c: &Contact| (c.humidity, c.wet, c.breeze) == (0.5, 0.25, 1.0);
+        assert!(half(&handed.falling, 0.5), "{round}: {:?}", handed.falling);
+        assert!(half(&handed.snowfall, 0.25), "{:?}", handed.snowfall);
+        assert!(handed.contacts.iter().all(alike), "{:?}", handed.contacts);
+    }
+    let mut other = year([1.0, 0.0]);
+    other.layout = (1, 2);
+    assert_eq!(other.clone().after(&handed, 0.5).falling, other.falling);
+    // How much falls elsewhere than before counts each place by its area.
+    let sites = [1.0, 3.0].map(|weight| crate::wind::Site {
+        lat: 0.0,
+        lon: 0.0,
+        weight,
+        sea: 0.0,
+        ice: 0.0,
+    });
+    let moved = |own: [f32; 2], under: [f32; 2]| year(own).moved_from(&year(under), &sites);
+    assert_eq!(
+        (moved([1.0, 0.0], [0.0, 1.0]), moved([0.0; 2], [0.0; 2])),
+        (1.0, 0.0)
+    );
+    assert_eq!(moved([2.0, 1.0], [2.0, 1.0]), 0.0);
+    assert!((moved([2.0, 1.0], [1.0, 1.0]) - 1.0 / 9.0).abs() < 1e-12);
+    assert!((moved([1.0, 2.0], [1.0, 1.0]) - 3.0 / 11.0).abs() < 1e-12);
+    assert_eq!(other.moved_from(&year([1.0, 0.0]), &sites), 1.0);
 }
 
 /// F487. Snow in freezing dry air gives it vapour, until the ground it covers gives as much as
@@ -6409,8 +6626,10 @@ fn snow_by_climate_and_maps(
 /// F487. The snow that cools a world's climate is the snow its maps show, and it fell from the
 /// same year's rain: here on an Earth-sized world with a sea of ammonia, under 3 bar of nitrogen.
 /// The climate's own snow never went into the air until M131, and a world without water ran one
-/// year only, under the rain of a year run dry, three times its own. Its sea and its lakes stay
-/// open, for ammonia's ice sinks in them.
+/// year only, under the rain of a year run dry, three times its own. Since M132 its years run on
+/// until its rain falls where the rain they ran under fell, all but RAIN_SETTLED of it: with a
+/// tenth allowed, its climate and its maps were a tenth apart in their snow. Its sea and its lakes
+/// stay open, for ammonia's ice sinks in them.
 #[test]
 #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
 fn a_cold_world_s_climate_and_its_maps_hold_the_same_snow() {
@@ -6446,10 +6665,12 @@ fn a_cold_world_s_climate_and_its_maps_hold_the_same_snow() {
         falls.iter().map(|&f| f as f64).sum::<f64>() / steps as f64
     });
     let own = over(&|p| rain.precipitation[p]);
+    let made = cycle.coupling(Some(&rain)).unwrap();
+    let moved = made.moved_from(coupling, &cycle.sites);
     let lapse = graph.f64("climate.lapse_rate");
     let [by_climate, by_maps, both, one] = snow_by_climate_and_maps(cycle, &rain, lapse);
     println!(
-        "a sea over {sea:.2} of it, its mean {:.1} K; it ran under {under:.1} kg/m² of rain a year and brings {own:.1}; snow lies over {by_climate:.3} of it by its climate, {by_maps:.3} by its maps, {both:.3} by both and {one:.3} by one alone",
+        "a sea over {sea:.2} of it, its mean {:.1} K; it ran under {under:.1} kg/m² of rain a year and brings {own:.1}, {moved:.3} of it elsewhere; snow lies over {by_climate:.3} of it by its climate, {by_maps:.3} by its maps, {both:.3} by both and {one:.3} by one alone",
         cycle.surface_mean()
     );
     // As much of its rain falls as snow by the maps' law as by its climate's.
@@ -6490,6 +6711,7 @@ fn a_cold_world_s_climate_and_its_maps_hold_the_same_snow() {
         "cells under snow on one half, on the other and on the sea: {dry:?}, and where the first half is lakes {open:?}"
     );
     assert!((under / own - 1.0).abs() < 0.2, "{under} {own}");
+    assert!(moved < RAIN_SETTLED, "{moved}");
     assert!(
         (by_maps / by_climate - 1.0).abs() < 0.1,
         "{by_maps} {by_climate}"

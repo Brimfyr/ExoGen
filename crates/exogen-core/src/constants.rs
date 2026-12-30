@@ -2234,6 +2234,9 @@ pub const CLOUD_ABSORPTION: (f64, f64) = (0.142, 0.178);
 /// left (the Earth-like's 296.2, 293.8, 293.1, 292.8 K from its first year's clouds), so that
 /// the last year stands within some 0.3 K of where they would end.
 pub const CLOUD_PASSES: (f64, usize) = (0.3, 6);
+/// F487: the share of a year's rain that may fall elsewhere than the rain it ran under fell, where a
+/// world's rain and its climate are taken to agree.
+pub const RAIN_SETTLED: f64 = 0.03;
 /// M89: a draft's most years under its own clouds (`detail.draft_climate`), in place of
 /// CLOUD_PASSES's six: after its third the Earth's mean stood within 0.1 K of where its fifth
 /// left it, TRAPPIST-1e's within 0.3 K (M88's renders); the settling test still stops it sooner.
@@ -3637,6 +3640,9 @@ pub const EMPIRICAL_SATURATION_FRACTION: f64 = 0.05;
 /// relief falls toward finer scales (Rosenburg et al. 2011: 0.76 to 0.96 on the Moon).
 pub const ROUGHNESS_RMS_SHARE: f64 = 0.35;
 pub const ROUGHNESS_HURST: f64 = 0.8;
+/// How many sizes of craters below the smallest drawn, each half as wide as the last, crowd the
+/// ground at its scale (F54): the relief of any smaller is under a ninth of theirs.
+pub const CROWDED_SIZES: f64 = 4.0;
 /// Variation within units (F55): a body's lavas drift in composition over its eruptive
 /// history, so a flow unit's reflectance departs from the mean by up to this share,
 /// drifting over this period, Gyr, and written by the eruption into the surface's

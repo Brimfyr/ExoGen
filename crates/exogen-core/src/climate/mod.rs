@@ -47,9 +47,9 @@ use crate::insolation::{
 use crate::params::ParamGraph;
 use crate::params::derive::is_icy;
 use crate::params::derive::physics::{
-    blackbody_share_below, freezing_point, mean_heat_capacity, mean_molecular_mass, molar_mass,
-    partial_pressures, regolith_heat, saturation_temperature, species_columns, sunlight_pattern,
-    vapour_pressure, volatile, water_column,
+    blackbody_share_below, mean_heat_capacity, mean_molecular_mass, molar_mass, regolith_heat,
+    saturation_temperature, species_columns, sunlight_pattern, vapour_pressure, volatile,
+    water_column,
 };
 
 mod column;
@@ -60,7 +60,7 @@ mod sea;
 mod traps;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use cryosphere::{Cryosphere, SeasonalIce, Window};
 pub use cycle::{Clock, Cycle, Series};
@@ -526,11 +526,7 @@ impl EnergyBalance {
             && graph.str("volatiles.working_liquid") == "water";
         let snow = liquid
             .filter(|w| evaporation > 0.0 && (brightens || w.name != "H2O"))
-            .and_then(|w| {
-                let pressure = graph.f64("atmosphere.surface_pressure");
-                let point = freezing_point(w, &partial_pressures(composition, pressure))?;
-                Some(LandSnow::new(w, point))
-            });
+            .and_then(|w| Some(LandSnow::new(w, crate::moisture::freezes_in(graph, w)?)));
         // The air and the ground keep all the sunlight they absorb, the haze's stratosphere's
         // emission the column's own (M65), alike at every place in the year's balance; the
         // cycle's places by the sun's height, with what their air takes of it (M58).
@@ -1760,6 +1756,55 @@ impl Coupling {
     /// sea and snow as it left them, so that it comes to its own in the fewer years.
     pub fn from_end_of(mut self, cycle: &Cycle) -> Self {
         self.warm.clone_from(&cycle.ends);
+        self
+    }
+
+    /// The share of the rain that falls elsewhere in this, which a year made, than in the rain that
+    /// year ran `under` (F487), both by place through the year: none where they agree, and all of it
+    /// where the two share no place or are not of the same `sites`.
+    pub fn moved_from(&self, under: &Self, sites: &[crate::wind::Site]) -> f64 {
+        let falls = sites.len() * self.steps;
+        if (self.layout, self.steps) != (under.layout, under.steps)
+            || falls == 0
+            || self.falling.len() != falls
+            || under.falling.len() != falls
+        {
+            return 1.0;
+        }
+        let year = |falls: &[f32]| falls.iter().map(|&f| f as f64).sum::<f64>();
+        let years = |of: &Self| of.falling.chunks(self.steps).map(year).collect::<Vec<_>>();
+        let (mut apart, mut both) = (0.0, 0.0);
+        for ((a, b), site) in years(self).iter().zip(years(under)).zip(sites) {
+            apart += site.weight * (a - b).abs();
+            both += site.weight * (a + b);
+        }
+        if both > 0.0 { apart / both } else { 0.0 }
+    }
+
+    /// The year's rain and what its ground gives its air, `share` of the way to them from those of
+    /// the coupling `before` it (F487), so that a swing from one year to the next dies. Its wind and
+    /// its currents are its own.
+    pub fn after(mut self, before: &Self, share: f64) -> Self {
+        if (before.layout, before.steps) != (self.layout, self.steps) {
+            return self;
+        }
+        let from = |now: &mut f64, then: f64| *now = then + share * (*now - then);
+        for (now, then) in self.contacts.iter_mut().zip(&before.contacts) {
+            from(&mut now.breeze, then.breeze);
+            from(&mut now.humidity, then.humidity);
+            from(&mut now.wet, then.wet);
+            from(&mut now.marine, then.marine);
+            from(&mut now.vapour, then.vapour);
+            from(&mut now.lakes, then.lakes);
+        }
+        for (now, then) in [
+            (&mut self.snowfall, &before.snowfall),
+            (&mut self.falling, &before.falling),
+        ] {
+            for (now, &then) in now.iter_mut().zip(then) {
+                *now = then + share as f32 * (*now - then);
+            }
+        }
         self
     }
 

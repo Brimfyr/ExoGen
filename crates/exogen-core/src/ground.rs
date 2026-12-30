@@ -235,15 +235,16 @@ pub fn rock_permeability(bedrock: &str) -> f64 {
 }
 
 /// Each cell's ground (F435): its loose cover `cover` m thick over a crust of `bedrock`'s
-/// kind, frozen through where its ground's mean temperature, `temperature`, K, stands below its
-/// `liquid`'s melting point, the liquid's viscosity at that temperature, under `gravity`,
-/// m/s², the crust's depth read at the pressure that gravity gives it over the Earth's,
-/// GROUND_CRUST_GRAVITY; a cell whose temperature is not known read at the melting point.
+/// kind, frozen through where its ground's mean temperature, `temperature`, K, stands below
+/// `melting`, its `liquid`'s own point in the air over it (F486), the liquid's viscosity at that
+/// temperature, under `gravity`, m/s², the crust's depth read at the pressure that gravity gives
+/// it over the Earth's, GROUND_CRUST_GRAVITY; a cell whose temperature is not known read as
+/// thawed.
 pub fn profiles(
     cover: &[f32],
     temperature: &(dyn Fn(usize) -> f64 + Sync),
     bedrock: &str,
-    (liquid, gravity): (&Volatile, f64),
+    (liquid, melting, gravity): (&Volatile, f64, f64),
 ) -> Vec<Profile> {
     let rock = rock_permeability(bedrock);
     (0..cover.len())
@@ -254,7 +255,7 @@ pub fn profiles(
                 .unwrap_or(liquid.t_triple);
             let flow = liquid.liquid_density * gravity / viscosity(liquid, t);
             let pressure = gravity / GROUND_CRUST_GRAVITY;
-            Profile::of(cover[k] as f64, rock, t < liquid.t_triple, (flow, pressure))
+            Profile::of(cover[k] as f64, rock, t < melting, (flow, pressure))
         })
         .collect()
 }
@@ -1967,7 +1968,9 @@ mod tests {
         assert!((earth.knee - 1_072.0).abs() < 5.0);
         assert!((titan.knee / earth.knee - 9.81 / 1.352).abs() < 1e-9);
         let water = VOLATILES.iter().find(|v| v.name == "H2O").unwrap();
-        let read = |gravity: f64, t: f64| profiles(&[0.0], &|_| t, "felsic", (water, gravity))[0];
+        let read = |gravity: f64, t: f64| {
+            profiles(&[0.0], &|_| t, "felsic", (water, water.t_triple, gravity))[0]
+        };
         assert!((read(1.352, 290.0).knee / read(9.81, 290.0).knee - 9.81 / 1.352).abs() < 1e-9);
         let (thawed, frozen) = (read(9.81, 274.0), read(9.81, 272.0));
         assert!(thawed.rock_conductivity > 1e-9 && frozen.rock_conductivity < 1e-12);

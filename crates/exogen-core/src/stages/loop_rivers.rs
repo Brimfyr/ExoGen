@@ -17,7 +17,7 @@ use crate::grid::CubeSphere;
 use crate::params::{ParamGraph, Value};
 
 /// Bumped when the loop's rivers change.
-pub const VERSION: u64 = 10;
+pub const VERSION: u64 = 11;
 
 /// Relative pressure change (factor) that triggers re-solving the loop's epoch climate year.
 const EPOCH_PRESSURE_FACTOR: f64 = 2.0;
@@ -36,9 +36,11 @@ pub struct Water {
     pub gain: Vec<f32>,
     /// Thawed, runoff-driven share of soil mobility.
     pub mobility: Vec<f32>,
-    /// How fast the year's rain wears the slopes of each cell, 1/m per Gyr (F471), none under
-    /// ice or an open liquid, or where the ground never thaws.
+    /// How fast the year's rain wears the slopes it falls on in each cell, 1/m per Gyr (F471), none
+    /// under ice or where the ground never thaws.
     pub wear: Vec<f32>,
+    /// The liquid over each cell, m, which shelters what it covers from that rain (F490).
+    pub sea: Vec<f32>,
     /// The year's number among those solved.
     pub year: usize,
     pub density: f64,
@@ -409,7 +411,7 @@ pub(crate) fn drains_of(
         cover.as_slice(),
         &|k| land.get(drains.place_of(k)).copied().unwrap_or(f64::NAN),
         graph.str("materials.bedrock"),
-        (air.vapour, air.gravity),
+        (air.vapour, air.melting(), air.gravity),
     );
     drains.with_ground(profile, level)
 }
@@ -448,7 +450,7 @@ pub fn year(graph: &ParamGraph, grid: CubeSphere, layers: &LayerSet, level: f64)
         (grid, layers),
         &fields[0],
         (&cycle.min, &cycle.max),
-        air.vapour,
+        (air.vapour.liquid_density, air.melting()),
     );
     if !wear.iter().chain(shed.as_slice()).any(|&s| s > 0.0) {
         return None;
@@ -481,10 +483,11 @@ pub fn year(graph: &ParamGraph, grid: CubeSphere, layers: &LayerSet, level: f64)
         );
     }
     Some(Water {
-        mobility: super::hillslope::wet_field(&cycle, &shed, air.vapour),
+        mobility: super::hillslope::wet_field(&cycle, &shed, &air),
         shed: shed.as_slice().to_vec(),
         gain: gain.as_slice().to_vec(),
         wear,
+        sea: layers.liquid.as_slice().to_vec(),
         year: 0,
         density: air.vapour.liquid_density,
         waves,
@@ -494,24 +497,25 @@ pub fn year(graph: &ParamGraph, grid: CubeSphere, layers: &LayerSet, level: f64)
 /// F471: how fast the year's `rain`, kg/m² over each cell, wears the slopes of the ground, 1/m per
 /// Gyr. Valleys on one slope drain what falls on it before it can soak away or dry up, so it is
 /// the rain that counts here, not what a whole catchment sheds. Snow counts as rain does where
-/// the ground thaws for long enough to melt it. None falls on ground under ice or under an open
-/// liquid. The rock's erodibility under the liquid is `k2`, 1/m per year.
+/// the ground thaws for long enough to melt it. None falls on ground under ice. What falls on a sea
+/// is told too, for it wears whatever stands out of it (F490). The rock's erodibility under the
+/// liquid is `k2`, 1/m per year. The liquid's `density` is in kg/m³, and it melts at `melting` K.
 fn wear_of(
     k2: f64,
     (grid, layers): (CubeSphere, &LayerSet),
     rain: &Field<f32>,
     (coldest, warmest): (&Field<f32>, &Field<f32>),
-    liquid: &Volatile,
+    (density, melting): (f64, f64),
 ) -> Vec<f32> {
     let (min, max) = (coldest.resample(grid), warmest.resample(grid));
     (0..grid.cell_count())
         .map(|k| {
-            if layers.ice.as_slice()[k] > 0.0 || layers.liquid.as_slice()[k] > 0.0 {
+            if layers.ice.as_slice()[k] > 0.0 {
                 return 0.0;
             }
             let (lo, hi) = (min.as_slice()[k] as f64, max.as_slice()[k] as f64);
-            let metres = rain.as_slice()[k].max(0.0) as f64 / liquid.liquid_density;
-            (1e9 * k2 * runs_off(metres, lo, hi, liquid.t_triple) / WEAR_REFERENCE_RAIN) as f32
+            let metres = rain.as_slice()[k].max(0.0) as f64 / density;
+            (1e9 * k2 * runs_off(metres, lo, hi, melting) / WEAR_REFERENCE_RAIN) as f32
         })
         .collect()
 }
@@ -779,10 +783,10 @@ mod tests {
         assert!(brief > 0.1 && brief < 0.8, "{brief}");
     }
 
-    /// Rain wears the open ground it falls on by the rivers' own law, and none that lies under ice
-    /// or a liquid.
+    /// Rain wears what it falls on by the rivers' own law, and nothing that lies under ice. What
+    /// stands out of a sea is worn as fast as on land.
     #[test]
-    fn rain_wears_open_ground_alone() {
+    fn rain_wears_all_but_what_lies_under_ice() {
         let water = crate::params::derive::physics::volatile("H2O").unwrap();
         let grid = CubeSphere::new(8);
         let mut layers = LayerSet::new(grid);
@@ -791,9 +795,15 @@ mod tests {
         let all = |v: f64| Field::from_fn(grid, |_, _| v as f32);
         let rain = all(WEAR_REFERENCE_RAIN * water.liquid_density);
         let year = (&all(278.0), &all(295.0));
-        let wear = wear_of(1e-8, (grid, &layers), &rain, year, water);
-        assert!(wear[..30].iter().all(|&w| w == 0.0));
-        for w in &wear[30..] {
+        let wear = wear_of(
+            1e-8,
+            (grid, &layers),
+            &rain,
+            year,
+            (water.liquid_density, water.t_triple),
+        );
+        assert!(wear[..10].iter().all(|&w| w == 0.0));
+        for w in &wear[10..] {
             assert!((*w - 10.0).abs() < 1e-4, "{w} 1/m per Gyr");
         }
     }

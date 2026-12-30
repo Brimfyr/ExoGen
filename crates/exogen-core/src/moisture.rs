@@ -99,6 +99,16 @@ pub struct Air {
     pub rain_time: f64,
 }
 
+/// The temperature a volatile's rain freezes at in a body's own air, K, none where it never does
+/// (F486).
+pub(crate) fn freezes_in(graph: &ParamGraph, volatile: &Volatile) -> Option<f64> {
+    let empty = std::collections::BTreeMap::new();
+    let composition = graph.get("atmosphere.composition");
+    let composition = composition.as_map().unwrap_or(&empty);
+    let pressure = graph.f64("atmosphere.surface_pressure");
+    freezing_point(volatile, &partial_pressures(composition, pressure))
+}
+
 impl Air {
     /// A body's air and working liquid, none without either; `transport` the climate's,
     /// W/m²/K, `water` the share of it a sea's water carries.
@@ -118,7 +128,7 @@ impl Air {
         let circulation = crate::wind::Air::from_graph(graph);
         Some(Self {
             vapour,
-            freezes: freezing_point(vapour, &partial_pressures(composition, pressure)),
+            freezes: freezes_in(graph, vapour),
             pressure,
             molar_mass: mean_molecular_mass(composition),
             heat_capacity: mean_heat_capacity(composition),
@@ -141,6 +151,12 @@ impl Air {
     pub fn rain_time_under(sunlight: f64) -> f64 {
         RAIN_TIMESCALE_DAYS * SECONDS_PER_DAY * RAIN_SUNLIGHT_REFERENCE
             / sunlight.max(RAIN_SUNLIGHT_LEAST)
+    }
+
+    /// The temperature its liquid is frozen below, K: its own in this air (F486), and nought where
+    /// it never freezes.
+    pub(crate) fn melting(&self) -> f64 {
+        self.freezes.unwrap_or(0.0)
     }
 
     /// The latent heat at `t`, J/kg: of vaporisation above the triple point, of sublimation
@@ -377,7 +393,8 @@ pub struct Moisture {
 /// body; over its land, precipitation, evaporation and runoff; and the shares of the land whose
 /// precipitation over its potential evaporation stands under 0.2, arid, and under 0.05,
 /// hyper-arid (UNEP 1992); its air's rain time, days (F431), and the share of its land its
-/// lakes cover in the year (F433).
+/// lakes cover in the year (F433); and the share of the rain that falls elsewhere than the rain
+/// its climate ran under (F487), NaN where that is not known.
 #[derive(Clone, Copy, Debug)]
 pub struct Summary {
     pub precipitation: f64,
@@ -389,6 +406,7 @@ pub struct Summary {
     pub hyper_arid: f64,
     pub rain_time_days: f64,
     pub lakes: f64,
+    pub out_of_place: f64,
 }
 
 /// Reconstruct the lifting wind at one height from overlapping climate
@@ -451,6 +469,7 @@ impl Moisture {
             hyper_arid: if land > 0.0 { hyper / land } else { 0.0 },
             rain_time_days: self.rain_time / SECONDS_PER_DAY,
             lakes: if land > 0.0 { lakes / land } else { 0.0 },
+            out_of_place: f64::NAN,
         }
     }
 

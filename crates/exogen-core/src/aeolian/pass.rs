@@ -98,6 +98,19 @@ pub struct Pass {
     pub short: f64,
     /// What the sorted layers gained beyond what the beds gave, as a share of it.
     pub unbalanced: f64,
+    /// How far the sea rose over the grains that came to lie in it, m (F489).
+    pub sea_rose: f64,
+}
+
+/// What the wind has done to the ground, before it is settled into the layers.
+struct Blown {
+    pass: Pass,
+    /// Each cell's own grains, regolith and bedrock, m, and what its bed gave.
+    settled: Vec<([f64; 5], Worked)>,
+    /// The loose grains of each class, m.
+    loose: [Vec<f64>; CLASSES],
+    /// The ground as they leave it, m.
+    height: Field<f32>,
 }
 
 /// Run the pass over the finished ground and settle it into the layers. None without a
@@ -110,6 +123,98 @@ pub(crate) fn run(
 ) -> Option<Pass> {
     let started = std::time::Instant::now();
     cycle.wind.as_ref()?;
+    let (n, radius) = (out.grid.cell_count(), graph.f64("body.radius"));
+    let bare = out.layers.height();
+    let held = volume(&out.layers.liquid, radius);
+    let first = out.sea_level;
+    let is_wet = |l: &Field<f32>, k: u32| l.as_slice()[k as usize] > 0.0;
+    let mut lakes: Vec<u32> = out.rivers.as_ref().map_or_else(Vec::new, |rivers| {
+        (0..n as u32)
+            .filter(|&k| is_wet(&rivers.lakes, k))
+            .collect()
+    });
+    let (blown, again) = over_its_sea(
+        out,
+        |out| blow(graph, out, (cycle, balance), slopes),
+        |out, blown| {
+            let level = out.sea_level;
+            let lakes = out.rivers.as_ref().map(|r| &r.lakes);
+            let waters = sunk((&out.layers.liquid, lakes), level, (&bare, &blown.height));
+            rises(&blown.height, &waters, held, radius, false)
+        },
+        |out, level| stand(out, &bare, level),
+    )?;
+    let Blown {
+        mut pass,
+        settled,
+        loose,
+        ..
+    } = blown;
+    let layers = &mut out.layers;
+    for (k, (solid, _)) in settled.iter().enumerate() {
+        layers.dust.as_mut_slice()[k] = loose[0][k] as f32;
+        layers.sand[0].as_mut_slice()[k] = loose[1][k] as f32;
+        layers.sand[1].as_mut_slice()[k] = loose[2][k] as f32;
+        layers.haze.as_mut_slice()[k] = loose[HAZE][k] as f32;
+        layers.regolith.as_mut_slice()[k] = solid[3].max(0.0) as f32;
+        layers.bedrock.as_mut_slice()[k] = solid[4] as f32;
+        pass.deepest[0] = pass.deepest[0].max(loose[0][k]);
+        pass.deepest[1] = pass.deepest[1].max(loose[1][k] + loose[2][k]);
+        pass.deepest[2] = pass.deepest[2].max(loose[HAZE][k]);
+    }
+    out.grains.stripped = settled.iter().map(|(_, gone)| gone.stripped()).collect();
+    let after = out.layers.height();
+    let ponds = out.rivers.as_ref().map(|rivers| &rivers.lakes);
+    let waters = sunk((&out.layers.liquid, ponds), out.sea_level, (&bare, &after));
+    let level = rises(&after, &waters, held, radius, again);
+    let (sea, ponds) = waters;
+    out.layers.liquid = sea;
+    if let (Some(rivers), Some(ponds)) = (&mut out.rivers, ponds) {
+        rivers.lakes = ponds;
+    }
+    if let Some(level) = level {
+        stand(out, &after, level);
+    }
+    if let Some(rivers) = &out.rivers {
+        lakes.retain(|&k| !is_wet(&rivers.lakes, k) && !is_wet(&out.layers.liquid, k));
+        out.filled_lakes = lakes;
+    }
+    if out.sea_level != first && first.is_finite() {
+        pass.sea_rose = out.sea_level - first;
+    }
+    out.height = after;
+    if std::env::var_os("EXOGEN_DEBUG").is_some() {
+        eprintln!("wind: {pass:?}, {:.1} s", started.elapsed().as_secs_f64());
+    }
+    Some(pass)
+}
+
+/// F489. Grains `blow` over a world and come to lie in its sea, which then `rises` over them. How
+/// far is known once they lie there, and they keep up with it. So where it rises they are blown
+/// again over the sea as high as it came to `stand`. What they did last, and whether it was again.
+fn over_its_sea<W, B>(
+    world: &mut W,
+    blow: impl Fn(&W) -> Option<B>,
+    rises: impl Fn(&W, &B) -> Option<f64>,
+    stand: impl Fn(&mut W, f64),
+) -> Option<(B, bool)> {
+    let blown = blow(world)?;
+    let Some(level) = rises(world, &blown) else {
+        return Some((blown, false));
+    };
+    drop(blown);
+    stand(world, level);
+    Some((blow(world)?, true))
+}
+
+/// The wind's work over the finished ground, its sea as it stands.
+fn blow(
+    graph: &ParamGraph,
+    out: &FinishOutput,
+    (cycle, balance): (&Cycle, &EnergyBalance),
+    slopes: &hillslope::Mesh,
+) -> Option<Blown> {
+    let started = std::time::Instant::now();
     let (grid, radius) = (out.grid, graph.f64("body.radius"));
     let n = grid.cell_count();
     let own = out.grains.density_kg_m3;
@@ -358,7 +463,6 @@ pub(crate) fn run(
     // What is still in the air comes down where it is.
     let mut ground = vec![0.0; n];
     let mut loose: [Vec<f64>; CLASSES] = std::array::from_fn(|_| vec![0.0; n]);
-    let mut stripped = vec![[0.0f32; OWN]; n];
     let settled: Vec<([f64; 5], Worked)> = (0..n)
         .into_par_iter()
         .map(|k| {
@@ -367,12 +471,11 @@ pub(crate) fn run(
             (column.solid(), column.worked())
         })
         .collect();
-    for (k, (solid, gone)) in settled.iter().enumerate() {
+    for (k, (solid, _)) in settled.iter().enumerate() {
         ground[k] = solid[3] + solid[4] + out.layers.ice.as_slice()[k] as f64;
         for (loose, h) in loose.iter_mut().zip(solid) {
             loose[k] = *h;
         }
-        stripped[k] = gone.stripped();
         loose[HAZE][k] = load.bed[HAZE][k] / haze::DENSITY;
     }
     pass.slumped_m3 = slopes.slump(&ground, &mut loose);
@@ -383,39 +486,16 @@ pub(crate) fn run(
     pass.taken = std::array::from_fn(|i| last[i] - first.get(i).copied().unwrap_or(pass.welded));
     let given = det_sum(n, |k| settled[k].1.given() * area(k));
     pass.unbalanced = (pass.taken.iter().sum::<f64>() - given) / given.max(f64::MIN_POSITIVE);
-    let before = out.layers.height();
-    let layers = &mut out.layers;
-    for (k, (solid, _)) in settled.iter().enumerate() {
-        layers.dust.as_mut_slice()[k] = loose[0][k] as f32;
-        layers.sand[0].as_mut_slice()[k] = loose[1][k] as f32;
-        layers.sand[1].as_mut_slice()[k] = loose[2][k] as f32;
-        layers.haze.as_mut_slice()[k] = loose[HAZE][k] as f32;
-        layers.regolith.as_mut_slice()[k] = solid[3].max(0.0) as f32;
-        layers.bedrock.as_mut_slice()[k] = solid[4] as f32;
-        pass.deepest[0] = pass.deepest[0].max(loose[0][k]);
-        pass.deepest[1] = pass.deepest[1].max(loose[1][k] + loose[2][k]);
-        pass.deepest[2] = pass.deepest[2].max(loose[HAZE][k]);
+    let mut height = Field::new(grid);
+    for (k, h) in height.as_mut_slice().iter_mut().enumerate() {
+        *h = (ground[k] + loose.iter().map(|l| l[k]).sum::<f64>()) as f32;
     }
-    out.grains.stripped = stripped;
-    let after = out.layers.height();
-    let risen = |k: usize| after.as_slice()[k] - before.as_slice()[k];
-    // The sea has one level, which the maps read its shore from. What stands over it is land.
-    let level = out.sea_level as f32;
-    fill(&mut out.layers.liquid, risen, 0.0, |k| {
-        after.as_slice()[k] >= level
-    });
-    if let Some(rivers) = &mut out.rivers {
-        let wet = |l: &Field<f32>, k: u32| l.as_slice()[k as usize] > 0.0;
-        let mut lakes: Vec<u32> = (0..n as u32).filter(|&k| wet(&rivers.lakes, k)).collect();
-        fill(&mut rivers.lakes, risen, SOAKED, |_| false);
-        lakes.retain(|&k| !wet(&rivers.lakes, k));
-        out.filled_lakes = lakes;
-    }
-    out.height = after;
-    if debug {
-        eprintln!("wind: {pass:?}, {:.1} s", started.elapsed().as_secs_f64());
-    }
-    Some(pass)
+    Some(Blown {
+        pass,
+        settled,
+        loose,
+        height,
+    })
 }
 
 /// Whether the ground has `moved`, m since the wind was found, enough to find it again.
@@ -457,6 +537,86 @@ fn fill(
             };
         }
     }
+}
+
+/// The sea, m deep and at its `level`, and the lakes, once their floors have risen from one height to
+/// the other, m. The sea has one level, which the maps read its shore from. What stands over it is
+/// land.
+fn sunk(
+    (sea, lakes): (&Field<f32>, Option<&Field<f32>>),
+    level: f64,
+    (before, after): (&Field<f32>, &Field<f32>),
+) -> (Field<f32>, Option<Field<f32>>) {
+    let risen = |k: usize| after.as_slice()[k] - before.as_slice()[k];
+    let mut sea = sea.clone();
+    fill(&mut sea, risen, 0.0, |k| {
+        after.as_slice()[k] >= level as f32
+    });
+    let lakes = lakes.map(|lakes| {
+        let mut lakes = lakes.clone();
+        fill(&mut lakes, risen, SOAKED, |_| false);
+        lakes
+    });
+    (sea, lakes)
+}
+
+/// F489. Grains that come to lie in the sea take the place of some of it, and what they push aside
+/// stands over the rest. The sea `held` so much before they came, m³. It rises until the `ground`
+/// holds all of that again, less what stands in lakes: theirs is the body's liquid too, and is
+/// counted nowhere else (M103). It rises over land too where that lies low enough. Where the sea and
+/// the lakes still hold as much, or it would rise by no more than its level is known to,
+/// CAPS_SEA_SETTLED, it stays. Once `raised`, it holds what is left for it to the last, higher or
+/// lower. Its new level, m.
+fn rises(
+    ground: &Field<f32>,
+    (sea, lakes): &(Field<f32>, Option<Field<f32>>),
+    held: f64,
+    radius: f64,
+    raised: bool,
+) -> Option<f64> {
+    let held = held - lakes.as_ref().map_or(0.0, |lakes| volume(lakes, radius));
+    let (grid, depth) = (sea.grid(), sea.as_slice());
+    let wet = |k: usize| if depth[k] > 0.0 { 1.0 } else { 0.0 };
+    let open = det_sum(depth.len(), |k| wet(k) * cell_area(grid, radius, k));
+    let rises = held - volume(sea, radius) > CAPS_SEA_SETTLED * open;
+    (rises || raised).then(|| ground.fill_level(radius, held))
+}
+
+/// The sea stands at `level`, m, over all of the `ground` that lies lower, and any lake there is part
+/// of it.
+fn stand(out: &mut FinishOutput, ground: &Field<f32>, level: f64) {
+    let depth = depth_under(ground, level);
+    if let Some(rivers) = &mut out.rivers {
+        let lakes = rivers.lakes.as_mut_slice().iter_mut();
+        for (lake, _) in lakes.zip(depth.as_slice()).filter(|(_, d)| **d > 0.0) {
+            *lake = 0.0;
+        }
+    }
+    let grid = depth.grid();
+    let (wet, whole) = (0..grid.cell_count()).fold((0.0, 0.0), |(wet, whole), k| {
+        let area = grid.cell_area(grid.cell(k));
+        let share = if depth.as_slice()[k] > 0.0 { area } else { 0.0 };
+        (wet + share, whole + area)
+    });
+    (out.sea_level, out.ocean_fraction) = (level, wet / whole);
+    out.layers.liquid = depth;
+}
+
+/// How deep a sea at `level` stands over each cell of the `ground`, m.
+fn depth_under(ground: &Field<f32>, level: f64) -> Field<f32> {
+    let mut depth = Field::new(ground.grid());
+    for (d, &h) in depth.as_mut_slice().iter_mut().zip(ground.as_slice()) {
+        *d = (level - h as f64).max(0.0) as f32;
+    }
+    depth
+}
+
+/// What a liquid `depth` m deep comes to over a body of `radius` m, m³.
+fn volume(depth: &Field<f32>, radius: f64) -> f64 {
+    let (grid, depth) = (depth.grid(), depth.as_slice());
+    det_sum(depth.len(), |k| {
+        depth[k] as f64 * cell_area(grid, radius, k)
+    })
 }
 
 fn cell_area(grid: CubeSphere, radius: f64, k: usize) -> f64 {
@@ -550,5 +710,136 @@ mod tests {
         // The third stands at the sea's level by its height, whatever its film says.
         fill(&mut sea, risen, 0.0, |k| k == 2);
         assert_eq!(sea.as_slice()[..5], [1.5, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    /// A basin about the north pole of a body of `RADIUS` m, a plain that slopes down to it, and a sea
+    /// 5 m deep over the whole: its ground, its depth, its level and its volume.
+    fn basin(grid: CubeSphere) -> (Field<f32>, Field<f32>, f64, f64) {
+        let ground = Field::from_fn(grid, |_, d| (200.0 * (0.4 - d[2])) as f32);
+        let whole = 4.0 * std::f64::consts::PI * RADIUS * RADIUS;
+        let level = ground.fill_level(RADIUS, 5.0 * whole);
+        let sea = depth_under(&ground, level);
+        let held = volume(&sea, RADIUS);
+        (ground, sea, level, held)
+    }
+    const RADIUS: f64 = 2.5e6;
+
+    /// F489. A sea that sand fills loses none of its liquid. It rises, over low land beside it too,
+    /// until the ground holds all of it again at one level. Until M132 a sixth of a cold world's sea
+    /// had gone where its sand lay. A dusting moves it nowhere.
+    #[test]
+    fn a_sea_rises_over_the_sand_that_fills_it() {
+        let grid = CubeSphere::new(24);
+        let north = |k: usize| grid.center(grid.cell(k))[2];
+        let (bare, sea, level, held) = basin(grid);
+        let covers = |sea: &Field<f32>| {
+            sea.as_slice().iter().filter(|&&d| d > 0.0).count() as f64 / grid.cell_count() as f64
+        };
+        // Sand to the brim over the outer half of the sea, or a dusting there. Lakes about the south
+        // pole hold `share` of what it pushes out of the sea.
+        let sanded = |sand: f64, share: f64, raised: bool| {
+            let mut ground = bare.clone();
+            for (k, h) in ground.as_mut_slice().iter_mut().enumerate() {
+                let depth = sea.as_slice()[k] as f64;
+                *h += if north(k) < 0.8 { depth.min(sand) } else { 0.0 } as f32;
+            }
+            let (left, _) = sunk((&sea, None), level, (&bare, &ground));
+            let lost = 1.0 - volume(&left, RADIUS) / held;
+            let south = Field::from_fn(grid, |_, d| if d[2] < -0.8 { 1.0 } else { 0.0 });
+            let deep = share * lost * held / volume(&south, RADIUS);
+            let lakes = Field::from_fn(grid, |c, _| (deep * south.get(c) as f64) as f32);
+            let now = rises(&ground, &(left, Some(lakes)), held, RADIUS, raised);
+            let sea = now.map(|level| depth_under(&ground, level));
+            (now, sea, lost)
+        };
+        let (now, over, lost) = sanded(1e3, 0.0, false);
+        let (now, over) = (now.expect("it rises"), over.unwrap());
+        println!(
+            "sand took the place of {lost:.3} of a sea, which rose from {level:.2} to {now:.2} m and covers {:.3} for {:.3}",
+            covers(&over),
+            covers(&sea)
+        );
+        assert!(lost > 0.1, "{lost}");
+        assert!((volume(&over, RADIUS) / held - 1.0).abs() < 1e-5);
+        assert!(now > level + CAPS_SEA_SETTLED && covers(&over) > covers(&sea));
+        // With half of it in lakes already the sea takes the other half, and with all there none.
+        let (half, over, lost) = sanded(1e3, 0.5, false);
+        assert!(half.is_some_and(|l| l > level && l < now), "{half:?} {now}");
+        let left = volume(&over.unwrap(), RADIUS) / (held * (1.0 - 0.5 * lost));
+        assert!((left - 1.0).abs() < 1e-5, "{left}");
+        assert!(sanded(1e3, 1.0, false).0.is_none() && sanded(1e3, 3.0, false).0.is_none());
+        let (dusted, _, lost) = sanded(0.2, 0.0, false);
+        assert!(lost > 0.0 && dusted.is_none(), "{lost} {dusted:?}");
+        // Once raised it holds what the body has to the last.
+        let (dusted, over, _) = sanded(0.2, 0.0, true);
+        assert!(dusted.is_some_and(|l| l > level && l < level + CAPS_SEA_SETTLED));
+        assert!((volume(&over.unwrap(), RADIUS) / held - 1.0).abs() < 1e-5);
+    }
+
+    /// F489. Sand that raises its sea keeps up with it. As much of it as before builds a bank out from
+    /// the shore up to the sea's new surface, and the sea loses nothing. At first the banks about a
+    /// cold world's islands all lay the same 1.2 m under it, as flat pale rings (the user, 2026-12-29).
+    #[test]
+    fn sand_keeps_up_with_the_sea_it_raises() {
+        struct World {
+            sea: Field<f32>,
+            level: f64,
+        }
+        let grid = CubeSphere::new(24);
+        let n = grid.cell_count();
+        let (bare, sea, first, held) = basin(grid);
+        let area = |k: usize| cell_area(grid, RADIUS, k);
+        let mut outward: Vec<usize> = (0..n).collect();
+        outward.sort_by(|&a, &b| {
+            let [a, b] = [a, b].map(|k| bare.as_slice()[k]);
+            b.total_cmp(&a)
+        });
+        // A quarter of the sea's own volume in sand, each cell to the brim before the next.
+        let blow = |world: &World| -> Option<Field<f32>> {
+            let (mut ground, mut left) = (bare.clone(), 0.25 * held);
+            for &k in &outward {
+                let laid = (world.sea.as_slice()[k] as f64).min(left / area(k));
+                ground.as_mut_slice()[k] += laid as f32;
+                left -= laid * area(k);
+            }
+            Some(ground)
+        };
+        let settles = |world: &World, ground: &Field<f32>, raised| {
+            let waters = sunk((&world.sea, None), world.level, (&bare, ground));
+            rises(ground, &waters, held, RADIUS, raised)
+        };
+        // How far the sea stands at most over the bank, but where the last of the sand ran out.
+        let under = |ground: &Field<f32>, level: f64| {
+            let laid = |k: &usize| ground.as_slice()[*k] - bare.as_slice()[*k] > 0.01;
+            let bank: Vec<usize> = outward.iter().copied().filter(laid).collect();
+            let deep = |k: &usize| level - ground.as_slice()[*k] as f64;
+            (bank[..bank.len() - 1].iter().map(deep)).fold(f64::NEG_INFINITY, f64::max)
+        };
+        let mut world = World { sea, level: first };
+        let once = blow(&world).unwrap();
+        let level = settles(&world, &once, false).expect("the sea rises");
+        let drowned = under(&once, level);
+        let stand = |world: &mut World, level: f64| {
+            *world = World {
+                sea: depth_under(&bare, level),
+                level,
+            }
+        };
+        let (ground, again) = over_its_sea(
+            &mut world,
+            blow,
+            |world, ground| settles(world, ground, false),
+            stand,
+        )
+        .unwrap();
+        let level = settles(&world, &ground, again).unwrap();
+        let now = under(&ground, level);
+        println!(
+            "the sea rises from {first:.2} to {level:.2} m and stands {now:.3} m over the bank at most, where it stood {drowned:.2}"
+        );
+        assert!(drowned > CAPS_SEA_SETTLED, "{drowned}");
+        assert!(again && now.abs() < 0.1, "{now}");
+        let over = volume(&depth_under(&ground, level), RADIUS);
+        assert!((over / held - 1.0).abs() < 1e-5, "{over} {held}");
     }
 }

@@ -711,6 +711,16 @@ pub(super) struct SnowYear {
 pub(super) type SnowTakes = [[f32; 2]; SNOW_LEVELS];
 
 impl SnowYear {
+    /// Take the year's rain from `falling`, kg/m²/s over every place in each step, step after step.
+    pub(super) fn falls_as(&mut self, falling: &[f32]) {
+        let n = self.fall.len();
+        if falling.len() == n * self.steps {
+            for (p, fall) in self.fall.iter_mut().enumerate() {
+                *fall = falling[p..].iter().step_by(n).copied().collect();
+            }
+        }
+    }
+
     /// The snow that lies through the year at its steps' ends, kg/m², on ground between the
     /// places `live`, each by its weight, under air `cold` K colder than theirs and `rain`,
     /// kg/m²/s over the year, where it is known; none where none ever lies.
@@ -799,6 +809,17 @@ impl Cryosphere {
     /// The volatile whose snow lies on the land, where one's does (F486).
     pub fn snows(&self) -> Option<Ice> {
         self.snow_year.as_ref().map(|y| y.ice)
+    }
+
+    /// Let the land's snow fall on finer ground in the course of the rain its maps show (F486),
+    /// `falling` over the places as `SnowYear::falls_as` takes it. The year the climate ran came
+    /// under the rain of the round before. Where that had one summer storm and the maps' own rain
+    /// has none, hardly any of what fell counted as snow, and the climate's places showed as bare
+    /// rectangles in a snowfield (M132).
+    pub fn falls_as(&mut self, falling: &[f32]) {
+        if let Some(year) = &mut self.snow_year {
+            year.falls_as(falling);
+        }
     }
 
     /// The window of the land's snow in a direction on ground `above` m over the datum

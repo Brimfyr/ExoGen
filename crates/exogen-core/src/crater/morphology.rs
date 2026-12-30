@@ -163,7 +163,20 @@ fn falls_off(depth: f64, rim_height: f64, floor: f64, reach: f64) -> f64 {
     // The smooth wall from the floor's edge to the rim lies this share of its height up.
     let wall = (1.0 - floor) * (0.7 + 0.3 * floor);
     let dug = depth - (depth + rim_height) * wall;
-    let laid = |power: f64| 2.0 * rim_height * (1.0 - reach.powf(2.0 - power)) / (power - 2.0);
+    // The integral of x^q from `a` to `b`.
+    let under = |a: f64, b: f64, q: f64| {
+        if (q + 1.0).abs() < 1e-9 {
+            (b / a).ln()
+        } else {
+            (b.powf(q + 1.0) - a.powf(q + 1.0)) / (q + 1.0)
+        }
+    };
+    // From where it begins to taper to its end.
+    let full = (1.0 - EJECTA_COVERAGE_TAPER) * reach;
+    let laid = |power: f64| {
+        let tapering = reach * under(full, reach, 1.0 - power) - under(full, reach, 2.0 - power);
+        2.0 * rim_height * (under(1.0, full, 1.0 - power) + tapering / (reach - full))
+    };
     let (mut slow, mut fast) = (-EJECTA_EXPONENT, 40.0);
     if laid(slow) <= dug {
         return EJECTA_EXPONENT;
@@ -177,6 +190,22 @@ fn falls_off(depth: f64, rim_height: f64, floor: f64, reach: f64) -> f64 {
         }
     }
     -0.5 * (slow + fast)
+}
+
+/// What is left of an ejecta blanket `r` from the crater's middle, where it reaches `reach`: all of
+/// it, and over the outer part of its reach ever less, to nothing (F51). Its cover of the ground and
+/// its height taper alike. Until M132 the height ended in a step, a twenty-seventh of the rim's for
+/// a simple crater, and a perfect circle showed on any ground level enough.
+pub fn tapers(r: f64, reach: f64) -> f64 {
+    ((reach - r) / (EJECTA_COVERAGE_TAPER * reach)).clamp(0.0, 1.0)
+}
+
+impl Dimensions {
+    /// How high the ground a crater raised stands `r` from its middle, at its rim or beyond it, as a
+    /// share of the rim's height.
+    pub fn blanket(&self, r: f64) -> f64 {
+        (r / self.radius).powf(self.ejecta_exponent) * tapers(r, self.ejecta_radius)
+    }
 }
 
 pub fn dimensions(diameter: f64, s: &Scaling) -> Dimensions {
@@ -427,12 +456,9 @@ fn smoothstep(t: f64) -> f64 {
 pub fn fresh_height(dim: &Dimensions, r: f64) -> f64 {
     let rr = dim.radius;
     if r >= rr {
-        if r >= dim.ejecta_radius {
-            return 0.0;
-        }
         // Rings, including a multi-ring basin's outer ring, are added by the stamp with
         // their own shapes.
-        return dim.rim_height * (r / rr).powf(dim.ejecta_exponent);
+        return dim.rim_height * dim.blanket(r);
     }
     match dim.class {
         CraterClass::Simple => {
@@ -1110,6 +1136,29 @@ mod tests {
                 (1.0 / 2.2..2.2).contains(&(thick / measured)),
                 "{d} m: {thick:.0} m two radii out, measured {measured:.0}"
             );
+        }
+    }
+
+    /// F51, F483. What a crater threw out thins to nothing where its cover of the ground ends, with
+    /// no step there: beyond two radii it falls by less than a two-hundredth of its rim's height over
+    /// any fiftieth of the radius. Until M132 it ended in a step, and a circle showed round a great
+    /// crater on a level cold world.
+    #[test]
+    fn a_blanket_thins_to_nothing_with_no_step() {
+        for (gravity, ice) in [(1.62, 0.0), (9.8, 0.0), (1.4, 1.0), (0.1, 1.0)] {
+            let s = under(gravity, ice);
+            for k in 0..=30 {
+                let dim = dimensions(0.2 * s.simple_complex * 10f64.powf(k as f64 / 10.0), &s);
+                let step = 0.01 * (dim.ejecta_radius - dim.radius);
+                let at = |i: usize| fresh_height(&dim, dim.radius + i as f64 * step);
+                assert!((at(0) - dim.rim_height).abs() < 1e-9 * dim.rim_height);
+                assert_eq!((at(100), at(130)), (0.0, 0.0));
+                for i in 0..110 {
+                    let falls = (at(i) - at(i + 1)) / dim.rim_height;
+                    let most = if i < 50 { 1.0 } else { 0.005 };
+                    assert!((0.0..most).contains(&falls), "{i} {falls}");
+                }
+            }
         }
     }
 

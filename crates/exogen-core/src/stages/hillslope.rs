@@ -61,18 +61,20 @@ pub(crate) fn thaw_fraction(min: f64, max: f64, melting: f64) -> f64 {
         / std::f64::consts::PI
 }
 
-/// The wet share of soil mobility. Runoff is kg/m²/s.
-fn wet_share(runoff: f64, min: f64, max: f64, liquid: &Volatile) -> f64 {
-    let thaw = thaw_fraction(min, max, liquid.t_triple);
-    let depth = runoff.max(0.0) * YEAR / liquid.liquid_density;
+/// The wet share of soil mobility. Runoff is kg/m²/s, of a liquid of this density, kg/m³, that
+/// melts at `melting` K.
+fn wet_share(runoff: f64, min: f64, max: f64, (density, melting): (f64, f64)) -> f64 {
+    let thaw = thaw_fraction(min, max, melting);
+    let depth = runoff.max(0.0) * YEAR / density;
     thaw * depth / (depth + HILLSLOPE_RUNOFF)
 }
 
 pub(super) fn wet_field(
     cycle: &crate::climate::Cycle,
     shed: &Field<f32>,
-    liquid: &Volatile,
+    air: &crate::moisture::Air,
 ) -> Vec<f32> {
+    let liquid = (air.vapour.liquid_density, air.melting());
     let min = cycle.min.resample(shed.grid());
     let max = cycle.max.resample(shed.grid());
     shed.as_slice()
@@ -578,7 +580,8 @@ mod tests {
     fn wet_mobility_tracks_liquid_depth_and_thaw_for_each_species() {
         for species in VOLATILES.iter().filter(|v| v.liquid_density > 0.0) {
             let t = species.t_triple;
-            let shed = HILLSLOPE_RUNOFF * species.liquid_density / YEAR;
+            let species = (species.liquid_density, t);
+            let shed = HILLSLOPE_RUNOFF * species.0 / YEAR;
             assert_eq!(wet_share(0.0, t + 5.0, t + 6.0, species), 0.0);
             assert_eq!(wet_share(shed, t - 10.0, t - 2.0, species), 0.0);
             assert!((wet_share(shed, t - 5.0, t + 5.0, species) - 0.25).abs() < 1e-10);

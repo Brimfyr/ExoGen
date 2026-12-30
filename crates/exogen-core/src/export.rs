@@ -77,8 +77,10 @@ pub struct CryosphereInfo {
 /// precipitation, evaporation and runoff; and the shares of the land arid and hyper-arid, its
 /// precipitation under 0.2 and 0.05 of its potential evaporation (UNEP 1992); its air's rain
 /// time, days, the time a column takes to rain its saturated vapour at the onset of
-/// Bretherton et al.'s law, by the sunlight its ground absorbs (F431); and the share of its
-/// land its lakes cover in the year where its runoff reaches no sea (F433).
+/// Bretherton et al.'s law, by the sunlight its ground absorbs (F431); the share of its land
+/// its lakes cover in the year where its runoff reaches no sea (F433); and the share of its
+/// rain that falls elsewhere than the rain its climate ran under, none where the two have
+/// settled (F487).
 #[derive(Serialize)]
 pub struct WaterInfo {
     pub vapour: String,
@@ -91,6 +93,7 @@ pub struct WaterInfo {
     pub hyper_arid_land_fraction: f64,
     pub rain_time_days: f64,
     pub year_lake_land_fraction: f64,
+    pub rain_out_of_place_fraction: f64,
 }
 
 /// The year's water clouds (M66), the clouds the finish's last year makes under its own (M67,
@@ -2203,6 +2206,7 @@ pub fn export(
         hyper_arid_land_fraction: w.hyper_arid,
         rain_time_days: w.rain_time_days,
         year_lake_land_fraction: w.lakes,
+        rain_out_of_place_fraction: w.out_of_place,
     });
     let clouds = out.cloud_summary.map(|c| CloudsInfo {
         cover: c.cover,
@@ -2526,6 +2530,7 @@ pub fn export(
             ("wind_pass_thickest_dust_m", w.deepest[0]),
             ("wind_pass_thickest_sand_m", w.deepest[1]),
             ("wind_pass_slumped_m3", w.slumped_m3),
+            ("wind_pass_sea_rose_m", w.sea_rose),
             ("wind_pass_short_of_rest", w.short),
         ] {
             stage_outputs.insert(name.to_string(), value);

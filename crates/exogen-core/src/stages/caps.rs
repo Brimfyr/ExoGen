@@ -55,10 +55,11 @@ pub struct Cap {
     pub flowed: Option<Flowed>,
 }
 
-/// Ice on the coarse grid it flowed on: its bed, m, where the sea is, its thickness, m, and
-/// the thickness it reaches one cell from a margin, m.
+/// Ice on the coarse grid it flowed on: its bed, m, where the sea is, its thickness, m, the
+/// thickness it reaches one cell from a margin, m, and the temperature it melts at, K.
 #[derive(Clone, Debug)]
 pub struct Flowed {
+    pub melting: f64,
     pub grid: CubeSphere,
     pub bed: Vec<f64>,
     pub sea: Vec<bool>,
@@ -164,6 +165,14 @@ pub fn lay(
         .unwrap_or(&empty)
         .clone();
     let liquid = liquid_species(graph.str("volatiles.working_liquid"));
+    // The body's liquid melts where its rain and its snow do, at its own point in its air (F486).
+    let melting = |ice: &Ice| {
+        if liquid.contains(&ice.species) {
+            crate::moisture::freezes_in(graph, ice.volatile).unwrap_or(0.0)
+        } else {
+            ice.volatile.t_triple
+        }
+    };
     // Each ice's traps on the climate's grid, the lower the colder, and where a liquid's ice
     // may stand, at or above none.
     let mut ices: Vec<(Ice, Vec<f32>, Vec<f32>)> = traps
@@ -176,7 +185,7 @@ pub fn lay(
                 .iter()
                 .map(|&v| (v as f64).max(1e-300).ln() as f32)
                 .collect();
-            let melt = ice.volatile.t_triple as f32;
+            let melt = melting(ice) as f32;
             let stands = warmest.as_slice().iter().map(|&w| melt - w).collect();
             (*ice, rank, stands)
         })
@@ -245,6 +254,7 @@ pub fn lay(
         let rho = ice_density(ice.species);
         let wanted = gel * ice.volatile.liquid_density / rho * whole;
         let melts = liquid.contains(&ice.species);
+        let melting = melting(&ice);
         // Where an ice stands by how far its warmest keeps under its melting, its own ground's
         // warmest (F282); the frost's own gas's stands where its ice grows.
         let by_heat = traps
@@ -447,7 +457,7 @@ pub fn lay(
                     Some(m) => sample_monotone(&m.grid(), m.as_slice(), d) as f64,
                     None if by_heat => {
                         let stand_val = sample_monotone(&coarse, &stands, d) as f64;
-                        (ice.volatile.t_triple - stand_val).min(body_mean_t)
+                        (melting - stand_val).min(body_mean_t)
                     }
                     None => body_mean_t,
                 };
@@ -475,7 +485,7 @@ pub fn lay(
                     let c = sia_grid.cell(k);
                     let d = sia_grid.center(c);
                     let stands = sample_monotone(&coarse, &stands, d) as f64;
-                    let tm = ice.volatile.t_triple - (stands - own_warmth[k]);
+                    let tm = melting - (stands - own_warmth[k]);
                     tm.max(t_mean_bed[k])
                 })
                 .collect();
@@ -520,7 +530,7 @@ pub fn lay(
                     t_max: &t_max_bed,
                     precip: &precip_sia,
                     lapse_rate,
-                    t_melt: ice.volatile.t_triple,
+                    t_melt: melting,
                 },
                 &cfg,
             );
@@ -535,7 +545,7 @@ pub fn lay(
                             t_max_bed[k] - cool,
                             precip_sia[k],
                             rho,
-                            ice.volatile.t_triple,
+                            melting,
                         )
                     }
                 })
@@ -732,6 +742,7 @@ pub fn lay(
             );
         }
         let flowed = Some(Flowed {
+            melting,
             grid: sia_grid,
             bed: bed_sia.clone(),
             sea: sea_sia.clone(),
@@ -897,7 +908,7 @@ pub fn advance(
     let frozen = |k: usize| {
         let lower = (full - ground.as_slice()[k] as f64).max(0.0);
         let t = sample_monotone(&warmest.grid(), warmest.as_slice(), at(k)) as f64;
-        t + lapse * lower <= cap.ice.volatile.t_triple
+        t + lapse * lower <= flowed.melting
     };
     // The coast's cells that the flow took for sea, each beside one of its ice.
     let flow = flowed.grid;
@@ -3017,6 +3028,28 @@ pub(crate) mod tests {
         }
     }
 
+    /// F486. A liquid's ice melts where its snow does: methane's, under a little nitrogen, stands on
+    /// ground that never passes 89 K and not on ground that comes to 90, under pure methane's 90.7.
+    #[test]
+    fn a_liquid_s_ice_melts_where_its_snow_does() {
+        let graph = crate::climate::tests::methane_world();
+        let grid = CubeSphere::new(8);
+        let methane = Ice::snow_of(crate::params::derive::physics::volatile("CH4").unwrap());
+        let stands = |warmest: f32| {
+            let traps = Traps {
+                growth: None,
+                vapour: vec![(methane, Field::filled(grid, 10.0))],
+                warmest: vec![Field::filled(grid, warmest)],
+                rows: None,
+                by_height: Vec::new(),
+            };
+            let caps = lay(&graph, &mut LayerSet::new(grid), &traps, &[], None);
+            caps.iter()
+                .any(|c| c.thickness.as_slice().iter().any(|&t| t > 0.0))
+        };
+        assert!(stands(89.0) && !stands(90.0));
+    }
+
     /// F282: a working liquid's ice stands where its own ground keeps it frozen: on the
     /// Earth-like, whose water's ice stands nowhere in its tropics on its places' warmest,
     /// ground standing 40 K colder than its places within 20 degrees of the equator, as high
@@ -3112,6 +3145,7 @@ pub(crate) mod tests {
             shelf_inflow_km3_yr: 0.0,
             sia: None,
             flowed: Some(Flowed {
+                melting: 273.16,
                 grid: coarse,
                 bed: bed.as_slice().iter().map(|&b| b as f64).collect(),
                 sea: sea.clone(),
@@ -3264,6 +3298,7 @@ pub(crate) mod tests {
                 shelf_inflow_km3_yr: 0.0,
                 sia: None,
                 flowed: Some(Flowed {
+                    melting: 273.16,
                     grid: flow,
                     bed: Vec::new(),
                     sea: (0..flow.cell_count())

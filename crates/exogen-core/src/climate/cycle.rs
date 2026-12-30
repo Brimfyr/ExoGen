@@ -390,11 +390,15 @@ impl EnergyBalance {
     }
 
     /// The year `start` ran at `coupling`, again and again at the wind, the rain and the snow of
-    /// the year before it (F487), until the body's mean surface temperature changes by less than
-    /// CLOUD_PASSES's kelvin from one year to the next, within the most years it may take under
-    /// its own clouds; `air` the moisture's air and `heights` each place's ground over the sea, m.
+    /// the year before it (F487), until all but RAIN_SETTLED of the rain a year makes is the rain it
+    /// ran under, within the most years it may take under its own clouds; `air` the moisture's air
+    /// and `heights` each place's ground over the sea, m. Until M132 it ended once its mean
+    /// temperature stood still, wherever its rain had got to.
     /// The first year runs dry, over ground as warm as its air, which rains and snows many times
-    /// what it does once the ground's own vapour cools it.
+    /// what it does once the ground's own vapour cools it. So the second takes the first's whole, and
+    /// each after it goes half of the way, as clouds are handed on (CLOUD_PASS_SHARE): rain falls
+    /// where the ground is wet, and handed on whole four fifths of the methane world's gathered at its
+    /// south pole one year and none the next (M132).
     pub fn cycle_under_own_rain(
         &self,
         (climate, ground): (&Climate, &Ground),
@@ -406,22 +410,22 @@ impl EnergyBalance {
             Option<&crate::moisture::Drains>,
         ),
     ) -> (Cycle, Coupling) {
-        let (mut cycle, mut coupling) = (start, coupling);
-        for _ in 0..self.cloud_years {
-            let water = cycle.moisture_over(air, heights, drains);
-            let Some(next) = water.and_then(|wet| cycle.coupling(Some(&wet))) else {
-                break;
-            };
-            let on = next.clone().from_end_of(&cycle);
-            let before = cycle.surface_mean();
-            cycle = self.cycle_with(climate, ground, sea, None, Some(&on));
-            coupling = next;
-            let change = (cycle.surface_mean() - before).abs();
-            if change.is_nan() || change < CLOUD_PASSES.0 {
-                break;
-            }
-        }
-        (cycle, coupling)
+        let makes = |cycle: &Cycle| {
+            let water = cycle.moisture_over(air, heights, drains)?;
+            cycle.coupling(Some(&water))
+        };
+        let runs = |cycle: &Cycle, under: &Coupling| {
+            let on = under.clone().from_end_of(cycle);
+            self.cycle_with(climate, ground, sea, None, Some(&on))
+        };
+        until_it_agrees(
+            (start, coupling),
+            self.cloud_years,
+            makes,
+            |cycle, own, under| own.moved_from(under, &cycle.sites),
+            |own, under| own.after(under, CLOUD_PASS_SHARE),
+            runs,
+        )
     }
 
     /// The year as `cycle` runs it, its air's exchange with the ground at each place's
@@ -2496,6 +2500,30 @@ pub(super) fn settle(t: &mut [f64], sums: &[f64], steps: usize) {
     for (v, s) in t.iter_mut().zip(sums).skip(1) {
         *v += surface - s / steps as f64;
     }
+}
+
+/// A year and the rain it ran under, run again for up to `most` years until the rain a year `makes`
+/// has `moved` by less than RAIN_SETTLED from the rain it ran under (F487). The second year `runs`
+/// under the rain of the first, and each after it under a rain `halfway` to its last year's own.
+pub(super) fn until_it_agrees<Y, R>(
+    (mut year, mut under): (Y, R),
+    most: usize,
+    makes: impl Fn(&Y) -> Option<R>,
+    moved: impl Fn(&Y, &R, &R) -> f64,
+    halfway: impl Fn(R, &R) -> R,
+    runs: impl Fn(&Y, &R) -> Y,
+) -> (Y, R) {
+    for k in 0..most {
+        let Some(own) = makes(&year) else {
+            break;
+        };
+        if moved(&year, &own, &under) < RAIN_SETTLED {
+            break;
+        }
+        under = if k > 0 { halfway(own, &under) } else { own };
+        year = runs(&year, &under);
+    }
+    (year, under)
 }
 
 impl Cycle {

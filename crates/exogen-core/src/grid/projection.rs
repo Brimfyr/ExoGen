@@ -219,7 +219,11 @@ pub fn sample_bilinear(grid: &CubeSphere, field: &PaddedField, d: [f64; 3]) -> f
 }
 
 /// The same, reading padded values through `get` (in-face indices in `-1..=f`).
-fn sample_bilinear_with(grid: &CubeSphere, get: &dyn Fn(u8, i64, i64) -> f32, d: [f64; 3]) -> f32 {
+pub(crate) fn sample_bilinear_with(
+    grid: &CubeSphere,
+    get: &dyn Fn(u8, i64, i64) -> f32,
+    d: [f64; 3],
+) -> f32 {
     let (c, x, y) = grid.locate(d);
     let i0 = (x - 0.5).floor() as i64;
     let j0 = (y - 0.5).floor() as i64;

@@ -682,7 +682,7 @@ impl ImpactProcess {
             let wall = (dim.radius - dim.floor_radius).max(0.0) * rec.ellipticity.sqrt();
             let collar = |r: f64| {
                 if r >= radius {
-                    (r / radius).powf(dim.ejecta_exponent)
+                    dim.blanket(r / radius * dim.radius)
                 } else if wall > 0.0 {
                     let t = ((r - (radius - wall)) / wall).clamp(0.0, 1.0);
                     t * t * (3.0 - 2.0 * t)
@@ -730,7 +730,8 @@ impl ImpactProcess {
                 continue;
             }
             let dim = dimensions(rec.diameter, &self.inputs.scaling);
-            let wear = rain.wear(&self.grid, rec.center, dim.radius / radius, rec.time_gyr);
+            let rim = (rec.center, dim.radius / radius, dim.rim_height);
+            let wear = rain.wear(&self.grid, rim, rec.time_gyr);
             if wear <= worn.as_ref().map_or(0.0, |w| w.wear) {
                 continue;
             }
@@ -907,8 +908,9 @@ mod tests {
             let mut rain = crate::stages::rain::Record::default();
             for i in 0..parts {
                 let t = 2.0 + i as f64 / parts as f64;
-                let rate = vec![rate; self.grid.cell_count()];
-                rain.rained((t, t + 1.0 / parts as f64), 1, &rate);
+                let n = self.grid.cell_count();
+                let fell = (&vec![rate; n][..], &vec![0.0; n][..]);
+                rain.rained((t, t + 1.0 / parts as f64), 1, fell);
                 impacts.weather(&mut layers, &rain);
             }
             (impacts, before, layers, rain)
