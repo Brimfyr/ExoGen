@@ -23,13 +23,14 @@
 //! Water Table Model, at its steady state). By finite volumes over each cell's sides, the
 //! transmissivity at a side the mean of its two cells', its flow the side's length over the
 //! distance between the cells' centres; the cells at the surface found as an active set
-//! (Hintermüller, Ito and Kunisch 2002), the rest by conjugate gradients, the transmissivity
-//! lagged a step (Picard).
+//! (Hintermüller, Ito and Kunisch 2002), the rest by conjugate gradients over a multigrid
+//! (`multigrid.rs`), the transmissivity lagged a step (Picard).
 
 use crate::constants::*;
 use crate::fields::det_sum;
 use crate::geom::dot;
 use crate::grid::CubeSphere;
+use crate::multigrid::Symmetric;
 use rayon::prelude::*;
 
 /// The sides of each cell of a grid and their shape: the cells either side, both ways, each
@@ -415,6 +416,16 @@ pub fn table(
             let free: Vec<bool> = (0..n)
                 .map(|k| (!fixed[k] || perched[k]) && !wet[k])
                 .collect();
+            // Where nothing holds the table any more and the air takes none of it, what soaks in
+            // finds no way out: the ground fills to its brim, and seeps from there.
+            if free.iter().all(|&free| free) && rise.iter().all(|&rise| rise <= 0.0) {
+                for k in 0..n {
+                    let brim = if fixed[k] { held[k] } else { surface[k] };
+                    (head[k], wet[k]) = (brim, !fixed[k]);
+                    (perched[k], fed[k]) = (false, source[k]);
+                }
+                continue;
+            }
             let (delta, taken) = solve(sides, (&conductance, &rise), &free, &residual, tolerance);
             steps += taken;
             for k in 0..n {
@@ -1057,7 +1068,8 @@ fn net(sides: &Sides, conductance: &[f64], head: &[f64], source: &[f64], out: &m
 
 /// The heads' change on the `free` cells that brings their inflow `residual` to none, the
 /// others held: sum over sides c (x_k - x_m [m free]) + e_k x_k = r_k, e the outflow's rise
-/// with the head, by conjugate gradients preconditioned by the diagonal; and its steps.
+/// with the head, until what is left of it comes to `tolerance` in all, by the multigrid the
+/// ice levels by (F474); and its steps.
 fn solve(
     sides: &Sides,
     (conductance, rise): (&[f64], &[f64]),
@@ -1065,183 +1077,33 @@ fn solve(
     residual: &[f64],
     tolerance: f64,
 ) -> (Vec<f64>, usize) {
-    let n = free.len();
-    let parallel = n >= GROUND_PAR_MIN;
-    let diagonal: Vec<f64> = if parallel {
-        (0..n)
-            .into_par_iter()
-            .map(|k| {
-                if free[k] {
-                    let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
-                    (conductance[a..b].iter().sum::<f64>() + rise[k]).max(1e-300)
-                } else {
-                    1.0
-                }
-            })
-            .collect()
-    } else {
-        (0..n)
-            .map(|k| {
-                if free[k] {
-                    let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
-                    (conductance[a..b].iter().sum::<f64>() + rise[k]).max(1e-300)
-                } else {
-                    1.0
-                }
-            })
-            .collect()
-    };
-    const CHUNK: usize = 4096;
-    let n_chunks = n.div_ceil(CHUNK);
-    let mut x = vec![0.0; n];
-    let mut r: Vec<f64> = (0..n)
-        .map(|k| if free[k] { residual[k] } else { 0.0 })
-        .collect();
-    let mut z: Vec<f64> = (0..n).map(|k| r[k] / diagonal[k]).collect();
-    let mut p = z.clone();
-    let mut ap = vec![0.0; n];
-    let mut rz = det_sum(n, |k| r[k] * z[k]);
-    let mut r_norm = det_sum(n, |k| r[k].abs());
-    let mut steps = 0;
-    for _ in 0..GROUND_STEPS.max(n) {
-        if r_norm <= tolerance {
-            break;
-        }
-        steps += 1;
-        // Fused matvec (ap = A p) + chunked dot product (pap = p . ap), bit-identical to
-        // `apply(&p, &mut ap); det_sum(n, |k| p[k] * ap[k])`.
-        let pap: f64 = if parallel {
-            ap.par_chunks_mut(CHUNK)
-                .enumerate()
-                .map(|(c, ap_chunk)| {
-                    let start = c * CHUNK;
-                    let mut s_pap = 0.0;
-                    for (off, yk) in ap_chunk.iter_mut().enumerate() {
-                        let k = start + off;
-                        let v = if free[k] {
-                            let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
-                            let pk = p[k];
-                            let mut s = rise[k] * pk;
-                            for (&m, &coeff) in sides.to[a..b].iter().zip(&conductance[a..b]) {
-                                let m = m as usize;
-                                let other = if free[m] { p[m] } else { 0.0 };
-                                s += coeff * (pk - other);
-                            }
-                            s
-                        } else {
-                            0.0
-                        };
-                        *yk = v;
-                        s_pap += p[k] * v;
-                    }
-                    s_pap
-                })
-                .collect::<Vec<f64>>()
-                .iter()
-                .sum()
-        } else {
-            let mut total = 0.0;
-            for c in 0..n_chunks {
-                let start = c * CHUNK;
-                let end = (start + CHUNK).min(n);
-                let mut s_pap = 0.0;
-                for k in start..end {
-                    let v = if free[k] {
-                        let (a, b) = (sides.start[k] as usize, sides.start[k + 1] as usize);
-                        let pk = p[k];
-                        let mut s = rise[k] * pk;
-                        for (&m, &coeff) in sides.to[a..b].iter().zip(&conductance[a..b]) {
-                            let m = m as usize;
-                            let other = if free[m] { p[m] } else { 0.0 };
-                            s += coeff * (pk - other);
-                        }
-                        s
-                    } else {
-                        0.0
-                    };
-                    ap[k] = v;
-                    s_pap += p[k] * v;
-                }
-                total += s_pap;
-            }
-            total
-        };
-        if pap <= 0.0 {
-            break;
-        }
-        let alpha = rz / pap;
-        // Fused update of x, r, z + chunked sums of r . z and |r|, bit-identical to separate
-        // passes + `det_sum`.
-        let (next, next_norm): (f64, f64) = if parallel {
-            let pairs: Vec<(f64, f64)> = x
-                .par_chunks_mut(CHUNK)
-                .zip(r.par_chunks_mut(CHUNK))
-                .zip(z.par_chunks_mut(CHUNK))
-                .enumerate()
-                .map(|(c, ((xc, rc), zc))| {
-                    let start = c * CHUNK;
-                    let mut s_rz = 0.0;
-                    let mut s_abs = 0.0;
-                    for off in 0..xc.len() {
-                        let k = start + off;
-                        xc[off] += alpha * p[k];
-                        let rk = rc[off] - alpha * ap[k];
-                        rc[off] = rk;
-                        let zk = rk / diagonal[k];
-                        zc[off] = zk;
-                        s_rz += rk * zk;
-                        s_abs += rk.abs();
-                    }
-                    (s_rz, s_abs)
-                })
-                .collect();
-            let mut sum_rz = 0.0;
-            let mut sum_abs = 0.0;
-            for (a, b) in pairs {
-                sum_rz += a;
-                sum_abs += b;
-            }
-            (sum_rz, sum_abs)
-        } else {
-            let mut sum_rz = 0.0;
-            let mut sum_abs = 0.0;
-            for c in 0..n_chunks {
-                let start = c * CHUNK;
-                let end = (start + CHUNK).min(n);
-                let mut s_rz = 0.0;
-                let mut s_abs = 0.0;
-                for k in start..end {
-                    x[k] += alpha * p[k];
-                    let rk = r[k] - alpha * ap[k];
-                    r[k] = rk;
-                    let zk = rk / diagonal[k];
-                    z[k] = zk;
-                    s_rz += rk * zk;
-                    s_abs += rk.abs();
-                }
-                sum_rz += s_rz;
-                sum_abs += s_abs;
-            }
-            (sum_rz, sum_abs)
-        };
-        r_norm = next_norm;
-        let beta = next / rz;
-        rz = next;
-        if parallel {
-            p.par_chunks_mut(CHUNK)
-                .zip(z.par_chunks(CHUNK))
-                .for_each(|(pc, zc)| {
-                    for (pk, &zk) in pc.iter_mut().zip(zc) {
-                        *pk = zk + beta * *pk;
-                    }
-                });
-        } else {
-            for k in 0..n {
-                p[k] = z[k] + beta * p[k];
-            }
-        }
+    let rows: Vec<usize> = (0..free.len()).filter(|&k| free[k]).collect();
+    let mut row = vec![0u32; free.len()];
+    for (i, &k) in rows.iter().enumerate() {
+        row[k] = i as u32;
     }
-    (x, steps)
+    let mut system = Symmetric::default();
+    for &k in &rows {
+        let mut ties = 0.0;
+        for s in sides.start[k] as usize..sides.start[k + 1] as usize {
+            let m = sides.to[s] as usize;
+            ties += conductance[s];
+            if free[m] {
+                system.tie(row[m], conductance[s]);
+            }
+        }
+        system.end_row((ties + rise[k]).max(1e-300));
+    }
+    let short: Vec<f64> = rows.iter().map(|&k| residual[k]).collect();
+    let mut found = vec![0.0; rows.len()];
+    let steps = system.solve_until(&short, &mut found, |left, _| {
+        left.iter().map(|r| r.abs()).sum::<f64>() <= tolerance
+    });
+    let mut change = vec![0.0; free.len()];
+    for (&k, x) in rows.iter().zip(found) {
+        change[k] = x;
+    }
+    (change, steps)
 }
 
 /// The most rounds of the table found with the last round's lakes in a call, and of the
@@ -1273,9 +1135,6 @@ const GROUND_DRAW_SHARE: f64 = 1e-6;
 /// The table settled when no cell moves more than this through a pass, m (F435), a numerical
 /// tolerance.
 const GROUND_SETTLED: f64 = 1e-3;
-/// The conjugate gradients' fewest steps allowed before they stop short of the tolerance,
-/// at least the cells' count (F435), a numerical bound.
-const GROUND_STEPS: usize = 20_000;
 
 #[cfg(test)]
 mod tests {
@@ -1721,6 +1580,114 @@ mod tests {
             );
             println!("{name}: {} steps before any lake holds it", alone.steps);
             assert!(alone.steps < 5_000, "{}", alone.steps);
+        }
+    }
+
+    /// F474's multigrid finds a table in as few steps on a fine grid as on a coarse one, though half
+    /// of its ground carries ten million times what the other half does. By each cell alone the
+    /// steps grew with the grid, to hundreds a round.
+    #[test]
+    fn a_finer_ground_s_table_takes_hardly_more_steps() {
+        let took = [16u32, 32, 64].map(|face| {
+            let grid = CubeSphere::new(face);
+            let (heights, sea) = continent(grid, 500.0, 0.0);
+            let n = grid.cell_count();
+            let profile: Vec<Profile> = (0..n)
+                .map(|k| {
+                    let c = grid.center(grid.cell(k));
+                    let tight = (9.0 * c[0]).sin() * (9.0 * c[1]).sin() > 0.0;
+                    let k = if tight { 1e-10 } else { 1e-3 };
+                    Profile {
+                        cover: 0.0,
+                        cover_conductivity: k,
+                        rock_conductivity: k,
+                        knee: 1_000.0,
+                    }
+                })
+                .collect();
+            let surface: Vec<f64> = heights.iter().map(|&h| h as f64).collect();
+            let held: Vec<f64> = (sea.iter())
+                .map(|&sea| if sea { 0.0 } else { f64::NAN })
+                .collect();
+            let found = table(
+                (grid, &Sides::new(grid), 1e6),
+                &surface,
+                &held,
+                (&vec![1e-10; n], &vec![0.0; n]),
+                &profile,
+                None,
+            );
+            let out = found.seep.iter().sum::<f64>() + found.exchange.iter().sum::<f64>();
+            let fed: f64 = (0..n)
+                .filter(|&k| !sea[k])
+                .map(|k| 1e-10 * grid.cell_area(grid.cell(k)) * 1e12)
+                .sum();
+            let each = found.steps as f64 / found.rounds as f64;
+            println!(
+                "{face} cells a side: {} rounds, {each:.1} steps each, out over in {:.9}",
+                found.rounds,
+                out / fed
+            );
+            assert!((out / fed - 1.0).abs() < 1e-6);
+            each
+        });
+        assert!(took.iter().all(|&steps| steps < 30.0), "{took:?}");
+        assert!(took[2] < took[0] + 8.0, "{took:?}");
+    }
+
+    /// F435. A small body's only lake stands high over a deep table. Its ground would draw more from it
+    /// than its bed passes, so that nothing holds the table any more, and what soaks in has no way out
+    /// until the ground has filled and seeps where it lies low. It all comes out there, on any grid.
+    #[test]
+    fn a_ground_whose_only_lake_hangs_over_its_table_fills_until_it_seeps() {
+        let radius = 1e4;
+        for face in [9, 12, 16, 21, 24] {
+            let grid = CubeSphere::new(face);
+            let (heights, _) = continent(grid, 500.0, 0.0);
+            let n = grid.cell_count();
+            let surface: Vec<f64> = heights.iter().map(|&h| h as f64).collect();
+            let up = |k: usize| grid.center(grid.cell(k))[2];
+            let lake = (0..n).max_by(|&a, &b| up(a).total_cmp(&up(b))).unwrap();
+            let mut held = vec![f64::NAN; n];
+            held[lake] = surface[lake] + 10.0;
+            let deep: Vec<f64> = surface.iter().map(|h| h - 2_000.0).collect();
+            let rock = Profile {
+                cover: 0.0,
+                cover_conductivity: 1e-9,
+                rock_conductivity: 1e-9,
+                knee: 1_000.0,
+            };
+            let found = table(
+                (grid, &Sides::new(grid), radius),
+                &surface,
+                &held,
+                (&vec![1e-10; n], &vec![0.0; n]),
+                &vec![rock; n],
+                Some(&deep),
+            );
+            let fed: f64 = (0..n)
+                .filter(|&k| k != lake)
+                .map(|k| 1e-10 * grid.cell_area(grid.cell(k)) * radius * radius)
+                .sum();
+            let (seeps, takes) = (found.seep.iter().sum::<f64>(), found.exchange[lake]);
+            println!(
+                "{face} cells a side: {} rounds, {} steps: of what soaks in {:.6} seeps out and {:+.6} goes into the lake; {} of {n} cells seep",
+                found.rounds,
+                found.steps,
+                seeps / fed,
+                takes / fed,
+                found.wet.iter().filter(|&&wet| wet).count()
+            );
+            assert!(
+                found
+                    .head
+                    .iter()
+                    .zip(&surface)
+                    .all(|(h, s)| h.is_finite() && *h <= s + 10.0)
+            );
+            assert!(((seeps + takes) / fed - 1.0).abs() < 1e-6);
+            // Sought without filling it first, it took twice as many on the finest.
+            assert!(found.steps < 8 * found.rounds, "{}", found.steps);
         }
     }
 

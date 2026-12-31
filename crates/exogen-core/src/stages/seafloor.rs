@@ -226,6 +226,9 @@ impl<'a> KeptOff<'a> {
 /// line at 22.5° to the grid's: cos 22.5° - sin 22.5° + √2 sin 22.5°.
 const STEP_DETOUR: f64 = 1.082_392_2;
 
+/// Fewer mouths than this are not worth sharing out among the processor's threads.
+const FEW_MOUTHS: usize = 4096;
+
 /// The cells about a cell the load spreads to.
 pub(crate) const AROUND: [(i32, i32); 8] = [
     (1, 0),
@@ -292,17 +295,114 @@ fn reach_of(load: f64, depth: f64) -> f64 {
 /// A sea's search for the share its mouths' wedges are built at (F414): the share, the share
 /// that laid less than its mouths brought and the one that laid at least that, each with what it
 /// laid less what they brought, weighed as the false position keeps them (the Illinois rule);
-/// which end was kept last; whether it is found; and the share its quartering goes on from
-/// while it tries the least, and whether it has.
+/// which end was kept last; and the share its quartering goes on from while it tries the least,
+/// and whether it has.
 #[derive(Clone, Copy)]
 struct Share {
     share: f64,
     low: (f64, f64),
     high: Option<(f64, f64)>,
     kept: i8,
-    found: bool,
     probe: Option<f64>,
     probed: bool,
+}
+
+/// How a sea's search ends (F414): its wedges take what its mouths bring, or fill it.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Takes,
+    Full,
+}
+
+impl Share {
+    fn new() -> Self {
+        Self {
+            share: 1.0,
+            low: (0.0, f64::NAN),
+            high: None,
+            kept: 0,
+            probe: None,
+            probed: false,
+        }
+    }
+
+    /// The next share to try, from the `volume` this one laid of the `load` the mouths bring, or the
+    /// search's end: found where they laid at least what is brought, within a part in a billion of
+    /// it or a share within a part in a million of one that laid less; full where the widest wedge
+    /// reaches as `far` as any can. `least` is the share the quartering reaches at the last of its
+    /// rounds.
+    fn turn(&mut self, (load, volume): (f64, f64), far: bool, least: f64) -> Option<End> {
+        let off = volume - load;
+        // At the least share: where even that lays at least what they bring, its mouths'
+        // floors falling to the deep beside them take it whatever its share, and it is laid
+        // there as the whole quartering would leave it; else the quartering goes on where it
+        // stopped, the least forgotten.
+        if let Some(resume) = self.probe.take() {
+            if off >= 0.0 {
+                return Some(End::Takes);
+            }
+            self.share = resume;
+            return None;
+        }
+        if off >= 0.0 {
+            if self.kept == 1 {
+                self.low.1 *= 0.5;
+            }
+            (self.high, self.kept) = (Some((self.share, off)), 1);
+        } else {
+            if self.kept == -1
+                && let Some(h) = self.high.as_mut()
+            {
+                h.1 *= 0.5;
+            }
+            (self.low, self.kept) = ((self.share, off), -1);
+        }
+        let tight = |h: f64, lo: f64| h - lo <= 1e-6 * h;
+        match self.high {
+            Some((h, _)) if off >= 0.0 && (off <= 1e-9 * load || tight(h, self.low.0)) => {
+                return Some(End::Takes);
+            }
+            None if far => return Some(End::Full),
+            _ => {}
+        }
+        self.share = match self.high {
+            None => self.share * 4.0,
+            Some((h, _)) if tight(h, self.low.0) => h,
+            Some((h, above)) if self.low.1.is_finite() => {
+                let (lo, below) = self.low;
+                let guess = (lo * above - h * below) / (above - below);
+                if guess > lo && guess < h {
+                    guess
+                } else {
+                    0.5 * (lo + h)
+                }
+            }
+            // No share yet that laid less: a quarter of the least that laid more; once that
+            // falls below WEDGE_QUARTERED_TO, the least share first, once.
+            Some((h, _)) if 0.25 * h < WEDGE_QUARTERED_TO && !self.probed => {
+                self.probed = true;
+                self.probe = Some(0.25 * h);
+                least
+            }
+            Some((h, _)) => 0.25 * h,
+        };
+        None
+    }
+}
+
+/// A cell of a sea's floor while loads spread over it: how near a mouth's wedge has come to it
+/// this round past the mouth's reach, with the way walked from there, the surface its load comes
+/// from and which mouth; its ground, NaN outside the seas, m; and the rounds in which it was last
+/// come to and last taken. Together, for a step reads them of eight cells about it.
+#[derive(Clone, Copy)]
+struct Place {
+    key: f64,
+    walked: f64,
+    came: f64,
+    ground: f32,
+    mouth: u32,
+    seen: u32,
+    done: u32,
 }
 
 /// The rivers' load laid on the floor of the sea each enters (F414): each mouth's wedge built
@@ -337,7 +437,6 @@ pub fn wedges(
     if sources.is_empty() {
         return (laid, Vec::new(), Vec::new());
     }
-    let g = |k: usize| ground[k] as f64;
     let tangents = grid.center_tangents();
     let areas = grid.face_areas();
     let area = |k: usize| areas[k % areas.len()] * radius * radius;
@@ -363,231 +462,191 @@ pub fn wedges(
         seas += 1;
     }
     let seas = seas as usize;
-    let of: Vec<usize> = sources.iter().map(|&m| basin[m] as usize).collect();
+    let of: Vec<u32> = sources.iter().map(|&m| basin[m]).collect();
+    drop(basin);
     let mut brought = vec![0.0f64; seas];
+    let mut theirs: Vec<Vec<u32>> = vec![Vec::new(); seas];
     for (i, &m) in sources.iter().enumerate() {
-        brought[of[i]] += mouths[m];
+        brought[of[i] as usize] += mouths[m];
+        theirs[of[i] as usize].push(i as u32);
     }
-    // A share past which a sea's wedges reach as far as any can: the topset of its mouths'
-    // widest across the body's half circumference.
+    // A reach past which a sea's wedges reach as far as any can: across the body's half
+    // circumference.
     let widest = std::f64::consts::PI * radius;
-    let mut shares = vec![
-        Share {
-            share: 1.0,
-            low: (0.0, f64::NAN),
-            high: None,
-            kept: 0,
-            found: false,
-            probe: None,
-            probed: false,
-        };
-        seas
-    ];
     // The share the quartering reaches at the last of its rounds.
     let least = 0.25f64.powi(WEDGE_ROUNDS as i32 - 1);
-    let mut key = vec![0.0f64; n];
-    let mut owner = vec![0u32; n];
-    // The way walked from each place's mouth and the surface the load comes to it from, each
-    // mouth's centre, and its reach this round.
-    let mut walked = vec![0.0f64; n];
-    let mut came = vec![0.0f64; n];
+    let mut places: Vec<Place> = (0..n)
+        .into_par_iter()
+        .map(|k| Place {
+            key: 0.0,
+            walked: 0.0,
+            came: 0.0,
+            ground: if sea[k] { ground[k] } else { f32::NAN },
+            mouth: 0,
+            seen: 0,
+            done: 0,
+        })
+        .collect();
     let centres: Vec<[f64; 3]> = sources
-        .iter()
+        .par_iter()
         .map(|&m| CubeSphere::center_from(grid.cell(m), &tangents))
         .collect();
     let mut reaches = vec![0.0f64; sources.len()];
-    let (mut seen, mut done) = (vec![0u32; n], vec![0u32; n]);
+    // No step between two cells is shorter.
+    let short = 0.5 * grid.delta() * radius;
+    let mut starts: Vec<Near> = Vec::new();
     let mut heap: BinaryHeap<Reverse<Near>> = BinaryHeap::new();
-    let mut reached: Vec<(u32, u32, f64)> = Vec::new();
-    let mut volumes = vec![0.0f64; seas];
-    let mut full = vec![false; seas];
-    let (mut rounds, mut taken) = (0u32, 0u64);
-    for round in 1..=WEDGE_ROUNDS {
-        rounds = round;
-        heap.clear();
-        reached.clear();
-        volumes.iter_mut().for_each(|v| *v = 0.0);
-        // Each sea's widest reach of its mouths at its share, to tell when it can reach no
-        // further.
-        let mut most = vec![f64::NEG_INFINITY; seas];
-        for (i, &m) in sources.iter().enumerate() {
-            let s = of[i];
-            let reach = reach_of(shares[s].share * mouths[m], level - g(m));
-            most[s] = most[s].max(reach);
-            reaches[i] = reach;
-            let start = -reach;
-            if seen[m] != round || start < key[m] {
-                (seen[m], key[m], owner[m], walked[m]) = (round, start, i as u32, 0.0);
-                came[m] = level;
-                heap.push(Reverse(Near(start, m as u32)));
+    let mut reached: Vec<(u32, f64)> = Vec::new();
+    let mut filled_cells = Vec::new();
+    // What each full sea has no room for, m³, and whether its wedges covered any of it.
+    let mut rest = vec![0.0f64; seas];
+    let mut covers = vec![false; seas];
+    let (mut round, mut rounds, mut taken, mut full) = (0u32, 0u32, 0u64, 0usize);
+    // Sea by sea, for one may take many more rounds than the next.
+    for (s, theirs) in theirs.iter().enumerate() {
+        let mut share = Share::new();
+        let mut volume = 0.0f64;
+        let mut end = None;
+        let mut turns = 0;
+        while end.is_none() && turns < WEDGE_ROUNDS {
+            turns += 1;
+            round += 1;
+            heap.clear();
+            reached.clear();
+            volume = 0.0;
+            // Each mouth's reach at the sea's share, and the widest, to tell when it can reach no
+            // further. The nearest mouths first: a list in order, and what goes on from them in
+            // a heap, small where the floor's every cell brings its own.
+            (theirs.par_iter().with_min_len(FEW_MOUTHS))
+                .map(|&i| {
+                    let m = sources[i as usize];
+                    let reach = reach_of(share.share * mouths[m], level - ground[m] as f64);
+                    Near(-reach, i)
+                })
+                .collect_into_vec(&mut starts);
+            let mut most = f64::NEG_INFINITY;
+            for start in &mut starts {
+                let i = start.1 as usize;
+                most = most.max(-start.0);
+                reaches[i] = -start.0;
+                let place = &mut places[sources[i]];
+                (place.seen, place.key, place.mouth) = (round, start.0, i as u32);
+                (place.walked, place.came) = (0.0, level);
+                start.1 = sources[i] as u32;
             }
-        }
-        while let Some(Reverse(Near(d, k))) = heap.pop() {
-            let k = k as usize;
-            if done[k] == round || d > key[k] {
-                continue;
-            }
-            done[k] = round;
-            taken += 1;
-            // Its ground over the surface the load comes from holds it back; within its
-            // front's reach, the front's depth over its floor, no higher than that surface.
-            if g(k) > came[k] + 1e-6 {
-                continue;
-            }
-            let Some(lies) = front(d.max(0.0), level - g(k)) else {
-                continue;
-            };
-            let depth = lies.min(came[k] - g(k)).max(0.0);
-            let s = g(k) + depth;
-            let i = owner[k];
-            reached.push((k as u32, i, depth));
-            if depth > 0.0 {
-                volumes[of[i as usize]] += depth * area(k);
-            }
-            let c = grid.cell(k);
-            let here = CubeSphere::center_from(c, &tangents);
-            for (di, dj) in AROUND {
-                let to = grid.neighbor(c, di, dj);
-                let m = grid.index(to);
-                if !sea[m] || done[m] == round {
+            starts.par_sort_unstable();
+            let mut first = 0;
+            loop {
+                let begins = match (starts.get(first), heap.peek()) {
+                    (Some(start), Some(Reverse(on))) => start < on,
+                    (start, _) => start.is_some(),
+                };
+                let Near(d, k) = if begins {
+                    first += 1;
+                    starts[first - 1]
+                } else if let Some(Reverse(on)) = heap.pop() {
+                    on
+                } else {
+                    break;
+                };
+                let k = k as usize;
+                let here = places[k];
+                if here.done == round || d > here.key {
                     continue;
                 }
-                // The way walked from its mouth, step by step between the centres (their chord
-                // their arc within a part in a million at a cell's reach), and the straight
-                // way back to it: the walked way over the steps' most along a straight line
-                // where that is longer, round a headland, else the straight way.
-                let there = CubeSphere::center_from(to, &tangents);
-                let step = ((here[0] - there[0]).powi(2)
-                    + (here[1] - there[1]).powi(2)
-                    + (here[2] - there[2]).powi(2))
-                .sqrt();
-                let way = walked[k] + radius * step;
-                let from = centres[i as usize];
-                let chord = ((from[0] - there[0]).powi(2)
-                    + (from[1] - there[1]).powi(2)
-                    + (from[2] - there[2]).powi(2))
-                .sqrt();
-                let straight = 2.0 * radius * (0.5 * chord).min(1.0).asin();
-                let next = straight.max(way / STEP_DETOUR) - reaches[i as usize];
-                if seen[m] != round || next < key[m] {
-                    (seen[m], key[m], owner[m], walked[m]) = (round, next, i, way);
-                    came[m] = s;
-                    heap.push(Reverse(Near(next, m as u32)));
+                places[k].done = round;
+                taken += 1;
+                // Its ground over the surface the load comes from holds it back; within its
+                // front's reach, the front's depth over its floor, no higher than that surface.
+                let g = here.ground as f64;
+                if g > here.came + 1e-6 {
+                    continue;
                 }
-            }
-        }
-        // Each sea's share from what its wedges laid: found where they laid at least what its
-        // mouths brought, within a part in a billion of it or a share within a part in a million
-        // of one that laid less; full where its widest wedge reaches as far as any can.
-        let mut settled = true;
-        for (s, sh) in shares.iter_mut().enumerate() {
-            if sh.found {
-                continue;
-            }
-            let (load, volume) = (brought[s], volumes[s]);
-            let off = volume - load;
-            // At the least share: where even that lays at least what they bring, its mouths'
-            // floors falling to the deep beside them take it whatever its share, and it is laid
-            // there as the whole quartering would leave it; else the quartering goes on where it
-            // stopped, the least forgotten.
-            if let Some(resume) = sh.probe.take() {
-                if off >= 0.0 {
-                    sh.found = true;
-                } else {
-                    sh.share = resume;
-                    settled = false;
+                let Some(lies) = front(d.max(0.0), level - g) else {
+                    continue;
+                };
+                let depth = lies.min(here.came - g).max(0.0);
+                let top = g + depth;
+                reached.push((k as u32, depth));
+                if depth > 0.0 {
+                    volume += depth * area(k);
                 }
-                continue;
-            }
-            if off >= 0.0 {
-                if sh.kept == 1 {
-                    sh.low.1 *= 0.5;
-                }
-                (sh.high, sh.kept) = (Some((sh.share, off)), 1);
-            } else {
-                if sh.kept == -1
-                    && let Some(h) = sh.high.as_mut()
-                {
-                    h.1 *= 0.5;
-                }
-                (sh.low, sh.kept) = ((sh.share, off), -1);
-            }
-            let tight = |h: f64, lo: f64| h - lo <= 1e-6 * h;
-            match sh.high {
-                Some((h, _)) if off >= 0.0 && (off <= 1e-9 * load || tight(h, sh.low.0)) => {
-                    sh.found = true;
-                }
-                None if most[s] >= widest => {
-                    (sh.found, full[s]) = (true, true);
-                }
-                _ => {}
-            }
-            if sh.found {
-                continue;
-            }
-            settled = false;
-            sh.share = match sh.high {
-                None => sh.share * 4.0,
-                Some((h, _)) if tight(h, sh.low.0) => h,
-                Some((h, above)) if sh.low.1.is_finite() => {
-                    let (lo, below) = sh.low;
-                    let guess = (lo * above - h * below) / (above - below);
-                    if guess > lo && guess < h {
-                        guess
-                    } else {
-                        0.5 * (lo + h)
+                let c = grid.cell(k);
+                let mouth = here.mouth as usize;
+                let nearest = (here.walked + short) / STEP_DETOUR - reaches[mouth];
+                let mut at = None;
+                for (di, dj) in AROUND {
+                    let to = grid.neighbor(c, di, dj);
+                    let m = grid.index(to);
+                    let there = places[m];
+                    if there.ground.is_nan()
+                        || there.done == round
+                        || there.seen == round && there.key <= nearest
+                    {
+                        continue;
+                    }
+                    // The way walked from its mouth, step by step between the centres (their chord
+                    // their arc within a part in a million at a cell's reach), and the straight
+                    // way back to it: the walked way over the steps' most along a straight line
+                    // where that is longer, round a headland, else the straight way.
+                    let at = *at.get_or_insert_with(|| CubeSphere::center_from(c, &tangents));
+                    let on = CubeSphere::center_from(to, &tangents);
+                    let step = ((at[0] - on[0]).powi(2)
+                        + (at[1] - on[1]).powi(2)
+                        + (at[2] - on[2]).powi(2))
+                    .sqrt();
+                    let way = here.walked + radius * step;
+                    let from = centres[mouth];
+                    let chord = ((from[0] - on[0]).powi(2)
+                        + (from[1] - on[1]).powi(2)
+                        + (from[2] - on[2]).powi(2))
+                    .sqrt();
+                    let straight = 2.0 * radius * (0.5 * chord).min(1.0).asin();
+                    let next = straight.max(way / STEP_DETOUR) - reaches[mouth];
+                    if there.seen != round || next < there.key {
+                        places[m] = Place {
+                            key: next,
+                            walked: way,
+                            came: top,
+                            mouth: here.mouth,
+                            seen: round,
+                            ..there
+                        };
+                        heap.push(Reverse(Near(next, m as u32)));
                     }
                 }
-                // No share yet that laid less: a quarter of the least that laid more; once that
-                // falls below WEDGE_QUARTERED_TO, the least share first, once.
-                Some((h, _)) if 0.25 * h < WEDGE_QUARTERED_TO && !sh.probed => {
-                    sh.probed = true;
-                    sh.probe = Some(0.25 * h);
-                    least
-                }
-                Some((h, _)) => 0.25 * h,
-            };
-        }
-        if settled {
-            break;
-        }
-    }
-    // Each sea's wedges laid by what its mouths brought's share of what they laid, the rest of a
-    // full one's held at its mouths by their shares, or spread over all it reached.
-    let scale: Vec<f64> = (0..seas)
-        .map(|s| {
-            if volumes[s] > brought[s] {
-                brought[s] / volumes[s]
-            } else {
-                1.0
             }
-        })
-        .collect();
-    let rest: Vec<f64> = (0..seas)
-        .map(|s| (brought[s] - volumes[s]).max(0.0))
-        .collect();
-    let mut spread = vec![0.0f64; seas];
-    for &(k, i, _) in &reached {
-        spread[of[i as usize]] += area(k as usize);
-    }
-    let mut filled_cells = Vec::new();
-    for &(k, i, depth) in &reached {
-        let s = of[i as usize];
-        let mut d = depth * scale[s];
-        if rest[s] > 0.0 && !hold && spread[s] > 0.0 {
-            d += rest[s] / spread[s];
+            end = share.turn((brought[s], volume), most >= widest, least);
         }
-        laid[k as usize] = d;
-        if full[s] {
-            filled_cells.push(k);
+        rounds = rounds.max(turns);
+        full += usize::from(end == Some(End::Full));
+        // Its wedges laid by what its mouths brought's share of what they laid, the rest of a
+        // full one's held at its mouths by their shares, or spread over all it reached.
+        let scale = if volume > brought[s] {
+            brought[s] / volume
+        } else {
+            1.0
+        };
+        rest[s] = (brought[s] - volume).max(0.0);
+        let spread: f64 = reached.iter().map(|&(k, _)| area(k as usize)).sum();
+        covers[s] = spread > 0.0;
+        for &(k, depth) in &reached {
+            let mut d = depth * scale;
+            if rest[s] > 0.0 && !hold && spread > 0.0 {
+                d += rest[s] / spread;
+            }
+            laid[k as usize] = d;
+            if end == Some(End::Full) {
+                filled_cells.push(k);
+            }
         }
     }
     let mut rests = Vec::new();
     for (i, &m) in sources.iter().enumerate() {
-        let s = of[i];
+        let s = of[i] as usize;
         if rest[s] > 0.0 {
             let part = rest[s] * mouths[m] / brought[s];
-            if !hold && spread[s] <= 0.0 {
+            if !hold && !covers[s] {
                 laid[m] += part / area(m);
             }
             rests.push((m, part));
@@ -595,9 +654,8 @@ pub fn wedges(
     }
     if std::env::var_os("EXOGEN_DEBUG").is_some() {
         eprintln!(
-            "wedges: {} mouths in {seas} seas, {rounds} rounds, {taken} cells taken, {} full; {:.2} s",
+            "wedges: {} mouths in {seas} seas, {rounds} rounds, {taken} cells taken, {full} full; {:.2} s",
             sources.len(),
-            full.iter().filter(|&&f| f).count(),
             clock.elapsed().as_secs_f64()
         );
     }
@@ -1009,5 +1067,55 @@ mod tests {
         );
         assert!(negative >= 0.0);
         assert!((volume / taken - 1.0).abs() < 1e-9, "{volume} {taken}");
+    }
+
+    /// F414: in a land of many small seas, each is laid to the last bit as if it were the only one,
+    /// by the share it finds for itself.
+    #[test]
+    fn each_sea_is_laid_as_if_it_were_alone() {
+        let noise = crate::noise::GradientNoise::new(5);
+        let (grid, floor, sea) = ground(|d| {
+            let h = 3_000.0 * noise.fbm(d, 9.0, 3, 2.0, 0.5) + 300.0;
+            (h as f32, h < 0.0)
+        });
+        let n = grid.cell_count();
+        let mouths: Vec<f64> = (0..n)
+            .map(|k| match sea[k] && k % 5 == 0 {
+                true => 1e9 * (1.0 + (k % 13) as f64),
+                false => 0.0,
+            })
+            .collect();
+        let (all, _, _) = wedges(grid, &floor, &sea, &mouths, (0.0, RADIUS), true);
+        let mut of = vec![usize::MAX; n];
+        let mut seas = Vec::new();
+        for m in (0..n).filter(|&k| mouths[k] > 0.0) {
+            if of[m] != usize::MAX {
+                continue;
+            }
+            seas.push(m);
+            let mut stack = vec![m];
+            of[m] = m;
+            while let Some(k) = stack.pop() {
+                for (di, dj) in AROUND {
+                    let j = grid.index(grid.neighbor(grid.cell(k), di, dj));
+                    if sea[j] && of[j] == usize::MAX {
+                        of[j] = m;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+        println!("{} seas", seas.len());
+        assert!(seas.len() > 20);
+        for own in seas {
+            let mouths: Vec<f64> = (0..n)
+                .map(|k| if of[k] == own { mouths[k] } else { 0.0 })
+                .collect();
+            let (alone, _, _) = wedges(grid, &floor, &sea, &mouths, (0.0, RADIUS), true);
+            let other = (0..n)
+                .filter(|&k| of[k] == own && alone[k].to_bits() != all[k].to_bits())
+                .count();
+            assert_eq!(other, 0, "cells of the sea about {own}");
+        }
     }
 }

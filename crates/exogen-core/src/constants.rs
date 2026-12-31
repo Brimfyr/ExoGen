@@ -3418,9 +3418,9 @@ pub const FRONT_TAIL: f64 = 3.0;
 /// shape, twice the finest the relief at the cell's scale reaches (F54's octaves to two cells),
 /// a stated choice.
 pub const RELIEF_SPREAD_CELLS: f64 = 2.0;
-/// F414: the rounds in which all a step's mouths' reaches are found together, at most, a
-/// numerical choice: some ten to rise past a load and some ten more to close on it; a wedge not
-/// found by then laid by its load's share, or the rest of its load held.
+/// F414: the rounds in which a sea's mouths' reaches are found together, at most, a numerical
+/// choice: some ten to rise past a load and some ten more to close on it; a wedge not found by
+/// then laid by its load's share, or the rest of its load held.
 pub const WEDGE_ROUNDS: u32 = 60;
 /// F414: a sea's share is quartered from one while no share has laid less than its mouths
 /// bring; once it falls below this, the least share the quartering reaches in WEDGE_ROUNDS is

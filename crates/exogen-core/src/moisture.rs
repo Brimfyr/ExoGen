@@ -1413,12 +1413,27 @@ pub fn rain<'a>(
                     0.0
                 };
                 north[p] = if i + 1 < n_lat {
-                    let across = 0.5 * (now.drift.1[p] + now.drift.1[p + n_lon]) as f64;
-                    let all = 0.5 * (now.north[p] + now.north[p + n_lon]) as f64;
+                    // The wind's step leaves a pole none of its own: the row beside it blows over it.
+                    let (one, other) = match (i, i + 2 == n_lat) {
+                        (0, _) if n_lon > 1 => (p + n_lon, p + n_lon),
+                        (_, true) if n_lon > 1 => (p, p),
+                        _ => (p, p + n_lon),
+                    };
+                    let across = 0.5 * (now.drift.1[one] + now.drift.1[other]) as f64;
+                    let all = 0.5 * (now.north[one] + now.north[other]) as f64;
                     (all - across) * a * hi.cos() * around
                 } else {
                     0.0
                 };
+            }
+            // As much air crosses a circle of latitude one way as the other, for it has nowhere to
+            // gather beyond (F496). The wind along the isobars keeps to that but for what the
+            // ground's friction makes of it, which is other from place to place.
+            if n_lon > 1 {
+                for circle in north[..n - n_lon].chunks_mut(n_lon) {
+                    let net = circle.iter().sum::<f64>() / n_lon as f64;
+                    circle.iter_mut().for_each(|flux| *flux -= net);
+                }
             }
             let mut leaving = vec![0.0; n];
             for p in 0..n {
@@ -1463,6 +1478,15 @@ pub fn rain<'a>(
                 }
                 for p in 0..n {
                     w[p] = (w[p] + h * change[p] / area[p]).max(0.0);
+                }
+                // It blows over a pole, whose places are one to it: what comes in to one goes out of
+                // the one across.
+                if n_lon > 1 {
+                    for pole in [0, n - n_lon] {
+                        let about = &mut w[pole..pole + n_lon];
+                        let even = about.iter().sum::<f64>() / n_lon as f64;
+                        about.fill(even);
+                    }
                 }
             }
             // The overturning carries it (M75). The heat an overturning carries through a
@@ -3488,13 +3512,28 @@ mod tests {
         assert_eq!(dry.wave_speed(300.0), 0.0);
     }
 
-    /// A steady year over seas alike everywhere, their air at 290 K and as much warmer as `warmer`
+    /// A steady calm year over seas alike everywhere, their air at 290 K and as much warmer as `warmer`
     /// says at each latitude and longitude, rad: the rain at each place over the mean, and each
     /// place's latitude, longitude and share of the body.
     fn rain_where_warmer(
         air: &Air,
-        (n_lat, n_lon): (usize, usize),
+        grid: (usize, usize),
         warmer: impl Fn(f64, f64) -> f64,
+    ) -> Vec<(f64, [f64; 3])> {
+        rain_where(
+            air,
+            grid,
+            |lat, lon| 290.0 + warmer(lat, lon),
+            |_, _| [0.0; 2],
+        )
+    }
+
+    /// The same under air at `warmth`, K, that `blows` so along its isobars, m/s east and north.
+    fn rain_where(
+        air: &Air,
+        (n_lat, n_lon): (usize, usize),
+        warmth: impl Fn(f64, f64) -> f64,
+        blows: impl Fn(f64, f64) -> [f64; 2],
     ) -> Vec<(f64, [f64; 3])> {
         let (dphi, dlon) = (PI / (n_lat - 1) as f64, TAU / n_lon as f64);
         let n = n_lat * n_lon;
@@ -3514,13 +3553,20 @@ mod tests {
                 }
             })
             .collect();
-        let temps: Vec<f64> = sites.iter().map(|s| 290.0 + warmer(s.lat, s.lon)).collect();
+        let temps: Vec<f64> = sites.iter().map(|s| warmth(s.lat, s.lon)).collect();
         let seas: Vec<f64> = temps.iter().map(|t| t + 1.0).collect();
         let calm = vec![0.0f32; n];
+        let wind = |way: usize| -> Vec<f32> {
+            sites
+                .iter()
+                .map(|s| blows(s.lat, s.lon)[way] as f32)
+                .collect()
+        };
+        let (east, north) = (wind(0), wind(1));
         let weather = |_: usize| Weather {
             air: &temps,
-            east: &calm,
-            north: &calm,
+            east: &east,
+            north: &north,
             land: seas.clone(),
             sea: seas.clone(),
             ice: vec![0.0; n],
@@ -3622,6 +3668,46 @@ mod tests {
         );
         assert!(coarse > 1.1 && fine > 1.1, "{coarse} {fine}");
         assert!((fine / coarse - 1.0).abs() < 0.05, "{coarse} {fine}");
+    }
+
+    /// F496. A wind that turns the whole air about an axis through the equator blows straight over
+    /// both poles, and carries its vapour over them: seas as warm everywhere get the same rain
+    /// everywhere, though the air holds a hundred years of it. The ground's friction has made it
+    /// blow a tenth stronger toward the poles than from them, and all of that must turn back.
+    /// Until M133 the wind ended at a pole, and what it brought there rained down on it.
+    #[test]
+    fn a_wind_blows_straight_over_the_poles() {
+        let air = slow_air();
+        let grid = (31, 24);
+        let at_pole = |lat: f64| lat.abs() > 89f64.to_radians();
+        let year = |net: f64| {
+            rain_where(
+                &air,
+                grid,
+                |_, _| 94.0,
+                |lat, lon| match at_pole(lat) {
+                    // The model's wind has no way to blow at a pole itself.
+                    true => [0.0; 2],
+                    false => [
+                        -0.5 * lat.sin() * lon.cos(),
+                        0.5 * lon.sin() + net * lat.signum(),
+                    ],
+                },
+            )
+        };
+        for net in [0.0, 0.05] {
+            let rain = year(net);
+            let range = |of: &dyn Fn(f64) -> bool| -> (f64, f64) {
+                let rain = rain.iter().filter(|(_, at)| of(at[0])).map(|x| x.0);
+                rain.fold((f64::MAX, 0.0), |(lo, hi), r| (lo.min(r), hi.max(r)))
+            };
+            let (poles, all) = (range(&at_pole), range(&|_| true));
+            println!(
+                "with {net} m/s more toward its poles it rains {:.3} to {:.3} times the mean at them, {:.3} to {:.3} anywhere",
+                poles.0, poles.1, all.0, all.1
+            );
+            assert!(all.0 > 0.9 && all.1 < 1.1, "{all:?}");
+        }
     }
 
     /// F268: the saturated column over Earth's 288 K holds some 30 kg/m², near the 25 kg/m²

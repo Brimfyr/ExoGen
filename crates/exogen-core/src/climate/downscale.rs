@@ -145,72 +145,13 @@ impl Downscale {
         &self,
         cryosphere: &Cryosphere,
         mean: &Field<f32>,
-        (height, liquid, sea_level): (&Field<f32>, &Field<f32>, f64),
+        ground: (&Field<f32>, &Field<f32>, f64),
         densities: (f64, f64),
-        (rain, open): (Option<&Field<f32>>, Option<&Field<f32>>),
+        falls: (Option<&Field<f32>>, Option<&Field<f32>>),
     ) -> [Field<f32>; 5] {
-        let src = mean.grid();
-        let warmth = PaddedField::new(&src, mean.as_slice());
-        let grid = height.grid();
-        let (snow_density, snow_mass) =
-            (cryosphere.snows()).map_or((SNOW_DENSITY, SNOW_COVER_MASS), |ice| ice.snow_masses());
-        let windows: Vec<(Window, f32)> = (0..grid.cell_count())
-            .into_par_iter()
-            .map(|k| {
-                let c = grid.cell(k);
-                let d = grid.center(c);
-                if liquid.get(c) > 0.0 {
-                    let w = cryosphere.at(d, true);
-                    let kind = if w.peak > 0.0 { 2.0 } else { 0.0 };
-                    return (
-                        Window {
-                            peak: w.peak / densities.1,
-                            ..w
-                        },
-                        kind,
-                    );
-                }
-                let flat = cryosphere.at(d, false);
-                let facing = cryosphere.at(surface_normal(height, c, d, self.radius), false);
-                let keep = self.keep(sample_bilinear(&src, &warmth, d) as f64);
-                let peak = (flat.peak + keep * (facing.peak - flat.peak)).max(0.0);
-                let read = if (keep > 0.5 && facing.peak > 0.0) || flat.peak <= 0.0 {
-                    facing
-                } else {
-                    flat
-                };
-                // The land's snow where it covers more of the ground than the frost (F271).
-                let frosted = peak > 0.0 && read.peak > 0.0;
-                let h = height.get(c) as f64;
-                let above = if sea_level.is_finite() {
-                    (h - sea_level).max(0.0)
-                } else {
-                    h
-                };
-                // Each cell's own rain over the year, kg/m²/s (F290).
-                let own = rain.map(|r| r.get(c) as f64 / (SECONDS_PER_DAY * 365.25));
-                let snow = if open.is_some_and(|lakes| lakes.get(c) > 0.0) {
-                    Window::default()
-                } else {
-                    cryosphere.snow_over(d, above, self.lapse, own)
-                };
-                let snowier = !frosted || snow.peak / snow_mass > peak / FROST_COVER_MASS;
-                if snow.peak > 0.0 && snowier {
-                    let peak = snow.peak / snow_density;
-                    return (Window { peak, ..snow }, 3.0);
-                }
-                if !frosted {
-                    return (Window::default(), 0.0);
-                }
-                (
-                    Window {
-                        peak: peak / densities.0,
-                        ..read
-                    },
-                    1.0,
-                )
-            })
-            .collect();
+        let grid = ground.0.grid();
+        let at = self.season_at(cryosphere, mean, ground, densities, falls);
+        let windows: Vec<(Window, f32)> = (0..grid.cell_count()).into_par_iter().map(at).collect();
         let field = |pick: fn(&Window) -> f64| {
             Field::from_fn(grid, |c, _| pick(&windows[grid.index(c)].0) as f32)
         };
@@ -221,6 +162,76 @@ impl Downscale {
             field(|w| w.at),
             Field::from_fn(grid, |c, _| windows[grid.index(c)].1),
         ]
+    }
+
+    /// The same at one cell.
+    pub fn season_at<'a>(
+        &'a self,
+        cryosphere: &'a Cryosphere,
+        mean: &'a Field<f32>,
+        (height, liquid, sea_level): (&'a Field<f32>, &'a Field<f32>, f64),
+        densities: (f64, f64),
+        (rain, open): (Option<&'a Field<f32>>, Option<&'a Field<f32>>),
+    ) -> impl Fn(usize) -> (Window, f32) + Sync + 'a {
+        let src = mean.grid();
+        let warmth = PaddedField::new(&src, mean.as_slice());
+        let grid = height.grid();
+        let (snow_density, snow_mass) =
+            (cryosphere.snows()).map_or((SNOW_DENSITY, SNOW_COVER_MASS), |ice| ice.snow_masses());
+        move |k| {
+            let c = grid.cell(k);
+            let d = grid.center(c);
+            if liquid.get(c) > 0.0 {
+                let w = cryosphere.at(d, true);
+                let kind = if w.peak > 0.0 { 2.0 } else { 0.0 };
+                return (
+                    Window {
+                        peak: w.peak / densities.1,
+                        ..w
+                    },
+                    kind,
+                );
+            }
+            let flat = cryosphere.at(d, false);
+            let facing = cryosphere.at(surface_normal(height, c, d, self.radius), false);
+            let keep = self.keep(sample_bilinear(&src, &warmth, d) as f64);
+            let peak = (flat.peak + keep * (facing.peak - flat.peak)).max(0.0);
+            let read = if (keep > 0.5 && facing.peak > 0.0) || flat.peak <= 0.0 {
+                facing
+            } else {
+                flat
+            };
+            // The land's snow where it covers more of the ground than the frost (F271).
+            let frosted = peak > 0.0 && read.peak > 0.0;
+            let h = height.get(c) as f64;
+            let above = if sea_level.is_finite() {
+                (h - sea_level).max(0.0)
+            } else {
+                h
+            };
+            // Each cell's own rain over the year, kg/m²/s (F290).
+            let own = rain.map(|r| r.get(c) as f64 / (SECONDS_PER_DAY * 365.25));
+            let snow = if open.is_some_and(|lakes| lakes.get(c) > 0.0) {
+                Window::default()
+            } else {
+                cryosphere.snow_over(d, above, self.lapse, own)
+            };
+            let snowier = !frosted || snow.peak / snow_mass > peak / FROST_COVER_MASS;
+            if snow.peak > 0.0 && snowier {
+                let peak = snow.peak / snow_density;
+                return (Window { peak, ..snow }, 3.0);
+            }
+            if !frosted {
+                return (Window::default(), 0.0);
+            }
+            (
+                Window {
+                    peak: peak / densities.0,
+                    ..read
+                },
+                1.0,
+            )
+        }
     }
 
     pub fn apply(&self, climate: &Field<f32>, height: &Field<f32>, sea_level: f64) -> Field<f32> {

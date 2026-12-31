@@ -525,7 +525,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 288;
+pub const FINISH_VERSION: u64 = 289;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -3605,12 +3605,15 @@ pub fn finish(
         hash: 0,
     };
     // The wind works last, on the ground everything else has left (F461).
+    let held = climate_pass::waters(&out.layers, out.rivers.as_ref());
     out.wind_pass = crate::aeolian::pass::run(
         graph,
         &mut out,
         (&climate_state.cycle, &climate_state.balance),
         &slopes,
     );
+    let climate = (&climate_state.cycle, &climate_state.downscale, stands_on);
+    climate_pass::lay_ice_again(climate, &held, &mut out);
     // How the craters stand once everything has been over them.
     impacts::measure(&mut out.craters, &out.height, &inputs.scaling, body_radius);
     out.hash = hash_words(&[

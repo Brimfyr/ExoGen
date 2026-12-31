@@ -135,16 +135,20 @@ pub(crate) fn run(
             .filter(|&k| is_wet(&rivers.lakes, k))
             .collect()
     });
+    let climbs = |out: &FinishOutput, ground: &Field<f32>| -> Option<f64> {
+        let lakes = out.rivers.as_ref().map(|r| &r.lakes);
+        let (sea, lakes) = sunk((&out.layers.liquid, lakes), out.sea_level, (&bare, ground));
+        let lakes = lakes.as_ref().filter(|_| shared);
+        rises(ground, (&sea, lakes), held, radius, false)
+    };
     let (blown, again) = over_its_sea(
         out,
-        |out| blow(graph, out, (cycle, balance), slopes),
-        |out, blown| {
-            let level = out.sea_level;
-            let lakes = out.rivers.as_ref().map(|r| &r.lakes);
-            let (sea, lakes) = sunk((&out.layers.liquid, lakes), level, (&bare, &blown.height));
-            let lakes = lakes.as_ref().filter(|_| shared);
-            rises(&blown.height, (&sea, lakes), held, radius, false)
+        |out, first| {
+            let climbs = |ground: &Field<f32>| climbs(out, ground).is_some();
+            let ends = first.then_some(&climbs as Says);
+            blow(graph, out, (cycle, balance), slopes, ends)
         },
+        |out, blown| climbs(out, &blown.height),
         |out, level| stand(out, &bare, level),
     )?;
     let Blown {
@@ -153,6 +157,7 @@ pub(crate) fn run(
         loose,
         ..
     } = blown;
+    assert_eq!(settled.len(), n, "the wind ended before its work was done");
     let layers = &mut out.layers;
     for (k, (solid, _)) in settled.iter().enumerate() {
         layers.dust.as_mut_slice()[k] = loose[0][k] as f32;
@@ -195,28 +200,34 @@ pub(crate) fn run(
 
 /// F489. Grains `blow` over a world and come to lie in its sea, which then `rises` over them. How
 /// far is known once they lie there, and they keep up with it. So where it rises they are blown
-/// again over the sea as high as it came to `stand`. What they did last, and whether it was again.
+/// again over the sea as high as it came to `stand`. The `first` time need not go on past what
+/// lifts the sea. What they did last, and whether it was again.
 fn over_its_sea<W, B>(
     world: &mut W,
-    blow: impl Fn(&W) -> Option<B>,
+    blow: impl Fn(&W, bool) -> Option<B>,
     rises: impl Fn(&W, &B) -> Option<f64>,
     stand: impl Fn(&mut W, f64),
 ) -> Option<(B, bool)> {
-    let blown = blow(world)?;
+    let blown = blow(world, true)?;
     let Some(level) = rises(world, &blown) else {
         return Some((blown, false));
     };
     drop(blown);
     stand(world, level);
-    Some((blow(world)?, true))
+    Some((blow(world, false)?, true))
 }
 
-/// The wind's work over the finished ground, its sea as it stands.
+/// What a ground says of itself.
+type Says<'a> = &'a dyn Fn(&Field<f32>) -> bool;
+
+/// The wind's work over the finished ground, its sea as it stands. It `ends` once the sand its haze
+/// has made lies there, if that ground says so: nearly all that ever lifts a sea.
 fn blow(
     graph: &ParamGraph,
     out: &FinishOutput,
     (cycle, balance): (&Cycle, &EnergyBalance),
     slopes: &hillslope::Mesh,
+    ends: Option<Says>,
 ) -> Option<Blown> {
     let started = std::time::Instant::now();
     let (grid, radius) = (out.grid, graph.f64("body.radius"));
@@ -300,7 +311,7 @@ fn blow(
         |w: &[Worked], hazy: &[f64], k: usize| (w[k].height(own) + hazy[k] / haze::DENSITY) as f32;
     let mut load = Load::empty(n);
     let mut shaped: Vec<f32> = (0..n).map(|k| laid(&worked, &load.bed[HAZE], k)).collect();
-    let (mut winds, stormy) = year.blow(&top, &shaped, &vec![0.0f32; n]);
+    let (mut winds, stormy) = year.blow(&top, shaped.clone(), vec![0.0; n]);
     pass.reliefs = 1;
     pass.drift = [year.drifts(&winds), stormy];
     let debug = std::env::var_os("EXOGEN_DEBUG").is_some();
@@ -328,13 +339,21 @@ fn blow(
             .map(|k| risen(now[k], k) - risen(shaped[k], k))
             .collect()
     };
-    let again = |now: &[f32], winds: &Winds| -> Winds {
+    let again = |now: &[f32], winds: Winds| -> Winds {
         let filled: Vec<f32> = (0..n).map(|k| now[k].min(winds.full(k))).collect();
         let mut ground = top.clone();
         for (k, h) in ground.as_mut_slice().iter_mut().enumerate() {
             *h += risen(now[k], k);
         }
-        year.blow(&ground, now, &filled).0
+        let clock = std::time::Instant::now();
+        let winds = year.again(winds, &ground, now.to_vec(), filled);
+        if debug {
+            eprintln!(
+                "wind: found again in {:.1} s",
+                clock.elapsed().as_secs_f64()
+            );
+        }
+        winds
     };
     // F468. Haze that becomes sand on dry land between two times, kg/m².
     let warmth: Vec<f32> = match haze {
@@ -387,11 +406,25 @@ fn blow(
         since_its_ground(&mut load.bed[HAZE], &ages, began / 1e9, |k| {
             cell_area(grid, radius, k)
         });
+        if let Some(ends) = ends {
+            let mut height = out.layers.height();
+            for (h, &haze) in height.as_mut_slice().iter_mut().zip(&load.bed[HAZE]) {
+                *h += (haze / haze::DENSITY) as f32;
+            }
+            if ends(&height) {
+                return Some(Blown {
+                    pass,
+                    settled: Vec::new(),
+                    loose: Default::default(),
+                    height,
+                });
+            }
+        }
         // The hollows' own brims have stood for the ground's new shape until now (F469).
         let now: Vec<f32> = (0..n).map(|k| laid(&worked, &load.bed[HAZE], k)).collect();
         if turns_the_wind(grid, radius, &moved(&now, &shaped)) {
             shaped = now;
-            winds = again(&shaped, &winds);
+            winds = again(&shaped, winds);
             pass.reliefs += 1;
         }
     }
@@ -449,7 +482,7 @@ fn blow(
             let now: Vec<f32> = (0..n).map(|k| laid(&worked, &load.bed[HAZE], k)).collect();
             if turns_the_wind(grid, radius, &moved(&now, &shaped)) {
                 shaped = now;
-                winds = again(&shaped, &winds);
+                winds = again(&shaped, winds);
                 pass.reliefs += 1;
             }
         }
@@ -799,7 +832,7 @@ mod tests {
             b.total_cmp(&a)
         });
         // A quarter of the sea's own volume in sand, each cell to the brim before the next.
-        let blow = |world: &World| -> Option<Field<f32>> {
+        let blow = |world: &World, _: bool| -> Option<Field<f32>> {
             let (mut ground, mut left) = (bare.clone(), 0.25 * held);
             for &k in &outward {
                 let laid = (world.sea.as_slice()[k] as f64).min(left / area(k));
@@ -820,7 +853,7 @@ mod tests {
             (bank[..bank.len() - 1].iter().map(deep)).fold(f64::NEG_INFINITY, f64::max)
         };
         let mut world = World { sea, level: first };
-        let once = blow(&world).unwrap();
+        let once = blow(&world, true).unwrap();
         let level = settles(&world, &once, false).expect("the sea rises");
         let drowned = under(&once, level);
         let stand = |world: &mut World, level: f64| {

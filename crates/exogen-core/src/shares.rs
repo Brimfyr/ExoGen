@@ -46,7 +46,7 @@ fn wet_of(liquid: &[f32]) -> Vec<f32> {
 
 /// The least share a map draws (F417): half the 8-bit mask's least step, so that a quantity
 /// drawn by its share stands above none exactly where its share does in the mask.
-const LEAST_SHARE: f32 = 0.5 / 255.0;
+pub const LEAST_SHARE: f32 = 0.5 / 255.0;
 
 /// The cells about a cell.
 const AROUND: [(i32, i32); 8] = [

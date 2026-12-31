@@ -17,7 +17,7 @@ use crate::grid::CubeSphere;
 use crate::params::{ParamGraph, Value};
 
 /// Bumped when the loop's rivers change.
-pub const VERSION: u64 = 12;
+pub const VERSION: u64 = 13;
 
 /// Relative pressure change (factor) that triggers re-solving the loop's epoch climate year.
 const EPOCH_PRESSURE_FACTOR: f64 = 2.0;
@@ -434,6 +434,7 @@ pub fn year(graph: &ParamGraph, grid: CubeSphere, layers: &LayerSet, level: f64)
         climate,
         water_air,
         cycle,
+        coupling,
         water,
         ..
     } = super::climate_pass::coupled_year(graph, (grid, radius), layers, level, false, true)?;
@@ -479,10 +480,14 @@ pub fn year(graph: &ParamGraph, grid: CubeSphere, layers: &LayerSet, level: f64)
     });
     if std::env::var_os("EXOGEN_DEBUG").is_some() {
         let s = moisture.summary();
+        let own = cycle.coupling(Some(&moisture));
+        let moved =
+            (own.zip(coupling)).map_or(0.0, |(own, under)| own.moved_from(&under, &cycle.sites));
         eprintln!(
-            "loop's year: {} falls at {:.0} kg/m² a year over the body; over the land {:.0} falls and {:.0} runs off; {:.1}% of the land under lakes; {:.1} s",
+            "loop's year: {} falls at {:.3} kg/m² a year over the body, {:.0}% of it elsewhere than the rain its climate ran under; over the land {:.3} falls and {:.3} runs off; {:.1}% of the land under lakes; {:.1} s",
             air.vapour.name,
             s.precipitation,
+            100.0 * moved,
             s.land_precipitation,
             s.runoff,
             100.0 * s.lakes,

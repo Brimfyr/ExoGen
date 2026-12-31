@@ -12,7 +12,7 @@ use super::saltation::{Limits, Medium, drag_of};
 use super::storms::{self, Storms};
 use super::supply::Cover;
 use super::terrain::Relief;
-use super::transport::{Breeze, Floor, HAZE, Material, Sky, Winds};
+use super::transport::{Breeze, Floor, Ground, HAZE, Material, Patch, Sky, Winds};
 use crate::climate::{Cycle, EnergyBalance};
 use crate::constants::*;
 use crate::fields::{Field, det_sum};
@@ -367,64 +367,133 @@ impl<'a> Year<'a> {
     }
 
     pub fn drifts(&self, winds: &Winds) -> Drifts {
-        let grid = self.grid;
+        let (grid, n) = (self.grid, self.grid.cell_count());
         let lightest = if self.hazy { HAZE } else { 1 };
-        std::array::from_fn(|band| {
-            let of = |k: usize| {
-                let d = grid.center(grid.cell(k));
-                let at = (0.5 + d[2].asin() / PI) * BANDS as f64;
-                if at.min(BANDS as f64 - 0.5) as usize != band {
-                    return [0.0; 3];
+        // Every band in one pass, each chunk's cells in order and then the chunks (ADR 0004).
+        const CHUNK: usize = 4096;
+        let sums: Vec<[[f64; 3]; BANDS]> = (0..n.div_ceil(CHUNK))
+            .into_par_iter()
+            .map(|chunk| {
+                let mut sums = [[0.0; 3]; BANDS];
+                for k in chunk * CHUNK..((chunk + 1) * CHUNK).min(n) {
+                    let cell = grid.cell(k);
+                    let d = grid.center(cell);
+                    let at = (0.5 + d[2].asin() / PI) * BANDS as f64;
+                    let (east, north) = local_basis(d);
+                    let (q, area) = (winds.drift(k, lightest), grid.cell_area(cell));
+                    let band = &mut sums[at.min(BANDS as f64 - 0.5) as usize];
+                    for (sum, own) in
+                        (band.iter_mut()).zip([dot(q, east) * area, dot(q, north) * area, area])
+                    {
+                        *sum += own;
+                    }
                 }
-                let (east, north) = local_basis(d);
-                let q = winds.drift(k, lightest);
-                let area = grid.cell_area(grid.cell(k));
-                [dot(q, east) * area, dot(q, north) * area, area]
-            };
-            let sum: [f64; 3] = std::array::from_fn(|i| det_sum(grid.cell_count(), |k| of(k)[i]));
+                sums
+            })
+            .collect();
+        std::array::from_fn(|band| {
+            let sum: [f64; 3] = std::array::from_fn(|i| sums.iter().map(|s| s[band][i]).sum());
             [0, 1].map(|i| sum[i] / sum[2] * YEAR / self.material.density[lightest])
         })
     }
 
     /// The year's winds over the ground at `top`, with `laid` m of grains on each cell of which
     /// `filled` only fill its hollows, and the drift its storms bring.
-    pub fn blow(&self, top: &Field<f32>, laid: &[f32], filled: &[f32]) -> (Winds, Drifts) {
+    pub fn blow(&self, top: &Field<f32>, laid: Vec<f32>, filled: Vec<f32>) -> (Winds, Drifts) {
+        self.over(self.ground(top, laid, filled))
+    }
+
+    fn ground(&self, top: &Field<f32>, laid: Vec<f32>, filled: Vec<f32>) -> Ground {
+        Ground {
+            relief: Relief::new(top, self.radius),
+            laid,
+            filled,
+        }
+    }
+
+    fn over(&self, ground: Ground) -> (Winds, Drifts) {
+        let floor = |k: usize| self.floor(k, ground.laid[k], ground.filled[k]);
+        let relief = &ground.relief;
+        let mut winds = Winds::still(relief, self.radius, self.material, &floor);
+        let mut stormy = [[0.0; 2]; BANDS];
+        let mut calm = Drifts::default();
+        self.each(None, &mut |storm, breeze| {
+            if storm == Some(0) {
+                calm = self.drifts(&winds);
+            }
+            winds.blow(relief, breeze, self.drag, &floor);
+            if storm == Some(AROUND - 1) {
+                for (sum, (all, calm)) in
+                    stormy.iter_mut().zip(self.drifts(&winds).iter().zip(calm))
+                {
+                    for i in 0..2 {
+                        sum[i] += all[i] - calm[i];
+                    }
+                }
+            }
+        });
+        (winds.over(ground), stormy)
+    }
+
+    /// The same `winds` once the ground has changed. Only the cells where it has changed enough are
+    /// blown over again, unless those are most of them.
+    pub fn again(
+        &self,
+        mut winds: Winds,
+        top: &Field<f32>,
+        laid: Vec<f32>,
+        filled: Vec<f32>,
+    ) -> Winds {
+        let mut ground = self.ground(top, laid, filled);
+        let holds = |of: &Ground, k: usize| self.floor(k, of.laid[k], of.filled[k]);
+        let Some(part) = winds.renew(&mut ground, &holds) else {
+            drop(winds);
+            return self.over(ground).0;
+        };
+        let mut n = 0;
+        self.each(Some(&part), &mut |_, breeze| {
+            let floor = |k: usize| holds(&ground, k);
+            winds.blow_again(n, &ground.relief, breeze, self.drag, &floor, &part);
+            n += 1;
+        });
+        winds.over(ground)
+    }
+
+    /// Each wind of the year in turn, with its number among the storms of its season if it is one.
+    /// The air is kept ready over the cells of a `part`, or over all.
+    fn each(&self, part: Option<&Patch>, lay: &mut dyn FnMut(Option<usize>, &Breeze)) {
         let (grid, radius, year, n) = (self.grid, self.radius, self.lasts, self.grid.cell_count());
-        let (circulation, drag, table) = (self.air, self.drag, &self.table);
+        let (circulation, table) = (self.air, &self.table);
         let read = |table: &[f64], lat, lon| self.read(table, lat, lon);
         let tangents = grid.center_tangents();
-        let relief = Relief::new(top, radius);
-        let floor = |k: usize| self.floor(k, laid[k], filled[k]);
-        let mut winds = Winds::still(&relief, radius, self.material, &floor);
-        let mut stormy = [[0.0; 2]; BANDS];
+        let ready = |k: usize| part.is_none_or(|part| part.met(k));
         for (s, season) in self.seasons.iter().enumerate() {
             let mean = |lat: f64, lon: f64| {
                 blended_grids(season.wind.each_ref().map(|w| &w[..]), self.n_lon, lat, lon)
             };
+            let over = |k: usize| -> Here {
+                let d = CubeSphere::center_from(grid.cell(k), &tangents);
+                let (lon, lat) = lon_lat_from_direction(d);
+                let tables = [&season.temperature, &season.depth, &season.lift];
+                let [t, depth, lift] = blended_grids(tables.map(|v| &v[..]), self.n_lon, lat, lon);
+                let pressure = season.pressure * self.weight[k] as f64;
+                let ([a, b, c], settling) = table.read(pressure, t);
+                Here {
+                    pressure: pressure as f32,
+                    temperature: t as f32,
+                    viscosity: (self.viscosity)(t) as f32,
+                    limits: [a.start, a.stop, b.start, b.stop, c.start, c.stop].map(|v| v as f32),
+                    settling: settling as f32,
+                    depth: depth as f32,
+                    lift: lift as f32,
+                }
+            };
             let here: Vec<Here> = (0..n)
                 .into_par_iter()
-                .map(|k| {
-                    let d = CubeSphere::center_from(grid.cell(k), &tangents);
-                    let (lon, lat) = lon_lat_from_direction(d);
-                    let tables = [&season.temperature, &season.depth, &season.lift];
-                    let [t, depth, lift] =
-                        blended_grids(tables.map(|v| &v[..]), self.n_lon, lat, lon);
-                    let pressure = season.pressure * self.weight[k] as f64;
-                    let ([a, b, c], settling) = table.read(pressure, t);
-                    Here {
-                        pressure: pressure as f32,
-                        temperature: t as f32,
-                        viscosity: (self.viscosity)(t) as f32,
-                        limits: [a.start, a.stop, b.start, b.stop, c.start, c.stop]
-                            .map(|v| v as f32),
-                        settling: settling as f32,
-                        depth: depth as f32,
-                        lift: lift as f32,
-                    }
-                })
+                .map(|k| if ready(k) { over(k) } else { Here::default() })
                 .collect();
             let sky = |k: usize| {
-                let h = &here[k];
+                let h = if ready(k) { here[k] } else { over(k) };
                 let [a, b, c, d, e, f] = h.limits.map(|v| v as f64);
                 let limits = |start, stop| Limits { start, stop };
                 let never = limits(f64::INFINITY, f64::INFINITY);
@@ -483,8 +552,8 @@ impl<'a> Year<'a> {
                     std::array::from_fn(|a| (ahead + gust) * along[a] + aside * across[a])
                 };
                 let laid = Laid::new(LAID.min(grid.face_size()), &grid, blowing);
-                winds.blow(
-                    &relief,
+                lay(
+                    None,
                     &Breeze {
                         share,
                         often: None,
@@ -494,8 +563,6 @@ impl<'a> Year<'a> {
                         velocity: &|d| laid.toward(d),
                         sky: &sky,
                     },
-                    drag,
-                    &floor,
                 );
             }
             // F464. The storms of a quarter of the year, in the middle one of its seasons.
@@ -504,7 +571,6 @@ impl<'a> Year<'a> {
                 continue;
             };
             let quarter = s / each;
-            let calm = self.drifts(&winds);
             let places = self.places;
             let gusts = &storms.gusts[quarter * places..(quarter + 1) * places];
             let table =
@@ -534,8 +600,8 @@ impl<'a> Year<'a> {
                     std::array::from_fn(|a| u * east[a] + out * sin * north[a])
                 };
                 let laid = Laid::new(LAID.min(grid.face_size()), &grid, blowing);
-                winds.blow(
-                    &relief,
+                lay(
+                    Some(n),
                     &Breeze {
                         share,
                         often: Some(&|k| often[k] as f64),
@@ -545,17 +611,9 @@ impl<'a> Year<'a> {
                         velocity: &|d| laid.toward(d),
                         sky: &sky,
                     },
-                    drag,
-                    &floor,
                 );
             }
-            for (sum, (all, calm)) in stormy.iter_mut().zip(self.drifts(&winds).iter().zip(calm)) {
-                for i in 0..2 {
-                    sum[i] += all[i] - calm[i];
-                }
-            }
         }
-        (winds.done(), stormy)
     }
 }
 

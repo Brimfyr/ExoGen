@@ -45,8 +45,11 @@ use crate::grid::CubeSphere;
 use crate::grid::projection::{PaddedField, Ring, sample_bilinear};
 use rayon::prelude::*;
 
+mod again;
 mod blow;
 
+use again::Found;
+pub(super) use again::{Ground, Patch};
 use blow::Blown;
 
 /// Dust, then sand from fine to coarse, as in `supply::Size`, then sand made of haze (F468).
@@ -54,6 +57,7 @@ pub const CLASSES: usize = 4;
 const DUST: usize = 0;
 pub const HAZE: usize = 3;
 const SAND: [usize; 3] = [1, 2, HAZE];
+const SANDS: usize = SAND.len();
 
 /// Dust raised per metre that a unit of moving sand travels, 1/m. Measurements on soils
 /// span 1e-5 to 1e-2 (Gillette 1979 and Marticorena & Bergametti 1995, in Kok et al. 2012,
@@ -101,6 +105,8 @@ pub struct Mesh {
     axes: [[[f64; 3]; 3]; 6],
     /// The whole body's area, m².
     whole: f64,
+    /// Cells to a side of a stretch over which moving sand is followed (F459).
+    stretch: usize,
     /// What a field with a ring of cells about each face takes there from the faces beside it:
     /// read between their cells, or from the cell across the side. And the middles of the sides
     /// along the cube's edges.
@@ -134,6 +140,15 @@ impl Mesh {
                 [up, toward(quarter, 0.0), toward(0.0, quarter)]
             }),
             whole: 0.0,
+            stretch: {
+                let f = f as usize;
+                let width = |g: usize| grid.delta() * radius * (f / g) as f64;
+                let mut g = f;
+                while g.is_multiple_of(2) && g / 2 >= STRETCHES && width(g / 2) <= STRETCH {
+                    g /= 2;
+                }
+                f / g
+            },
             ring: Ring::new(&grid),
             beyond: Vec::new(),
             middles: Vec::new(),
@@ -207,57 +222,80 @@ impl Mesh {
     /// of a stretch keeps motion going, it hands on what it has. Where not, only its own
     /// starts pass downwind, and only to a stretch with nothing better upwind: a calm to one
     /// side does not still the wind beside it. The sweeps only ever add.
-    fn carry(
-        &self,
-        through: &[[f32; 4]],
-        moves: [bool; SAND.len()],
-        place: &(dyn Fn(usize) -> Option<([f64; SAND.len()], [bool; SAND.len()])> + Sync),
-    ) -> Reach {
-        const SANDS: usize = SAND.len();
-        let f = self.grid.face_size() as usize;
-        let width = |g: usize| self.grid.delta() * self.radius * (f / g) as f64;
-        let mut g = f;
-        while g.is_multiple_of(2) && g / 2 >= STRETCHES && width(g / 2) <= STRETCH {
-            g /= 2;
-        }
-        let b = f / g;
-        let grid = CubeSphere::new(g as u32);
-        let links = Links::new(g as u32);
-        // Each stretch's best start, whether it keeps motion going, and m²/s in through its
-        // sides.
-        let stretches: Vec<([f32; SANDS], [bool; SANDS], [f32; 4])> = (0..grid.cell_count())
+    #[cfg(test)]
+    fn carry(&self, through: &[[f32; 4]], moves: [bool; SANDS], place: Place) -> Reach {
+        self.reach(&self.follow(&self.stretches(through, place), moves))
+    }
+
+    /// Stretches to a side of a face.
+    fn wide(&self) -> usize {
+        self.grid.face_size() as usize / self.stretch
+    }
+
+    /// The stretch a cell lies in.
+    fn stretch_of(&self, k: usize) -> usize {
+        let (f, b, g) = (self.grid.face_size() as usize, self.stretch, self.wide());
+        (k / (f * f) * g + k / f % f / b) * g + k % f / b
+    }
+
+    /// What a wind finds on every stretch.
+    fn stretches(&self, through: &[[f32; 4]], place: Place) -> Vec<Stretch> {
+        let (b, g) = (self.stretch, self.wide());
+        (0..6 * g * g)
             .into_par_iter()
             .map(|s| {
-                let (face, i, j) = (s / (g * g), s % g, s / g % g);
-                let (mut start, mut keeps, mut ground) = ([0.0f64; SANDS], [0; SANDS], 0);
                 let mut inward = [0.0f32; 4];
-                for y in 0..b {
-                    for x in 0..b {
-                        let k = face * f * f + (j * b + y) * f + i * b + x;
-                        if let Some((gust, kept)) = place(k) {
-                            for m in 0..SANDS {
-                                start[m] = start[m].max(gust[m]);
-                                keeps[m] += usize::from(kept[m]);
-                            }
-                            ground += 1;
-                        }
-                        for (side, outer) in [x + 1 == b, y + 1 == b, x == 0, y == 0]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            if outer {
-                                inward[side] -= through[k][side];
-                            }
+                for (k, x, y) in self.cells_of(s) {
+                    for (side, outer) in [x + 1 == b, y + 1 == b, x == 0, y == 0]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if outer {
+                            inward[side] -= through[k][side];
                         }
                     }
                 }
-                let start = start.map(|start| odds(start) as f32);
-                (start, keeps.map(|keeps| 2 * keeps > ground), inward)
+                self.stretch(s, inward, place)
             })
-            .collect();
+            .collect()
+    }
+
+    /// The cells of a stretch, row after row, and where each lies in it.
+    fn cells_of(&self, s: usize) -> impl Iterator<Item = (usize, usize, usize)> {
+        let (f, b, g) = (self.grid.face_size() as usize, self.stretch, self.wide());
+        let (face, i, j) = (s / (g * g), s % g, s / g % g);
+        (0..b * b).map(move |n| {
+            let (x, y) = (n % b, n / b);
+            ((face * f + j * b + y) * f + i * b + x, x, y)
+        })
+    }
+
+    /// Its best start, whether it keeps motion going, and m²/s `inward` through its sides.
+    fn stretch(&self, s: usize, inward: [f32; 4], place: Place) -> Stretch {
+        let (mut start, mut keeps, mut ground) = ([0.0f64; SANDS], [0; SANDS], 0);
+        for (k, ..) in self.cells_of(s) {
+            if let Some((gust, kept)) = place(k) {
+                for m in 0..SANDS {
+                    start[m] = start[m].max(gust[m]);
+                    keeps[m] += usize::from(kept[m]);
+                }
+                ground += 1;
+            }
+        }
+        Stretch {
+            start: start.map(|start| odds(start) as f32),
+            keeps: keeps.map(|keeps| 2 * keeps > ground),
+            inward,
+        }
+    }
+
+    /// Follow each sand that `moves` from stretch to stretch: the odds that it has come.
+    fn follow(&self, stretches: &[Stretch], moves: [bool; SANDS]) -> Odds {
+        let g = self.wide();
+        let links = Links::new(g as u32);
         // Each sand by itself.
         let follow = |m: usize| -> Vec<f32> {
-            let mut odds: Vec<f32> = stretches.iter().map(|s| s.0[m]).collect();
+            let mut odds: Vec<f32> = stretches.iter().map(|s| s.start[m]).collect();
             let hopeless = odds.iter().all(|&o| o < HOPELESS);
             for _ in 0..if hopeless { 0 } else { REACH_ROUNDS } {
                 let mut gained = 0.0f32;
@@ -272,7 +310,7 @@ impl Mesh {
                             j = g - 1 - j;
                         }
                         let s = base + j * g + i;
-                        let (_, keeps, inward) = stretches[s];
+                        let Stretch { keeps, inward, .. } = stretches[s];
                         if odds[s] >= 1.0 || !keeps[m] {
                             continue;
                         }
@@ -282,7 +320,7 @@ impl Mesh {
                         for (side, w) in inward.into_iter().enumerate() {
                             if w > 0.0 {
                                 let (q, _) = links.across(s, side);
-                                let from = &mut inflow[usize::from(!stretches[q].1[m])];
+                                let from = &mut inflow[usize::from(!stretches[q].keeps[m])];
                                 from[0] += w;
                                 from[1] += w * odds[q];
                             }
@@ -301,17 +339,33 @@ impl Mesh {
             }
             odds
         };
-        let odds: Vec<_> = (0..SANDS)
-            .into_par_iter()
-            .map(|m| {
-                let odds = moves[m].then(|| PaddedField::new(&grid, &follow(m)))?;
+        let mut odds = Odds::default();
+        odds.par_iter_mut()
+            .enumerate()
+            .filter(|&(m, _)| moves[m])
+            .for_each(|(m, odds)| *odds = follow(m));
+        odds
+    }
+
+    /// The odds of every stretch, read between them.
+    fn reach(&self, odds: &Odds) -> Reach {
+        let g = self.wide();
+        let grid = CubeSphere::new(g as u32);
+        let odds: Vec<_> = odds
+            .par_iter()
+            .map(|odds| {
+                let odds = (!odds.is_empty()).then(|| PaddedField::new(&grid, odds))?;
                 // Between stretches with the same odds there is nothing to read.
                 let even = (0..grid.cell_count()).map(|s| {
                     let (face, i, j) = ((s / (g * g)) as u8, (s % g) as i64, (s / g % g) as i64);
                     let own = odds.get(face, i, j);
                     let same =
                         (-1..=1).all(|y| (-1..=1).all(|x| odds.get(face, i + x, j + y) == own));
-                    if same || b == 1 { own } else { f32::NAN }
+                    if same || self.stretch == 1 {
+                        own
+                    } else {
+                        f32::NAN
+                    }
                 });
                 Some((even.collect(), odds))
             })
@@ -329,6 +383,22 @@ impl Mesh {
         self.links().across(k, side)
     }
 }
+
+/// The strongest gust in a cell over the one that starts each sand, and whether motion that arrives
+/// lives on there. Nothing where the ground holds its grains.
+type Place<'a> = &'a (dyn Fn(usize) -> Option<([f64; SANDS], [bool; SANDS])> + Sync);
+
+/// F459. What one wind finds on a stretch of ground: the odds of a start of each sand, the best of
+/// its cells', whether most of them keep motion going, and m²/s of wind in through its sides.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Stretch {
+    start: [f32; SANDS],
+    keeps: [bool; SANDS],
+    inward: [f32; 4],
+}
+
+/// The odds that each sand has come to each stretch. None for a sand that nowhere moves.
+type Odds = [Vec<f32>; SANDS];
 
 /// F459. The odds that moving sand has reached each cell, kept over stretches of cells and read
 /// between them.
@@ -493,6 +563,10 @@ pub struct Winds {
     grains: [Grain; CLASSES],
     /// What each wind does at each cell, room kept from one wind to the next.
     blown: Blown,
+    /// The ground they blew over, and each of them as it was found there, to find them again where
+    /// it has changed (F497).
+    ground: Option<Ground>,
+    found: Vec<Found>,
 }
 
 /// Grains on the move, kg/m² of the ground they lie on or fly over.
@@ -590,9 +664,38 @@ impl Winds {
         material: Material,
         floor: &(dyn Fn(usize) -> Floor + Sync),
     ) -> Self {
-        let grid = relief.grid();
-        let mesh = Mesh::new(grid, radius);
-        let mut hollow = vec![0u32; grid.cell_count()];
+        let n = relief.grid().cell_count();
+        let (hollow, pits, room, full) = Self::hollows(relief, floor);
+        let grains = material.grains();
+        Self {
+            sand: std::array::from_fn(|_| vec![[0.0; 4]; n]),
+            brimful: std::array::from_fn(|_| vec![[0.0; 4]; room.len()]),
+            wakes: std::array::from_fn(|_| vec![0.0; room.len()]),
+            hollow,
+            pits,
+            room,
+            full,
+            stirred: vec![[0.0; 2]; n],
+            moving: std::array::from_fn(|_| vec![0.0; n]),
+            air: vec![[0.0; 4]; 2 * n],
+            swap: vec![0.0; 2 * n],
+            fall: vec![0.0; n],
+            layer: grains.map(|g| 2.0 / 3.0 * g.density_kg_m3 * g.diameter_m),
+            grains,
+            mesh: Mesh::new(relief.grid(), radius),
+            blown: Blown::default(),
+            ground: None,
+            found: Vec::new(),
+        }
+    }
+
+    /// The hollows and water a wind finds: for each cell one more than its place among them, or
+    /// zero, then those cells, the room of each, and up to where sand only fills every cell.
+    fn hollows(
+        relief: &Relief,
+        floor: &(dyn Fn(usize) -> Floor + Sync),
+    ) -> (Vec<u32>, Vec<u32>, Vec<[f32; 3]>, Vec<f32>) {
+        let mut hollow = vec![0u32; relief.grid().cell_count()];
         let (mut pits, mut room) = (Vec::new(), Vec::new());
         let mut full = Vec::with_capacity(hollow.len());
         for (k, hollow) in hollow.iter_mut().enumerate() {
@@ -612,32 +715,19 @@ impl Winds {
             room.push([pocket, deep, floor.laid].map(|r| r as f32));
             *hollow = room.len() as u32;
         }
-        let grains = material.grains();
-        let n = grid.cell_count();
-        Self {
-            sand: std::array::from_fn(|_| vec![[0.0; 4]; n]),
-            brimful: std::array::from_fn(|_| vec![[0.0; 4]; room.len()]),
-            wakes: std::array::from_fn(|_| vec![0.0; room.len()]),
-            hollow,
-            pits,
-            room,
-            full,
-            stirred: vec![[0.0; 2]; n],
-            moving: std::array::from_fn(|_| vec![0.0; n]),
-            air: vec![[0.0; 4]; 2 * n],
-            swap: vec![0.0; 2 * n],
-            fall: vec![0.0; n],
-            layer: grains.map(|g| 2.0 / 3.0 * g.density_kg_m3 * g.diameter_m),
-            grains,
-            mesh,
-            blown: Blown::default(),
-        }
+        (hollow, pits, room, full)
     }
 
     /// Every wind has blown. Give up the room they needed.
     pub fn done(mut self) -> Self {
         self.blown = Blown::default();
         self
+    }
+
+    /// The same, with the ground they blew over, against which they can be found again.
+    pub fn over(mut self, ground: Ground) -> Self {
+        self.ground = Some(ground);
+        self.done()
     }
 
     /// Sand up to here, m, only fills the hollows and the water of a cell.

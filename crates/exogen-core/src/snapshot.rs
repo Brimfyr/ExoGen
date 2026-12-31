@@ -10,7 +10,7 @@
 use crate::climate::Window;
 use crate::fields::Field;
 use crate::grid::CubeSphere;
-use crate::shares::{Drawn, over_cells, wet};
+use crate::shares::{Drawn, LEAST_SHARE, over_cells, wet};
 use crate::stages::FinishOutput;
 use crate::stages::materials::LiquidOptics;
 
@@ -100,7 +100,9 @@ pub fn composed(out: &FinishOutput, drawn: &Drawn, parts: &Parts) -> Field<[f32;
 /// the kind's cells' about it, each read as a sample of the ground within it; its own where
 /// none of the kind lies about it. The materials the model lays on each cell by its side of
 /// the coast (a floor's sediment, a land's rock) are drawn over their own kind's share, not
-/// over the other's.
+/// over the other's. Under the least share a map draws, the colour fades into the cell's own as
+/// the share runs out: a lone island's snow had whitened a square of the sea's floor thirty cells
+/// wide, as far as the passes behind the shares reach.
 fn own_kind(grid: &CubeSphere, values: &[[f32; 3]], kind: &[f32]) -> Vec<[f32; 3]> {
     let share = over_cells(grid, kind);
     let sums: [Vec<f32>; 3] = std::array::from_fn(|ch| {
@@ -112,7 +114,11 @@ fn own_kind(grid: &CubeSphere, values: &[[f32; 3]], kind: &[f32]) -> Vec<[f32; 3
             if kind[k] > 0.0 || share[k] <= 0.0 {
                 values[k]
             } else {
-                std::array::from_fn(|ch| (sums[ch][k] / share[k]).clamp(0.0, 1.0))
+                let strength = (share[k] / LEAST_SHARE).min(1.0);
+                std::array::from_fn(|ch| {
+                    let theirs = (sums[ch][k] / share[k]).clamp(0.0, 1.0);
+                    values[k][ch] + (theirs - values[k][ch]) * strength
+                })
             }
         })
         .collect()
@@ -383,6 +389,50 @@ mod tests {
         );
         assert!(worst < 1e-5, "{worst}");
         assert!(own > 0.4, "{own}");
+    }
+
+    /// One snowy cell in a wide dark sea. Its colour stands whole wherever a map draws any of it,
+    /// some five cells about it, and has faded into the floor within three more, as far along a
+    /// diagonal as along a row. Cut off where the shares end instead, it makes a square as white
+    /// as the island to its corners, 22 cells off.
+    #[test]
+    fn a_lone_island_s_colour_fades_into_the_floor_about_it() {
+        let grid = CubeSphere::new(64);
+        let n = grid.cell_count();
+        let at = crate::grid::Cell {
+            face: 2,
+            i: 30,
+            j: 33,
+        };
+        let island = grid.index(at);
+        let land: Vec<f32> = (0..n).map(|k| f32::from(k == island)).collect();
+        let albedo: Vec<[f32; 3]> = (0..n)
+            .map(|k| if k == island { [0.8; 3] } else { [0.1; 3] })
+            .collect();
+        let share = over_cells(&grid, &land);
+        let shown = own_kind(&grid, &albedo, &land);
+        let off = |k: usize| {
+            let c = grid.cell(k);
+            (c.i as f64 - at.i as f64).hypot(c.j as f64 - at.j as f64)
+        };
+        let (mut whole, mut near, mut far) = (0.0f32, f64::INFINITY, 0.0f64);
+        for k in (0..n).filter(|&k| grid.cell(k).face == at.face) {
+            let strength = (shown[k][0] - 0.1) / 0.7;
+            if share[k] >= LEAST_SHARE {
+                whole = whole.max(1.0 - strength);
+            }
+            if strength < 0.99 {
+                near = near.min(off(k));
+            }
+            if strength > 0.01 {
+                far = far.max(off(k));
+            }
+        }
+        println!(
+            "an island's colour stands whole {near:.1} cells about it, {whole:.1e} short, and is gone {far:.1} off"
+        );
+        assert!(whole < 1e-5 && near > 4.0, "{whole} {near}");
+        assert!(far < 9.0, "{far}");
     }
 
     /// F417: a sea frozen whole beside bare land, and a land under snow beside an open sea.

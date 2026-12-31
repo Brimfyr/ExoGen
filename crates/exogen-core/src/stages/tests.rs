@@ -209,6 +209,24 @@ fn check_wind_pass(body: &Body) {
     );
     assert!(dunes < 3.0, "{dunes} {over}");
     check_sea_budget(body);
+    check_ice_lies_on_its_own(body);
+}
+
+/// F246, F489. The wind fills water with sand and its sea rises over low ground, and every cell lies
+/// under the ice of what it has become: no land under the sea's ice, and no sea under frost or snow.
+fn check_ice_lies_on_its_own(body: &Body) {
+    let out = &body.out.finish;
+    let sea = out.layers.liquid.as_slice();
+    let (mut iced, mut astray) = (0, 0);
+    for (k, &index) in out.cryosphere_ice.as_slice().iter().enumerate() {
+        if index > 0.0 {
+            let ice = &out.cryosphere_ices[index as usize - 1];
+            iced += 1;
+            astray += usize::from(ice.sea != (sea[k] > 0.0));
+        }
+    }
+    println!("ice comes and goes on {iced} cells, {astray} of them not its own");
+    assert_eq!(astray, 0);
 }
 
 /// F489. Once the wind has laid its grains a sea still holds what the body was given, less what its

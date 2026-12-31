@@ -575,6 +575,52 @@ impl Relief {
         self.grid
     }
 
+    /// This ground where it is `new`, and what it `was` everywhere else.
+    pub fn only(&mut self, was: &Relief, new: impl Fn(usize) -> bool) {
+        let fresh = std::mem::take(&mut self.lee);
+        for (k, local) in self.local.iter_mut().enumerate() {
+            let rows = if new(k) {
+                &fresh
+            } else {
+                *local = was.local[k];
+                self.room[k] = was.room[k];
+                &was.lee
+            };
+            if local.lee > 0 {
+                self.lee.push(rows[local.lee as usize - 1]);
+                local.lee = self.lee.len() as u32;
+            }
+        }
+    }
+
+    /// How differently cell `k` can meet a wind than it did over `was`, whatever way it blows: the
+    /// most its stress can have changed, against level ground's, and the slope its grains climb.
+    pub fn apart(&self, was: &Relief, k: usize) -> f64 {
+        let (now, then) = (&self.local[k], &was.local[k]);
+        let gap = |a: [f32; 2], b: [f32; 2]| ((a[0] - b[0]) as f64).hypot((a[1] - b[1]) as f64);
+        // No bend is over this along any line.
+        let [xx, xy, yy] = [0, 1, 2].map(|i| (now.curve[i] - then.curve[i]) as f64);
+        let bend = (xx * xx + 2.0 * xy * xy + yy * yy).sqrt();
+        let open = RISE * (LEAD * gap(now.lead, then.lead) + bend);
+        let row = |relief: &Relief, lee: u32| match lee {
+            0 => [REATTACHMENT as f32; RAYS],
+            lee => relief.lee[lee as usize - 1].map(|h| h.max(REATTACHMENT as f32)),
+        };
+        let still = if now.lee == 0 && then.lee == 0 {
+            0.0
+        } else {
+            // The pocket deepens by half as much again as evenly over the horizons it spans, where
+            // it does so fastest.
+            let (a, b) = (row(self, now.lee), row(was, then.lee));
+            let most = a
+                .iter()
+                .zip(b)
+                .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            (1.5 * most as f64 / (SEPARATION - REATTACHMENT)).min(1.0)
+        };
+        open + still + gap(now.slope, then.slope)
+    }
+
     /// The exposure of cell `k` to a wind blowing toward `wind`, of any length.
     #[cfg(test)]
     pub fn exposure(&self, k: usize, wind: [f64; 3]) -> Exposure {

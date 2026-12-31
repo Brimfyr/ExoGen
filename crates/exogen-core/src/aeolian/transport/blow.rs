@@ -11,7 +11,21 @@
 
 use super::*;
 
-const SANDS: usize = SAND.len();
+/// Which cells a wind is worked out for: all of them, or those that are asked for.
+#[derive(Clone, Copy)]
+pub(super) enum Cells<'a> {
+    All,
+    Of(&'a (dyn Fn(usize) -> bool + Sync)),
+}
+
+impl Cells<'_> {
+    fn has(self, k: usize) -> bool {
+        match self {
+            Cells::All => true,
+            Cells::Of(asked) => asked(k),
+        }
+    }
+}
 
 /// Sand along the wind from grains it starts itself, and how much more passes where grains
 /// arrive already moving, kg/m/s, of each sand.
@@ -96,6 +110,15 @@ fn speed(v: [f64; 3]) -> f64 {
     dot(v, v).sqrt()
 }
 
+impl Blown {
+    /// The strongest gust in a cell over the one that starts each sand, and whether motion lives on
+    /// there. Nothing where its grains are never free.
+    pub fn start(&self, k: usize) -> Option<([f64; SANDS], [bool; SANDS])> {
+        let own = &self.own[k];
+        own.loose.then_some((own.start, own.keeps))
+    }
+}
+
 impl Winds {
     /// Add one wind. The sand a side passes is what the wind carries midway between the
     /// cells it parts. Read at the cells' centres instead, a level bed would wear along the
@@ -108,32 +131,38 @@ impl Winds {
         floor: &(dyn Fn(usize) -> Floor + Sync),
     ) {
         let mut blown = std::mem::take(&mut self.blown);
-        let moves = self.meet(&mut blown, relief, breeze, drag, floor);
+        let moves = self.meet(&mut blown, relief, breeze, drag, floor, Cells::All);
         self.stream(&mut blown, breeze);
+        let stretches = self.mesh.stretches(&blown.through, &|k| blown.start(k));
+        let found = Found::new(&self.mesh, moves, &stretches);
         if moves.contains(&true) {
-            self.mesh.ring.fill(&mut blown.flux);
-            self.mesh.ring.fill(&mut blown.full);
-            for &(ring, cell) in &self.mesh.beyond {
-                blown.pace[ring as usize] = blown.pace[cell as usize];
-            }
-            let reach = self.mesh.carry(&blown.through, moves, &|k| {
-                let own = &blown.own[k];
-                own.loose.then_some((own.start, own.keeps))
-            });
-            self.pass(&blown, &reach, moves, breeze, floor);
+            self.rings(&mut blown);
+            let reach = found.reach(&self.mesh);
+            self.pass(&blown, &reach, moves, breeze, floor, (Cells::All, 1.0));
         }
+        self.found.push(found);
         self.blown = blown;
     }
 
-    /// The wind at each cell and what it does to each sand there. Says which sands it moves
-    /// anywhere.
-    fn meet(
+    /// Fill in what the cells along the cube's edges read from the next face.
+    pub(super) fn rings(&self, blown: &mut Blown) {
+        self.mesh.ring.fill(&mut blown.flux);
+        self.mesh.ring.fill(&mut blown.full);
+        for &(ring, cell) in &self.mesh.beyond {
+            blown.pace[ring as usize] = blown.pace[cell as usize];
+        }
+    }
+
+    /// The wind at each of the `cells` and what it does to each sand there. Says which sands it moves
+    /// anywhere among them.
+    pub(super) fn meet(
         &mut self,
         blown: &mut Blown,
         relief: &Relief,
         breeze: &Breeze,
         drag: f64,
         floor: &(dyn Fn(usize) -> Floor + Sync),
+        cells: Cells,
     ) -> [bool; SANDS] {
         let (mesh, grains) = (&self.mesh, &self.grains);
         let (hollow, room) = (&self.hollow, &self.room);
@@ -171,6 +200,9 @@ impl Winds {
                 let mut moves = [false; SANDS];
                 for i in 0..f {
                     let k = row * f + i;
+                    if !cells.has(k) {
+                        continue;
+                    }
                     let d = CubeSphere::center_from(grid.cell(k), &tangents);
                     let wind = (breeze.centres)(k, d);
                     let sky = (breeze.sky)(k);
@@ -190,9 +222,11 @@ impl Winds {
                         let above = over - beyond_top;
                         own.lighter = (1.0 - over) / above.max(1e-3) * area;
                     }
-                    let stirred = &mut to.stirred[i];
-                    stirred[0] += (share * sky.depth) as f32;
-                    stirred[1] += share as f32;
+                    if matches!(cells, Cells::All) {
+                        let stirred = &mut to.stirred[i];
+                        stirred[0] += (share * sky.depth) as f32;
+                        stirred[1] += share as f32;
+                    }
 
                     let speed = speed(wind);
                     let mut flux = Flux::default();
@@ -268,16 +302,10 @@ impl Winds {
 
     /// The air's flow through every side, and what it does to the dust in it.
     fn stream(&mut self, blown: &mut Blown, breeze: &Breeze) {
+        self.seams(blown, breeze);
         let mesh = &self.mesh;
         let cells = blown.own.len();
         let f = mesh.grid.face_size() as usize;
-        // The wind at the middle of a side. Along the cube's edges rows of centres meet
-        // askew, and halfway between two of them is not the middle.
-        mesh.middles
-            .par_iter()
-            .map(|&middle| (breeze.velocity)(middle))
-            .collect_into_vec(&mut blown.seams);
-        blown.through.resize(cells, [0.0; 4]);
         let (wind, seams, own) = (&blown.wind, &blown.seams, &blown.own);
         let lighter = det_sum(cells, |k| own[k].lighter) / mesh.whole;
         let (low, high) = self.air.split_at_mut(cells);
@@ -317,14 +345,48 @@ impl Winds {
             });
     }
 
-    /// What passes each side of each cell.
-    fn pass(
+    /// The wind at the middles of the sides along the cube's edges. Rows of centres meet askew
+    /// there, and halfway between two of them is not the middle.
+    fn seams(&self, blown: &mut Blown, breeze: &Breeze) {
+        self.mesh
+            .middles
+            .par_iter()
+            .map(|&middle| (breeze.velocity)(middle))
+            .collect_into_vec(&mut blown.seams);
+        blown.through.resize(blown.own.len(), [0.0; 4]);
+    }
+
+    /// The wind through the sides of some cells, as `stream` has it for all.
+    pub(super) fn cross(
+        &self,
+        blown: &mut Blown,
+        breeze: &Breeze,
+        asked: &(dyn Fn(usize) -> bool + Sync),
+    ) {
+        self.seams(blown, breeze);
+        let (mesh, f) = (&self.mesh, self.mesh.grid.face_size() as usize);
+        let (wind, seams) = (&blown.wind, &blown.seams);
+        blown
+            .through
+            .par_iter_mut()
+            .enumerate()
+            .filter(|&(k, _)| asked(k))
+            .for_each(|(k, through)| {
+                *through = std::array::from_fn(|side| {
+                    mesh.out(k, side, beside(wind, seams, f, k, side)) as f32
+                });
+            });
+    }
+
+    /// What passes each side of each of the `cells`, `times` over: once, or once less.
+    pub(super) fn pass(
         &mut self,
         blown: &Blown,
         reach: &Reach,
         moves: [bool; SANDS],
         breeze: &Breeze,
         floor: &(dyn Fn(usize) -> Floor + Sync),
+        (cells, times): (Cells, f64),
     ) {
         let mesh = &self.mesh;
         let f = mesh.grid.face_size() as usize;
@@ -362,6 +424,9 @@ impl Winds {
                 let k = row * f + i;
                 let hollow = (pits.get(pit) == Some(&(k as u32))).then_some(pit);
                 pit += usize::from(hollow.is_some());
+                if !cells.has(k) {
+                    continue;
+                }
                 let at = (row / f * p + row % f + 1) * p + i + 1;
                 let next = steps.map(|s| at.wrapping_add_signed(s));
                 let own = &blown.own[k];
@@ -427,11 +492,12 @@ impl Winds {
                     };
                     if free > 0.0 {
                         let stir = own.stir[m];
-                        moving[m][i] += (free * mine * (stir[0] + stir[1] * reached)) as f32;
+                        moving[m][i] +=
+                            (times * free * mine * (stir[0] + stir[1] * reached)) as f32;
                         for (s, sand) in sand[m][i].iter_mut().enumerate() {
                             let carried = midway(&blown.flux, m, s, reached);
                             if carried != 0.0 {
-                                *sand += (free * carried * passes(m, s)) as f32;
+                                *sand += (times * free * carried * passes(m, s)) as f32;
                             }
                         }
                     }
@@ -450,7 +516,7 @@ impl Winds {
                         let shelter = free * (level - carried).max(0.0);
                         let water = (risen - free).max(0.0) * level.max(carried);
                         if shelter + water > 0.0 {
-                            let passes = passes(m, s);
+                            let passes = times * passes(m, s);
                             *brimful += ((shelter + water) * passes) as f32;
                             wakes[m][h] +=
                                 ((shelter * deep.0 + water * deep.0.max(deep.1)) * passes) as f32;

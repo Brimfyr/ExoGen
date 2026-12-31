@@ -83,17 +83,27 @@ impl Symmetric {
     /// `x` where the system meets `gains`, each row to within `within`, or to what rounding
     /// leaves of its flows, from the first guess it holds. Returns the steps it took.
     pub fn solve(&self, gains: &[f64], within: &[f64], x: &mut [f64]) -> usize {
+        self.solve_until(gains, x, |r, x| {
+            (0..r.len()).all(|i| r[i].abs() <= within[i] + ROUNDING * self.diag[i] * x[i].abs())
+        })
+    }
+
+    /// As `solve`, but until what each row of `gains` is still short of has `settled`, by it and
+    /// the answer so far.
+    pub fn solve_until(
+        &self,
+        gains: &[f64],
+        x: &mut [f64],
+        settled: impl Fn(&[f64], &[f64]) -> bool,
+    ) -> usize {
         let n = self.rows();
-        let levels = Levels::of(self);
         let (mut q, mut z) = (vec![0.0; n], vec![0.0; n]);
         self.apply(x, &mut q);
         let mut r: Vec<f64> = gains.iter().zip(&q).map(|(g, q)| g - q).collect();
-        let settled = |r: &[f64], x: &[f64]| {
-            (0..n).all(|i| r[i].abs() <= within[i] + ROUNDING * self.diag[i] * x[i].abs())
-        };
         if settled(&r, x) {
             return 0;
         }
+        let levels = Levels::of(self);
         levels.ease(0, self, &r, &mut z);
         let mut p = z.clone();
         let mut left = dot(&r, &z);
