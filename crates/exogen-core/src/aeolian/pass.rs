@@ -126,6 +126,8 @@ pub(crate) fn run(
     let (n, radius) = (out.grid.cell_count(), graph.f64("body.radius"));
     let bare = out.layers.height();
     let held = volume(&out.layers.liquid, radius);
+    // Where the lakes hold their own of the body's liquid, the sea holds none of theirs (F495).
+    let shared = out.in_lakes <= 0.0;
     let first = out.sea_level;
     let is_wet = |l: &Field<f32>, k: u32| l.as_slice()[k as usize] > 0.0;
     let mut lakes: Vec<u32> = out.rivers.as_ref().map_or_else(Vec::new, |rivers| {
@@ -139,8 +141,9 @@ pub(crate) fn run(
         |out, blown| {
             let level = out.sea_level;
             let lakes = out.rivers.as_ref().map(|r| &r.lakes);
-            let waters = sunk((&out.layers.liquid, lakes), level, (&bare, &blown.height));
-            rises(&blown.height, &waters, held, radius, false)
+            let (sea, lakes) = sunk((&out.layers.liquid, lakes), level, (&bare, &blown.height));
+            let lakes = lakes.as_ref().filter(|_| shared);
+            rises(&blown.height, (&sea, lakes), held, radius, false)
         },
         |out, level| stand(out, &bare, level),
     )?;
@@ -166,8 +169,9 @@ pub(crate) fn run(
     let after = out.layers.height();
     let ponds = out.rivers.as_ref().map(|rivers| &rivers.lakes);
     let waters = sunk((&out.layers.liquid, ponds), out.sea_level, (&bare, &after));
-    let level = rises(&after, &waters, held, radius, again);
     let (sea, ponds) = waters;
+    let shared_ponds = ponds.as_ref().filter(|_| shared);
+    let level = rises(&after, (&sea, shared_ponds), held, radius, again);
     out.layers.liquid = sea;
     if let (Some(rivers), Some(ponds)) = (&mut out.rivers, ponds) {
         rivers.lakes = ponds;
@@ -242,8 +246,8 @@ fn blow(
         top
     };
     let top = surface(out);
-    let datum = if out.sea_level.is_finite() {
-        out.sea_level
+    let datum = if out.stands_on.is_finite() {
+        out.stands_on
     } else {
         0.0
     };
@@ -569,12 +573,12 @@ fn sunk(
 /// lower. Its new level, m.
 fn rises(
     ground: &Field<f32>,
-    (sea, lakes): &(Field<f32>, Option<Field<f32>>),
+    (sea, lakes): (&Field<f32>, Option<&Field<f32>>),
     held: f64,
     radius: f64,
     raised: bool,
 ) -> Option<f64> {
-    let held = held - lakes.as_ref().map_or(0.0, |lakes| volume(lakes, radius));
+    let held = held - lakes.map_or(0.0, |lakes| volume(lakes, radius));
     let (grid, depth) = (sea.grid(), sea.as_slice());
     let wet = |k: usize| if depth[k] > 0.0 { 1.0 } else { 0.0 };
     let open = det_sum(depth.len(), |k| wet(k) * cell_area(grid, radius, k));
@@ -748,7 +752,7 @@ mod tests {
             let south = Field::from_fn(grid, |_, d| if d[2] < -0.8 { 1.0 } else { 0.0 });
             let deep = share * lost * held / volume(&south, RADIUS);
             let lakes = Field::from_fn(grid, |c, _| (deep * south.get(c) as f64) as f32);
-            let now = rises(&ground, &(left, Some(lakes)), held, RADIUS, raised);
+            let now = rises(&ground, (&left, Some(&lakes)), held, RADIUS, raised);
             let sea = now.map(|level| depth_under(&ground, level));
             (now, sea, lost)
         };
@@ -805,8 +809,8 @@ mod tests {
             Some(ground)
         };
         let settles = |world: &World, ground: &Field<f32>, raised| {
-            let waters = sunk((&world.sea, None), world.level, (&bare, ground));
-            rises(ground, &waters, held, RADIUS, raised)
+            let (sea, _) = sunk((&world.sea, None), world.level, (&bare, ground));
+            rises(ground, (&sea, None), held, RADIUS, raised)
         };
         // How far the sea stands at most over the bank, but where the last of the sand ran out.
         let under = |ground: &Field<f32>, level: f64| {

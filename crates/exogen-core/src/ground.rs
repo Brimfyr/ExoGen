@@ -346,6 +346,14 @@ pub fn table(
     let mut wet: Vec<bool> = (0..n)
         .map(|k| start.is_some() && !fixed[k] && head[k] >= surface[k])
         .collect();
+    // Where no sea and no lake holds it yet, what the ground takes in comes out at its lowest place
+    // at the least. Without any outlet no table balances.
+    if !fixed.iter().zip(&wet).any(|(&held, &wet)| held || wet) {
+        let lowest = (0..n).min_by(|&a, &b| surface[a].total_cmp(&surface[b]));
+        if let Some(k) = lowest {
+            (head[k], wet[k]) = (surface[k], true);
+        }
+    }
     let source: Vec<f64> = (0..n)
         .map(|k| if fixed[k] { 0.0 } else { recharge[k] * area[k] })
         .collect();
@@ -641,8 +649,16 @@ pub fn drain_through_rounds(
                 table.seep[k]
             }
         };
+        // Ground under a lake that stands on its table is full, and takes in none of its rain.
         let run: Vec<f32> = (0..n)
-            .map(|k| (over[k] + given(k).max(0.0) / area[k] * density) as f32)
+            .map(|k| {
+                let own = if lake(k) {
+                    runoff[k].max(0.0) as f64
+                } else {
+                    over[k]
+                };
+                (own + given(k).max(0.0) / area[k] * density) as f32
+            })
             .collect();
         let surface_gain: Vec<f32> = (0..n)
             .map(|k| {
@@ -1598,6 +1614,114 @@ mod tests {
         assert!(s.lakes > 0.0 && b.seeped + b.to_lakes > 0.1 * given);
         assert!(b.leaked > 0.0 && (b.drawn / b.leaked - 1.0).abs() < 0.01);
         assert!(((reached + b.drawn - b.leaked) / given - 1.0).abs() < 0.01);
+    }
+
+    /// F435. Ground under a lake that stands on its table is full, and takes in none of the rain on it.
+    /// Over ground that would take in all that falls and carries little of it, so that its table stands
+    /// at its surface, a bowl holds a lake whose surface gains what the land sheds. All of that reaches the
+    /// sea, over the ground or through it. Until M133 the year's drainage let what fell on such a lake
+    /// soak into the full ground, and it was gone.
+    #[test]
+    fn what_falls_on_a_lake_that_stands_on_its_table_runs_off() {
+        let grid = CubeSphere::new(48);
+        let (radius, density) = (1e6, 1000.0);
+        let (heights, sea) = continent(grid, 500.0, 300.0);
+        let n = grid.cell_count();
+        let runoff = vec![3e-7f32; n];
+        let sides = Sides::new(grid);
+        let profile = vec![
+            Profile {
+                cover: 1000.0,
+                cover_conductivity: 1e-9,
+                rock_conductivity: 1e-9,
+                knee: 100.0,
+            };
+            n
+        ];
+        let ground = Ground {
+            sides: &sides,
+            profile: &profile,
+            level: 0.0,
+        };
+        let (d, table, _) = drain_through(
+            grid,
+            &heights,
+            &sea,
+            (&runoff, &runoff, &vec![0.0; n]),
+            (radius, density),
+            &ground,
+            None,
+        );
+        let area = |k: usize| grid.cell_area(grid.cell(k)) * radius * radius;
+        let over = |under: &dyn Fn(usize) -> bool| -> f64 {
+            let land = (0..n).filter(|&k| !sea[k] && under(k));
+            land.map(|k| 3e-7 * area(k) / density).sum()
+        };
+        let (given, on_lakes) = (over(&|_| true), over(&|k| table.held[k].is_finite()));
+        let reached = d.summary.to_sea + table.brief.to_sea;
+        println!(
+            "{given:.1} m³/s falls, {on_lakes:.1} of it on lakes that stand on the table; {:.1} reaches the sea over the ground and {:.1} through it: {:+.4} of it",
+            d.summary.to_sea,
+            table.brief.to_sea,
+            reached / given - 1.0
+        );
+        assert!(on_lakes > 0.02 * given);
+        assert!((reached / given - 1.0).abs() < 0.005);
+    }
+
+    /// F435. The ground of a body without a sea keeps its water too. All that soaks into it comes out
+    /// at its surface or in its lakes, and its table is found in few steps. Before any lake holds it
+    /// nothing did, and it was sought until the steps ran out.
+    #[test]
+    fn a_ground_without_a_sea_gives_back_what_it_takes_in() {
+        let grid = CubeSphere::new(48);
+        let (radius, density) = (1e6, 1000.0);
+        let (heights, _) = continent(grid, 500.0, 300.0);
+        let n = grid.cell_count();
+        let sides = Sides::new(grid);
+        for (name, k) in [("gravel", 1e-3), ("sand", 1e-5), ("tight", 1e-9)] {
+            let profile = vec![
+                Profile {
+                    cover: 1000.0,
+                    cover_conductivity: k,
+                    rock_conductivity: k,
+                    knee: 100.0,
+                };
+                n
+            ];
+            let ground = Ground {
+                sides: &sides,
+                profile: &profile,
+                level: f64::NAN,
+            };
+            let (d, table, _) = drain_through(
+                grid,
+                &heights,
+                &vec![false; n],
+                (&vec![3e-7f32; n], &vec![-1e-6f32; n], &vec![0.0; n]),
+                (radius, density),
+                &ground,
+                None,
+            );
+            let b = table.brief;
+            println!(
+                "{name}: {:.1} m³/s soaks in, {:.1} seeps out and {:.1} comes up in lakes over {:.3} of it; {} steps",
+                b.soaked, b.seeped, b.to_lakes, d.summary.lakes, table.steps
+            );
+            assert!(b.soaked > 0.0 && d.summary.lakes > 0.0);
+            assert!(((b.seeped + b.to_lakes) / b.soaked - 1.0).abs() < 0.01);
+            let surface: Vec<f64> = heights.iter().map(|&h| h as f64).collect();
+            let alone = super::table(
+                (grid, &sides, radius),
+                &surface,
+                &vec![f64::NAN; n],
+                (&vec![3e-7 / density; n], &vec![0.0; n]),
+                &profile,
+                None,
+            );
+            println!("{name}: {} steps before any lake holds it", alone.steps);
+            assert!(alone.steps < 5_000, "{}", alone.steps);
+        }
     }
 
     /// The coupled table's cost on finer grids (a probe, not a check).

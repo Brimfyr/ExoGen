@@ -26,10 +26,78 @@ The findings continue Phase 4F's numbering from F234.
 | **[M130 · Ice over low ground](#the-hundred-and-thirtieth-milestone-ice-over-low-ground) · Complete** | Close the dark holes that the user saw in TRAPPIST-1e's ice, and mend how an ice sheet meets the sea's level. | No sea stands under an ice sheet, and the ice reaches its shores. It lies level over ground the sea has left and over troughs its glaciers cut: on low ground a place stands 4.8 m from those about it at the tenth where it is most, for 28.9 before. |
 | **[M131 · Snow by its heat](#the-hundred-and-thirty-first-milestone-snow-by-its-heat) · Complete** | Clear the snow with a flat edge that the user saw in the middle of TRAPPIST-1e's day, and let any volatile snow. | Snow on the finer maps melts by the heat that reaches it, and ammonia and methane snow where it is cold enough. Two made-up cold worlds showed that evaporation ran away under thick vapours and leaked heat on every wet world, which is mended. |
 | **[M132 · Craters in a thin sea](#the-hundred-and-thirty-second-milestone-craters-in-a-thin-sea) · Complete** | Mend what the user doubted on a made-up cold methane world: a rugged strip of land, thin strands off its shore, and craters too fresh for its rain. | The strip and the strands are gone, and 29 of 55 craters from 50 to 100 km wide can still be made out there, where 48 of 52 could. On every world ground with few craters is smooth between the ones the maps draw. At full size that world's rain still piles up on a few places. |
+| **[M133 · Rain that spreads](#the-hundred-and-thirty-third-milestone-rain-that-spreads) · Complete** | Find why half of the methane world's rain fell on a thousandth of it at full size, and mend it for any air. | How much vapour rising air draws in for its heat had been fitted on the Earth and was up to four and a half times too much in other airs. Half of that world's rain now falls on a third of it, and the Earth-like's is as it was. Titan's rain comes to its balance for the first time, and a body's lakes and sea hold the liquid it has. |
 
 M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-thirty-third milestone. Rain that spreads
+
+**31 December 2026 · F492 to F495.** M132 left one fault open: at full size, half of all rain on the cold methane world fell on a thousandth of it. The user put its cure next. The finish advances to version 288 and the loop's rivers to 12.
+
+**The cause.** Air rises where it is warm, and the air that flows in below brings the vapour of the colder places about it (M75). How much vapour comes for each joule of heat had been fitted on the Earth, as a share of the rising air's whole energy. That energy goes with the absolute temperature, which says nothing of how an air is layered. On Earth the rule is right: a joule draws in two joules of vapour. By the same rule it drew in 12 over this world's methane, 9 to 11 over a sea of ammonia and 5 over a sea as hot as 47 °C. So one warm place emptied the air of all about it, the rain cooled its ground, and the next year another took its turn. The notes that M75 was built on had warned against carrying the rule to other worlds. M132 looked for the fault in how one year's rain is handed to the next, and did not find this.
+
+**Two laws.** What rising air keeps should go with what it takes to make moist air a little warmer: the energy of its vapour, and the heat that warms the air itself over the span in which its saturation grows e-fold (F493). Over Earth's tropics that is the old fit. A joule now draws in 1.3 joules of vapour in air at 10 °C, 1.9 at 27 °C and 2.7 over methane or ammonia. That alone left single spots on the methane world with 31 times its mean. The second law is the cure M132 had tried (F492). An overturning is as deep as the air, and waves level the air aloft over a distance that the spin sets: 13° on Earth, some 50° on a slow world the size of Titan. So it cannot be driven by a warm place much narrower than that. The model now works that distance out for any air and any spin.
+
+**Each on its own,** over a small copy of the methane world, in its first and hardest year:
+
+| Rule | Half of its rain falls on | Its wettest thousandth gets |
+| --- | --- | --- |
+| Before | 0.3% of it | 233 times the mean |
+| The waves alone | 15% | 31 times |
+| The stability alone | 20% | 31 times |
+| Both | 34% | 6 times |
+
+**Held to a climate model.** Levine and Schneider (2011) ran a sea-covered Earth through climates from 262 to 316 K. What a joule draws in changes with the warmth there as it does here, within 11% from 268 K on. The old rule is 27% off. The form this law had first, a share of the vapour's energy alone, is 24% off. It spread the methane world's rain just as well and passed every test. Only the map of Early-wet Mars gave it away: a third of the ground there stood more than 500 m higher or lower than before. In cold air that form draws in too much, and it had dried out the whole south, from 12 kg/m² a year to 0.3. A climate model of a planet that is half land keeps such far land wet (Laguë et al. 2021). On that same planet this model gives the land beyond 50° 1.0 mm a day for their 1.4, and the desert from 20 to 40° the same 0.7.
+
+**The world it began with,** at full size:
+
+| | M132 | M133 |
+| --- | --- | --- |
+| Half of its rain falls on | 0.1% of it | 31% |
+| Its wettest thousandth gets | 511 times the mean | 14 times |
+| Rain that falls elsewhere than its climate ran under | 83% | 1% |
+| Arid land | 85% | 11% |
+| Land that drains to no sea | 46% | 15% |
+| Largest river | 1,829 m³/s | 54 m³/s |
+
+It rains 5.9 kg/m² a year there for 1.5, and small lakes now stand in hollows all over it. Snow lies south of 63° S.
+
+**Air that takes centuries (F494).** Titan's air holds hundreds of years of its rain. The rain of a year was run for 41 of Titan's years at most and then cut off, so in no milestone had it come to rest, and what fell was mostly left over from the wet air it began with. The cold methane world had 30% too much rain for the same reason. The air is now carried on to where its years are taking it. Each year of a climate begins from the water the last one left. And the climate of every liquid runs on until it and its rain agree, where Titan's had run once, under a first guess thirty times too wet.
+
+**A body's liquid is one amount (F495).** With that mended, Titan showed a deeper gap. Where lakes hold a body's liquid, a wetter air keeps larger lakes, and larger lakes keep the air wetter. Every such state balances. In one run its lakes held 2.3 m of liquid over the body, then 0.8, then 0.3, and nothing told the model which was Titan's. It has 0.84. Its lakes and its sea now hold that together, no more and no less. A sea that loses more than it is brought shrinks, and its liquid gathers where it rains. In a test world 1 m of liquid stands in hollows by the poles under 2.6 kg/m² of rain a year. 3 m are more than the hollows take, so a sea stands at its equator, and it rains 31 times as much.
+
+**Three leaks.** For that the books had to close first. The rain on a lake soaked into the full ground under it and was gone. Where the year's lakes covered a place, the finish's rivers got nothing there, though finer lakes leave land between them. Both were on every wet world. And the groundwater of a body without a sea had no outlet, so the search for its level never ended.
+
+**Titan's lakes** now meet both of the user's measures, one pole clearly ahead and the right amount in all, and nothing was fitted for it. They cover 20.7% of the ground north of 50° N and 0.1% south of 50° S, where Cassini found 12 and 0.3, and none lie within 50° of the equator. Before the wind works they hold 0.87 m of liquid over the body, for the 0.84 it has. Sand then fills some, and 0.55 m is left on the map. The dark arcs in the troughs of its great basin are gone. The lowest ground of all lies there, in the driest belt, and until now the model poured a sea into it. No sea is left, so Titan's height map counts from the mean radius. M132's lakes had looked right too, for a wrong reason: its year was cut off while the air was still far too wet.
+
+It rains 1.3 kg/m² a year on Titan, 3 mm of liquid methane, where M132's map had 14. Published averages mostly lie between 0.01 and 5 mm ([Hörst 2017](https://arxiv.org/abs/1702.08611)). That has its price, below.
+
+**TRAPPIST-1e** gets as much rain as before, 320 kg/m² a year, and closer under its star. Half of it falls on 2.0% of the world, where it was 2.7. More of it falls on land, so its lakes grow from 2.9 to 4.6% of its land and its largest river by two fifths.
+
+**The Earth-like** hardly notices, which is as it should be, for the old rule was its own. Its tropics rain 5.20 mm a day for 5.38 (4.1 to 4.7 is measured), and its wettest latitude 6.68 for 7.22 (6.07). A continent 7,800 km wide is no longer arid at its west coast.
+
+**Early-wet Mars** keeps its rain. In its wet era each band of 20 degrees gets within a third of what it got before. Its rivers carry as much sediment as they did, to a fifth of a percent, but not all of them from the same valleys. 17% of its ground stands more than 500 m higher or lower, most of it in the highlands within 30° of the equator. Which valley breaks into a highland first hangs on little there, as M131 found. The lone walls that rivers leave are fewer at the top, for none stands 8 km over its surroundings any more, and more in the middle: 0.7 million km² stand over 4 km, where it was 0.5.
+
+**One check was wrong and is changed.** A world that keeps one side to its star, with land under it, had to rain more on that land's coast than on the sea beyond. Two published models find the opposite. The flanks of such a land are "dry desert-like regions" with less than 0.125 mm a day (Lewis et al. 2018), beside a narrow band of rain. The old law gave that coast 6.5 mm a day. The new one gives 1.6, and 40 in the middle, where the models have 16 to 64. The check now asks for a dry coast.
+
+**Tried, not kept.** What the overturning no longer carries between two places could be given to the eddies, which mix vapour instead of gathering it. The Earth-like's wettest latitude then comes out right (6.17), but 10 to 20 degrees get 4.07 mm a day for a measured 2.6 to 3.0, and their clouds fail a check.
+
+**What is still wrong.**
+
+- **Titan keeps too many craters.** 137 over 50 km would be recognised, where M132 had 64 and the real one has 25. The six measured ones keep 56% of their relief in the middle case, and the old ones here 48%. So rain does not wear them wrongly. Something else erases Titan's craters, and the model does not have it. The check on them now asks for the measured relief.
+- In its drier climate Titan's storms move a third of the sand a published model has them move, and its rivers wear 0.49% of its land's height where their check wanted half a percent. Its lakes are nearly twice as wide as the real ones and less than half as deep, for its polar ground is too level. All three stand as `KNOWN (M133)` until Titan's methane is taken up.
+- What sand pushes out of Titan's lakes stands nowhere. Lakes found again on the ground it leaves spread in thin films over a seventh of the south, which would sink into the sand. That was not kept.
+- At the methane world's south pole itself, within 3° of it, it still rains 12 times the mean, and 134 times in one place. That is 1% of all its rain. The model's wind ends at a pole, so what it brings there can't go on. In a trial where it blows across, the pole gets 4 times the mean, evenly. The next milestone brings that, for it renders and tests these worlds anyway.
+- Lakes that sand has filled lie bare among that world's snow, for the snow is laid before the wind works.
+- 10% of TRAPPIST-1e's rain falls elsewhere than the rain its climate ran under.
+- At the coast under TRAPPIST-1e's star the rain changes two- to threefold from one cell of the climate to the next, where it was one and a half times. Each cell is 4 degrees wide, and their corners show in the rain map.
+- A world with a sea of water does not take its lakes from that sea.
+
+**Checks.** Ten new tests have answers known beforehand. What a joule draws in must change with the warmth as it does in the climate model. One warm place must draw in little rain, and a warm continent as much on a fine grid as on a coarse one. A slow air must come to the same rain however wet it began. Lakes must hold the liquid their world has. What falls on a full lake must reach the sea. And Titan's map must be as warm as its climate, less what its height takes. Thirty deliberate mistakes were planted, and each fails the check meant for it. All 799 whole-body tests pass, and both under their worlds' own clouds. The one test that had set the length of them all, 78 minutes, is taken apart.
+
+**What it costs.** Titan takes 14,715 processor seconds for 12,025, for its climate now runs until it and its rain agree. The full-size methane world takes 15,457 for 29,793, TRAPPIST-1e 9,205 for 10,080, the Earth-like 10,377 for 10,659 and Early-wet Mars 11,538 for 10,916.
 
 ## The hundred-and-thirty-second milestone. Craters in a thin sea
 

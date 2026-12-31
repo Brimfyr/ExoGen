@@ -1643,9 +1643,11 @@ struct Again {
 
 /// The year's water at its own wind over a sea of `share` of each place (M75), as the
 /// finish runs it: the year, its moisture, the year again at its own wind and its wet
-/// ground's latent heat, and its moisture again.
+/// ground's latent heat, and its moisture again. Rain and snow on land are read from it, and the
+/// ice of the polar seas takes no more years to settle than a draft's.
 fn water_over(graph: &ParamGraph, share: &Field<f32>) -> (Cycle, crate::moisture::Moisture) {
-    let eb = EnergyBalance::from_graph(graph);
+    let mut eb = EnergyBalance::from_graph(graph);
+    eb.ice_years = CYCLE_MAX_YEARS;
     let climate = eb.solve(share.grid());
     let ocean = Ocean::from_graph(graph).expect("a water sea");
     let ground = Ground::from_graph(graph);
@@ -1866,6 +1868,12 @@ fn the_tropical_lands_year() {
 /// back, so that its land sheds; its rain falls off outward, and its sea beyond the land
 /// gives more than rains on it. Where the drift's layer alone carried the vapour (M74),
 /// its land's rain was its land's own evaporation, a third of it shed.
+///
+/// Its coast is dry: "dry desert-like regions" with less than 0.125 mm a day flank the rain
+/// (Lewis et al. 2018), and land away from the middle is "hot and dry" (Macdonald et al. 2022).
+/// Until M133 this check asked for more rain there than on the sea beyond, and got 6.5 mm a day.
+/// An overturning drew in half as much vapour as Earth's does for its heat (F493), too little to
+/// carry the sea's across the coast to the middle.
 #[test]
 #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
 fn the_locked_land_s_year() {
@@ -1899,8 +1907,9 @@ fn the_locked_land_s_year() {
         brief.precipitation
     );
     assert!(middle[0] > 0.99 && inner[0] > 0.99 && sea[0] < 0.01);
-    // Its rain nearest its star, falling off outward.
-    assert!(middle[1] > inner[1] && inner[1] > edge[1] && edge[1] > sea[1]);
+    // Its rain nearest its star, falling off outward to a dry coast.
+    assert!(middle[1] > inner[1] && inner[1] > edge[1] && inner[1] > sea[1]);
+    assert!(edge[1] < 0.1 * middle[1], "{edge:?} {middle:?}");
     assert!(middle[1] > 3.0 * sea[1], "{middle:?} {sea:?}");
     // Brought in: more than its land gives back; and from its sea, which gives more than
     // rains on it.
@@ -5797,12 +5806,21 @@ fn the_ground_thaws_where_its_rain_does() {
 }
 
 /// F487. A year is run again until it makes the rain it ran under. Where each year's rain falls just
-/// where the last one's did not, handing it on halfway settles that by the third year. Handed on
-/// whole it would swing for ever, and a mean over the world stands still all the while.
+/// where the last one's did not, what the two together point to settles that by the third year.
+/// Handed on whole it would swing for ever, and a mean over the world stands still all the while.
+/// Where each year's rain follows the last one's three fifths of the way, it is there as soon.
 #[test]
 fn a_year_is_run_until_it_makes_the_rain_it_ran_under() {
     use std::cell::Cell;
     let years = Cell::new(0);
+    let rain = rain_at_two;
+    let sites = [1.0, 1.0].map(|weight| crate::wind::Site {
+        lat: 0.0,
+        lon: 0.0,
+        weight,
+        sea: 0.0,
+        ice: 0.0,
+    });
     // Each year is known by the rain it ran under, at two places alike.
     let run = |answers: &dyn Fn([f64; 2]) -> [f64; 2], start: [f64; 2], most: usize| {
         years.set(0);
@@ -5814,7 +5832,10 @@ fn a_year_is_run_until_it_makes_the_rain_it_ran_under() {
                 let apart = (own[0] - under[0]).abs() + (own[1] - under[1]).abs();
                 apart / (own[0] + own[1] + under[0] + under[1])
             },
-            |own, under| [0, 1].map(|i| 0.5 * (own[i] + under[i])),
+            |_, own, under, (made, ran)| {
+                let share = rain(*own).along(&rain(*under), (&rain(*made), &rain(*ran)), &sites);
+                [0, 1].map(|i| made[i] + share * (own[i] - made[i]))
+            },
             |_, under| {
                 years.set(years.get() + 1);
                 *under
@@ -5822,8 +5843,17 @@ fn a_year_is_run_until_it_makes_the_rain_it_ran_under() {
         )
         .1
     };
+    let near = |a: [f64; 2], b: [f64; 2]| (0..2).all(|i| (a[i] - b[i]).abs() < 1e-3);
     let swings = |rain: [f64; 2]| rain.map(|r| 1.0 - r);
-    assert_eq!((run(&swings, [0.9, 0.1], 6), years.get()), ([0.5, 0.5], 2));
+    let still = run(&swings, [0.9, 0.1], 6);
+    assert!(near(still, [0.5, 0.5]) && years.get() == 2, "{still:?}");
+    let follows = |rain: [f64; 2]| [0.1 + 0.6 * rain[0], 0.05 + 0.6 * rain[1]];
+    let still = run(&follows, [3.0, 0.0], 6);
+    assert!(
+        near(still, [0.25, 0.125]) && years.get() <= 3,
+        "{still:?} {}",
+        years.get()
+    );
     // One that agrees from the start is run no more, and one that never does as often as it may be.
     assert_eq!(
         (run(&swings, [0.51, 0.49], 6), years.get()),
@@ -6288,30 +6318,39 @@ fn an_ammonia_world_s_air_keeps_to_its_ground() {
     }
 }
 
-/// F487. Rain that would fall at one place in a year and at the other in the next, for each year
-/// answers the last, comes to fall on both alike once it is handed on halfway. Its contact with the
-/// ground goes with it, and rain on another layout is taken whole.
-#[test]
-fn a_swing_from_year_to_year_dies_when_rain_is_handed_on_halfway() {
+/// A year's rain at two places alike, over 4 steps, and the air and the ground it leaves there.
+fn rain_at_two(falls: [f64; 2]) -> Coupling {
     let steps = 4;
-    let year = |falls: [f32; 2]| Coupling {
+    Coupling {
         layout: (2, 1),
         contacts: falls
             .map(|f| Contact {
-                humidity: f as f64,
-                wet: 0.5 * f as f64,
+                humidity: f,
+                wet: 0.5 * f,
                 ..Contact::default()
             })
             .to_vec(),
-        snowfall: falls.iter().flat_map(|&f| vec![0.5 * f; steps]).collect(),
-        falling: falls.iter().flat_map(|&f| vec![f; steps]).collect(),
+        snowfall: falls
+            .iter()
+            .flat_map(|&f| vec![0.5 * f as f32; steps])
+            .collect(),
+        falling: falls.iter().flat_map(|&f| vec![f as f32; steps]).collect(),
         steps,
         currents: None,
         wind: Vec::new(),
         wind_steps: 0,
         clouds: None,
         warm: Vec::new(),
-    };
+    }
+}
+
+/// F487. Rain that would fall at one place in a year and at the other in the next, for each year
+/// answers the last, comes to fall on both alike once it is handed on halfway. Its contact with the
+/// ground goes with it, and rain on another layout is taken whole.
+#[test]
+fn a_swing_from_year_to_year_dies_when_rain_is_handed_on_halfway() {
+    let steps = 4;
+    let year = |falls: [f32; 2]| rain_at_two(falls.map(f64::from));
     // Where it fell, the next year's does not.
     let answers = |c: &Coupling| year([1.0 - c.falling[0], 1.0 - c.falling[steps]]);
     let mut handed = year([1.0, 0.0]);
@@ -6645,13 +6684,14 @@ fn a_cold_world_s_climate_and_its_maps_hold_the_same_snow() {
     let (level, sea) = crate::stages::hydrosphere_fill(&graph, &mut layers, 0.0);
     let year = coupled_year(&graph, (grid, radius), &layers, level, false, true).unwrap();
     let (cycle, coupling) = (&year.cycle, year.coupling.as_ref().unwrap());
-    // The rain its settled year brings, over the same ground.
+    // The rain its settled year brings, over the same ground, as its maps have it.
     let above = Field::from_fn(grid, |c, _| (layers.bedrock.get(c) - level as f32).max(0.0));
     let coarse = year.climate.temperature.grid();
     let heights = loop_rivers::place_heights(cycle, &above, coarse);
     let air = year.water_air.as_ref().unwrap();
     let drains = loop_rivers::drains_of(&graph, (grid, radius), air, &layers, cycle, level);
-    let rain = cycle.moisture_over(air, &heights, Some(&drains)).unwrap();
+    let last = year.water.as_ref();
+    let rain = (cycle.moisture_after(air, &heights, Some(&drains), last)).unwrap();
     let earth_year = 365.25 * SECONDS_PER_DAY;
     let steps = coupling.steps;
     let over = |of: &dyn Fn(usize) -> f64| -> f64 {

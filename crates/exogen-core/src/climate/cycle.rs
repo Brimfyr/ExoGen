@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The ground a year's runoff runs down and soaks into, as that year freezes it or thaws it.
+type DrainsOf<'a> = dyn Fn(&Cycle) -> crate::moisture::Drains + 'a;
+
 /// The year's surface temperatures through the days and seasons (F236), K, the frost (F239)
 /// and the sea (F244), under the air that carries the transport through them (F245).
 #[derive(Clone, Debug)]
@@ -370,7 +373,7 @@ impl EnergyBalance {
             let mean = cycle.surface_mean();
             let change = (mean - means[means.len() - 1]).abs();
             means.push(mean);
-            water = cycle.moisture_over(air, heights, drains);
+            water = cycle.moisture_after(air, heights, drains, water.as_ref());
             // Under its own: its mean where the year before left it, and its own cell's air
             // the one its sky kept.
             let own = water.as_ref().and_then(|wet| cycle.cell_air(wet, reach));
@@ -386,46 +389,49 @@ impl EnergyBalance {
             sky: over,
             cells,
             coupling: last,
+            water,
         }
     }
 
     /// The year `start` ran at `coupling`, again and again at the wind, the rain and the snow of
     /// the year before it (F487), until all but RAIN_SETTLED of the rain a year makes is the rain it
-    /// ran under, within the most years it may take under its own clouds; `air` the moisture's air
-    /// and `heights` each place's ground over the sea, m. Until M132 it ended once its mean
-    /// temperature stood still, wherever its rain had got to.
+    /// ran under, within the most years it may take under its own clouds; `air` the moisture's air,
+    /// `heights` each place's ground over the sea, m, and `drains` the ground its runoff runs down and
+    /// soaks into, as a year freezes it or thaws it. Until M132 it ended once its mean
+    /// temperature stood still, wherever its rain had got to. Each year's rain begins from the air
+    /// the last one's left (F494), and that of the last is handed on with it.
     /// The first year runs dry, over ground as warm as its air, which rains and snows many times
-    /// what it does once the ground's own vapour cools it. So the second takes the first's whole, and
-    /// each after it goes half of the way, as clouds are handed on (CLOUD_PASS_SHARE): rain falls
-    /// where the ground is wet, and handed on whole four fifths of the methane world's gathered at its
-    /// south pole one year and none the next (M132).
+    /// what it does once the ground's own vapour cools it. So the second takes the first's whole. Each
+    /// after it takes what the two before it point to (`Coupling::along`), for rain falls where the
+    /// ground is wet and can swing from place to place, and more rain can wet the ground for more.
     pub fn cycle_under_own_rain(
         &self,
         (climate, ground): (&Climate, &Ground),
         sea: Option<(&Ocean, &Field<f32>)>,
         (start, coupling): (Cycle, Coupling),
-        (air, heights, drains): (
-            &crate::moisture::Air,
-            &[f64],
-            Option<&crate::moisture::Drains>,
-        ),
-    ) -> (Cycle, Coupling) {
+        (air, heights, drains): (&crate::moisture::Air, &[f64], &DrainsOf<'_>),
+    ) -> (Cycle, Coupling, Option<crate::moisture::Moisture>) {
+        let mut water = None;
         let makes = |cycle: &Cycle| {
-            let water = cycle.moisture_over(air, heights, drains)?;
-            cycle.coupling(Some(&water))
+            water = cycle.moisture_after(air, heights, Some(&drains(cycle)), water.as_ref());
+            cycle.coupling(Some(water.as_ref()?))
         };
         let runs = |cycle: &Cycle, under: &Coupling| {
             let on = under.clone().from_end_of(cycle);
             self.cycle_with(climate, ground, sea, None, Some(&on))
         };
-        until_it_agrees(
+        let (cycle, coupling) = until_it_agrees(
             (start, coupling),
             self.cloud_years,
             makes,
             |cycle, own, under| own.moved_from(under, &cycle.sites),
-            |own, under| own.after(under, CLOUD_PASS_SHARE),
+            |cycle, own, under, last| {
+                let share = own.along(under, last, &cycle.sites);
+                own.clone().after(last.0, share)
+            },
             runs,
-        )
+        );
+        (cycle, coupling, water)
     }
 
     /// The year as `cycle` runs it, its air's exchange with the ground at each place's
@@ -2504,23 +2510,29 @@ pub(super) fn settle(t: &mut [f64], sums: &[f64], steps: usize) {
 
 /// A year and the rain it ran under, run again for up to `most` years until the rain a year `makes`
 /// has `moved` by less than RAIN_SETTLED from the rain it ran under (F487). The second year `runs`
-/// under the rain of the first, and each after it under a rain `halfway` to its last year's own.
-pub(super) fn until_it_agrees<Y, R>(
+/// under the rain of the first. Each after it is `handed` one by what its last year made and ran
+/// under and by what the year before that did.
+pub(super) fn until_it_agrees<Y, R: Clone>(
     (mut year, mut under): (Y, R),
     most: usize,
-    makes: impl Fn(&Y) -> Option<R>,
+    mut makes: impl FnMut(&Y) -> Option<R>,
     moved: impl Fn(&Y, &R, &R) -> f64,
-    halfway: impl Fn(R, &R) -> R,
+    handed: impl Fn(&Y, &R, &R, (&R, &R)) -> R,
     runs: impl Fn(&Y, &R) -> Y,
 ) -> (Y, R) {
-    for k in 0..most {
+    let mut last: Option<(R, R)> = None;
+    for _ in 0..most {
         let Some(own) = makes(&year) else {
             break;
         };
         if moved(&year, &own, &under) < RAIN_SETTLED {
             break;
         }
-        under = if k > 0 { halfway(own, &under) } else { own };
+        let next = match &last {
+            Some((made, ran)) => handed(&year, &own, &under, (made, ran)),
+            None => own.clone(),
+        };
+        last = Some((own, std::mem::replace(&mut under, next)));
         year = runs(&year, &under);
     }
     (year, under)
@@ -2892,9 +2904,21 @@ impl Cycle {
         heights: &[f64],
         drains: Option<&crate::moisture::Drains>,
     ) -> Option<crate::moisture::Moisture> {
+        self.moisture_after(air, heights, drains, None)
+    }
+
+    /// The same from what the moisture of another year left behind it, `last` (F494): an air that
+    /// holds many years' rain is then near its balance from the start.
+    pub fn moisture_after(
+        &self,
+        air: &crate::moisture::Air,
+        heights: &[f64],
+        drains: Option<&crate::moisture::Drains>,
+        last: Option<&crate::moisture::Moisture>,
+    ) -> Option<crate::moisture::Moisture> {
         // From within the threads' pool, as the year runs (`cycle_with`).
         if rayon::current_thread_index().is_none() {
-            return rayon::scope(|_| self.moisture_over(air, heights, drains));
+            return rayon::scope(|_| self.moisture_after(air, heights, drains, last));
         }
         let wind = self.wind.as_ref()?;
         let (n_lat, n_lon) = self.layout;
@@ -2949,6 +2973,7 @@ impl Cycle {
             &weather,
             &solve,
             drains,
+            last.map(|last| &last.left),
         )
     }
 

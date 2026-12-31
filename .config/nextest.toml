@@ -5,7 +5,9 @@
 [[profile.default.overrides]]
 filter = '''
     test(=stages::tests::mars_s_body)
-    | test(=stages::tests::the_moon_the_earth_like_and_mercury)
+    | test(=stages::tests::the_earth_like_s_body)
+    | test(=stages::tests::the_moon_and_mercury)
+    | test(=stages::tests::early_wet_mars_s_body)
     | test(=climate::tests::the_earth_like_s_year)
     | test(=climate::tests::the_locked_ocean_world_s_year)
     | test(=climate::tests::the_earth_like_s_year_under_its_own_clouds)
@@ -20,14 +22,13 @@ filter = '''
     test(=climate::tests::mars_s_year)
     | test(=climate::tests::pluto_s_and_triton_s_years)
     | test(=stages::tests::the_icy_moons_bodies)
-    | test(=stages::tests::the_same_seed_gives_identical_output_on_different_thread_counts)
 '''
 priority = 90
 
 [[profile.default.overrides]]
 filter = '''
-    test(=stages::tests::keyframes_change_over_time_and_the_cache_is_used)
-    | test(=stages::tests::venus_s_body)
+    test(=stages::tests::venus_s_body)
+    | test(=stages::tests::pluto_s_body)
     | test(=stages::tests::titan_s_body)
     | test(=climate::tests::a_continent_s_year_swings_wider_than_its_sea_s)
     | test(=climate::tests::titan_s_and_venus_s_years)
@@ -68,7 +69,9 @@ bodies = { max-threads = 2 }
 [[profile.default.overrides]]
 filter = '''
     test(=stages::tests::mars_s_body)
-    | test(=stages::tests::the_moon_the_earth_like_and_mercury)
+    | test(=stages::tests::the_earth_like_s_body)
+    | test(=stages::tests::the_moon_and_mercury)
+    | test(=stages::tests::early_wet_mars_s_body)
     | test(=stages::tests::the_icy_moons_bodies)
     | test(=stages::tests::venus_s_body)
     | test(=stages::tests::titan_s_body)

@@ -2237,6 +2237,9 @@ pub const CLOUD_PASSES: (f64, usize) = (0.3, 6);
 /// F487: the share of a year's rain that may fall elsewhere than the rain it ran under fell, where a
 /// world's rain and its climate are taken to agree.
 pub const RAIN_SETTLED: f64 = 0.03;
+/// F487 (numerical): the least and the most of the way from what the last year's rain made to what
+/// this one's does that the next is handed (`Coupling::along`).
+pub const RAIN_ALONG: (f64, f64) = (0.25, 3.0);
 /// M89: a draft's most years under its own clouds (`detail.draft_climate`), in place of
 /// CLOUD_PASSES's six: after its third the Earth's mean stood within 0.1 K of where its fifth
 /// left it, TRAPPIST-1e's within 0.3 K (M88's renders); the settling test still stops it sooner.
@@ -2868,14 +2871,19 @@ pub const BUCKET_FULL_SHARE: f64 = 0.75;
 /// over it, E / P = (x tanh(1 / x) (1 - exp(-x)))^(1/2): 0.48, 0.71, 0.89 and 0.97 at x of a
 /// half, 1, 2 and 4 where the curve's 0.44, 0.69, 0.89 and 0.98.
 pub const BUCKET_SHED: f64 = 2.0;
-/// M75: the overturning's gross stability where its air rises, as a share of its rising air's
-/// energy: its air aloft leaves with 1 + CELL_STABILITY of the energy, c_p T + L q, its
-/// rising air took from the ground, so that the heat it carries, the mass it turns over
-/// times what its air aloft holds over its air below, moves the vapour ERA's Hadley cells
-/// move toward the equator (Siler, Roe and Armour 2018, who fit 0.06; Bonan et al. 2023,
-/// 0.08; no value is published for another air, and the measured gross moist stabilities
-/// stand at a fifth to two thirds of it, Inoue and Back 2017).
-pub const CELL_STABILITY: f64 = 0.06;
+/// M75, F493: the overturning's gross stability where its air rises, as a share of its air's moist
+/// heat there (`Air::moist_heat`): how much more its air aloft leaves with than its air below
+/// brought. So a joule an overturning carries out draws in at most 1 / CELL_STABILITY as vapour,
+/// under three, in any air: 1.9 over a sea at 300 K and 1.3 at 283 K. It moves the vapour
+/// ERA's Hadley cells move toward the equator (Siler, Roe and Armour 2018, who fit 0.06 of the
+/// rising air's whole energy, c_p T + L q, over a sea at 300 K: the same 21 kJ/kg; Bonan et al.
+/// 2023 fit 0.08). From climates of 268 K to 316 K it changes with the warmth as a climate model's
+/// does, within 11% (Levine and Schneider 2011), where a share of the whole energy is 27% off and
+/// a share of the vapour's energy alone 24%.
+pub const CELL_STABILITY: f64 = 0.36;
+/// F492: the farthest to either side that waves level the air aloft, rad: a quarter of the way
+/// round. Only a body that hardly spins has waves that would run on.
+pub const LEVEL_WIDEST: f64 = std::f64::consts::FRAC_PI_2;
 /// F270: the time the water a lift condenses takes to turn to rain and the time the rain
 /// takes to fall, each, s (Smith and Barstad 2004: some 1000 s, from 200 to 2000), through
 /// which the wind carries it on before it falls; the share of the delays' rain traced upwind,
@@ -2934,7 +2942,8 @@ pub const ARIDITY_MAP_MOST: f64 = 4.0;
 /// F268: the moisture's run: the cycle again and again over MOISTURE_SPIN_UP s, at least
 /// MOISTURE_LEAST_YEARS cycles and at most MOISTURE_MOST_STEPS steps, from columns at
 /// MOISTURE_START_SATURATION, and on (M63) until the body's rain and evaporation over a cycle
-/// agree within MOISTURE_SETTLED of the more; the wind's carrying in steps that move no more than MOISTURE_CFL
+/// agree within MOISTURE_SETTLED of the more; from what another year left, no less than
+/// MOISTURE_AFTER of that spin-up (F494); the wind's carrying in steps that move no more than MOISTURE_CFL
 /// of a place's vapour; MOISTURE_NEWTON rounds for each step's rain; the vapour's partial
 /// pressure under MOISTURE_MOST_PARTIAL of the air's, the lapse rate at least
 /// MOISTURE_LEAST_LAPSE K/m.
@@ -2943,6 +2952,24 @@ pub const MOISTURE_LEAST_YEARS: usize = 2;
 pub const MOISTURE_MOST_STEPS: usize = 4_000;
 pub const MOISTURE_START_SATURATION: f64 = 0.7;
 pub const MOISTURE_SETTLED: f64 = 0.02;
+pub const MOISTURE_AFTER: f64 = 0.25;
+/// F494 (numerical): where the air holds many years' rain, each year takes it nearer its balance by
+/// about the same share of what is left, at most MOISTURE_HASTEN.0 of it. Once two shares running
+/// agree within MOISTURE_HASTEN.1 of what they leave, the air is carried to where they end, by at
+/// most MOISTURE_HASTEN.2 of what it holds.
+pub const MOISTURE_HASTEN: (f64, f64, f64) = (0.99, 0.25, 0.25);
+/// F494 (numerical): how often a year's rain turns the air's vapour over where one year is enough to
+/// tell that it has come to its balance: a twentieth of what was left is left then.
+pub const MOISTURE_TURNED: f64 = 3.0;
+/// F495 (numerical): the depths a body's sea is counted in; the share of the body's liquid by which its
+/// lakes may want more than there is, or hold less where they hold it all; and by how much its air may
+/// be moved in a year toward that, how much of the way it dries, and how closely at the least its sea
+/// follows them.
+pub const STOCK_DEPTHS: usize = 1_024;
+pub const STOCK_SETTLED: f64 = 0.03;
+pub const STOCK_STEP: f64 = 0.1;
+pub const STOCK_PACE: f64 = 0.7;
+pub const STOCK_FOLLOWS: f64 = 0.05;
 pub const MOISTURE_CFL: f64 = 0.9;
 pub const MOISTURE_NEWTON: usize = 50;
 pub const MOISTURE_MOST_PARTIAL: f64 = 0.9;

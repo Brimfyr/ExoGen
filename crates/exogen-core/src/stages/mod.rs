@@ -310,10 +310,17 @@ pub struct FinishOutput {
     pub hillslope: hillslope::Budget,
     /// The ground's year in brief under the rivers and the lakes (F435), where it has water.
     pub ground: Option<crate::ground::Brief>,
+    /// What of the body's liquid its lakes hold in its year, m over the body, where its climate runs
+    /// no sea of it (F495).
+    pub in_lakes: f64,
     /// Ray brightening, 0 to 1.
     pub rays: Field<f32>,
-    /// Liquid surface level relative to the mean radius, metres; NaN without a liquid.
+    /// Liquid surface level relative to the mean radius, metres; NaN without a liquid, and where
+    /// its lakes hold it all (F495).
     pub sea_level: f64,
+    /// The level its climate stands on, m: the sea's in the year it ran, whatever its lakes have
+    /// taken from it since (F495). NaN over the mean radius.
+    pub stands_on: f64,
     pub ocean_fraction: f64,
     pub epoch_time_gyr: f64,
     pub keyframe_index: usize,
@@ -518,7 +525,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 287;
+pub const FINISH_VERSION: u64 = 288;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -3503,7 +3510,7 @@ pub fn finish(
     }
     let down = climate_pass::run_downscale(graph, grid, &layers, &climate_state, &mut hydro);
     let height = hydro.height;
-    let sea_level = climate_state.sea_level;
+    let (sea_level, stands_on) = (climate_state.sea_level, climate_state.stands_on());
     let (grooved_fraction, polar_fraction) = ice_shell::terrain_shares(&layers);
     // The share the lanes formed by this epoch cover, out of all of them.
     let lane_coverage =
@@ -3556,8 +3563,10 @@ pub fn finish(
         glacial_erosion: hydro.glacial_erosion,
         hillslope,
         ground: hydro.ground,
+        in_lakes: hydro.in_lakes,
         rays,
         sea_level,
+        stands_on,
         ocean_fraction: climate_state.ocean_fraction,
         epoch_time_gyr: present,
         keyframe_index,

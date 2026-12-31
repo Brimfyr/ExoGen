@@ -17,7 +17,7 @@ use crate::grid::CubeSphere;
 use crate::params::{ParamGraph, Value};
 
 /// Bumped when the loop's rivers change.
-pub const VERSION: u64 = 11;
+pub const VERSION: u64 = 12;
 
 /// Relative pressure change (factor) that triggers re-solving the loop's epoch climate year.
 const EPOCH_PRESSURE_FACTOR: f64 = 2.0;
@@ -390,7 +390,7 @@ pub(crate) fn drains_of(
     );
     let wet = crate::climate::coarsen(&wet, coarse);
     let cover = crate::climate::coarsen(&layers.regolith, coarse);
-    let drains = crate::moisture::Drains::new(
+    let mut drains = crate::moisture::Drains::new(
         coarse,
         (
             height.as_slice().to_vec(),
@@ -399,6 +399,12 @@ pub(crate) fn drains_of(
         cycle.layout(),
         (radius, air.vapour.liquid_density),
     );
+    // The liquid the body has on its ground, where its climate runs no sea of it (F495).
+    if cycle.seas.is_none() {
+        let areas = grid.face_areas();
+        let area = |k: usize| areas[k % areas.len()] * radius * radius;
+        drains.stock = crate::moisture::Stock::new(layers.liquid.as_slice(), area);
+    }
     let places = cycle.sites.len();
     let steps = cycle.surfaces[0].len().checked_div(places).unwrap_or(0);
     let land: Vec<f64> = (0..places)
@@ -428,6 +434,7 @@ pub fn year(graph: &ParamGraph, grid: CubeSphere, layers: &LayerSet, level: f64)
         climate,
         water_air,
         cycle,
+        water,
         ..
     } = super::climate_pass::coupled_year(graph, (grid, radius), layers, level, false, true)?;
     let air = water_air?;
@@ -435,7 +442,7 @@ pub fn year(graph: &ParamGraph, grid: CubeSphere, layers: &LayerSet, level: f64)
     let above = super::climate_pass::above_level(grid, &layers.height(), level);
     let drains = drains_of(graph, (grid, radius), &air, layers, &cycle, level);
     let heights = place_heights(&cycle, &above, climate_grid);
-    let moisture = cycle.moisture_over(&air, &heights, Some(&drains))?;
+    let moisture = cycle.moisture_after(&air, &heights, Some(&drains), water.as_ref())?;
     let shape = crate::shares::over_cells(&grid, above.as_slice());
     let shape = Field::from_fn(grid, |c, _| shape[grid.index(c)]);
     let fields = moisture.fields(&shape, radius);

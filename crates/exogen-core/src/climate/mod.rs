@@ -1502,7 +1502,7 @@ fn cell_handed_on(kept: Option<f64>, own: Option<f64>) -> Option<f64> {
 /// the body's mean surface temperature after each year, K, its start's first; the sky it last
 /// ran under, and the cell's air each year's sky kept the stability of aloft, K (M73); the
 /// wind, moisture and clouds its last year ran under, which the finish's year over its caps
-/// runs under again (M88), none where it ran none.
+/// runs under again (M88), none where it ran none; and its own moisture.
 #[derive(Clone, Debug)]
 pub struct OwnClouds {
     pub cycle: Cycle,
@@ -1511,6 +1511,7 @@ pub struct OwnClouds {
     pub sky: Option<crate::clouds::Sky>,
     pub cells: Vec<f64>,
     pub coupling: Option<Coupling>,
+    pub water: Option<crate::moisture::Moisture>,
 }
 
 /// An air's profile over one of its groups of places (M92, section 4.13): which, mean, warm or
@@ -1771,24 +1772,61 @@ impl Coupling {
         {
             return 1.0;
         }
-        let year = |falls: &[f32]| falls.iter().map(|&f| f as f64).sum::<f64>();
-        let years = |of: &Self| of.falling.chunks(self.steps).map(year).collect::<Vec<_>>();
         let (mut apart, mut both) = (0.0, 0.0);
-        for ((a, b), site) in years(self).iter().zip(years(under)).zip(sites) {
+        for ((a, b), site) in self.years().iter().zip(under.years()).zip(sites) {
             apart += site.weight * (a - b).abs();
             both += site.weight * (a + b);
         }
         if both > 0.0 { apart / both } else { 0.0 }
     }
 
+    /// The rain on each place through the year.
+    fn years(&self) -> Vec<f64> {
+        let year = |falls: &[f32]| falls.iter().map(|&f| f as f64).sum::<f64>();
+        self.falling.chunks(self.steps.max(1)).map(year).collect()
+    }
+
+    /// How much of the way from what the year before `made` to what this one does the next is handed
+    /// (F487), so that it makes what it runs under if that goes on as it did between the two
+    /// (Anderson 1965, one year deep); `ran` and `under` what the two ran under. It is half of the
+    /// way where the rain swings to and fro, all of it where what falls hardly hangs on what fell,
+    /// and more where each year goes on the way of the last.
+    pub fn along(
+        &self,
+        under: &Self,
+        (made, ran): (&Self, &Self),
+        sites: &[crate::wind::Site],
+    ) -> f64 {
+        let [own, under, made, ran] = [self, under, made, ran].map(Self::years);
+        let (mut across, mut whole) = (0.0, 0.0);
+        for (p, site) in sites.iter().enumerate().take(own.len()) {
+            let of = |v: &[f64]| v.get(p).copied().unwrap_or(0.0);
+            let (now, then) = (own[p] - of(&under), of(&made) - of(&ran));
+            across += site.weight * now * (now - then);
+            whole += site.weight * (now - then).powi(2);
+        }
+        if whole > 0.0 {
+            (1.0 - across / whole).clamp(RAIN_ALONG.0, RAIN_ALONG.1)
+        } else {
+            1.0
+        }
+    }
+
     /// The year's rain and what its ground gives its air, `share` of the way to them from those of
-    /// the coupling `before` it (F487), so that a swing from one year to the next dies. Its wind and
-    /// its currents are its own.
+    /// the coupling `before` it, or past them (F487). Its wind and its currents are its own.
     pub fn after(mut self, before: &Self, share: f64) -> Self {
         if (before.layout, before.steps) != (self.layout, self.steps) {
             return self;
         }
-        let from = |now: &mut f64, then: f64| *now = then + share * (*now - then);
+        // Past them, no share of anything grows over the whole, and nothing falls under none.
+        let from = |now: &mut f64, then: f64| {
+            let most = if *now <= 1.0 && then <= 1.0 {
+                1.0
+            } else {
+                f64::INFINITY
+            };
+            *now = (then + share * (*now - then)).clamp(0.0, most);
+        };
         for (now, then) in self.contacts.iter_mut().zip(&before.contacts) {
             from(&mut now.breeze, then.breeze);
             from(&mut now.humidity, then.humidity);
@@ -1802,7 +1840,7 @@ impl Coupling {
             (&mut self.falling, &before.falling),
         ] {
             for (now, &then) in now.iter_mut().zip(then) {
-                *now = then + share as f32 * (*now - then);
+                *now = (then + share as f32 * (*now - then)).max(0.0);
             }
         }
         self

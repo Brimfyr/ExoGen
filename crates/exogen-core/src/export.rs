@@ -592,6 +592,32 @@ pub struct LiquidInfo {
     pub evaluation: String,
 }
 
+impl LiquidInfo {
+    /// The `working` liquid where any of it is `drawn`, in a sea or in lakes alone, the sea's level
+    /// over a datum `datum_offset` m over the mean radius.
+    pub(crate) fn of(
+        working: &str,
+        out: &FinishOutput,
+        drawn: &crate::shares::Drawn,
+        datum_offset: f64,
+    ) -> Option<Self> {
+        let lies = drawn
+            .wet
+            .iter()
+            .chain(&drawn.lake)
+            .any(|&share| share > 0.0);
+        let optics = crate::stages::materials::LiquidOptics::of(working);
+        lies.then(|| Self {
+            working_liquid: working.to_string(),
+            sea_level_m: out.sea_level.is_finite().then_some(out.sea_level - datum_offset),
+            deep_reflectance_linear: optics.deep,
+            attenuation_per_m: optics.attenuation,
+            channel_wavelengths_nm: [612.0, 549.0, 464.0],
+            evaluation: "The sea covers mask_liquid's share s of a pixel, its depth there D = H / s, H liquid.exr's mean depth over the pixel, its surface flat; the lakes cover mask_lakes' share l, their depth lakes.exr's mean over l, each lake's surface flat. The liquid shows over its share as water.exr's W, each cell under it its floor of reflectance A under its own depth, R = R_deep + (A - R_deep) exp(-2 K D) in each channel, R_deep the liquid's deep reflectance and K its attenuation (Maritorena, Morel and Gentili 1994); the land's ground over the rest as albedo.exr's G. Each ice lies over its own kind's share: the sea's over s, the land's over 1 - s, over the lakes' water and the land's ground alike. The pixel is s (W under the sea's ice) + (1 - s) (L under the land's ice), L = (l W + (1 - s - l) G) / (1 - s); snapshot.exr is this at the snapshot's phase, composed on the model's cells and read between them. At another sea level, D is that level less height.exr's ground, s 1 where that is above 0, and the floor albedo.exr's: under the open sea the floor's own, nearer the coast the land's ground.".into(),
+        })
+    }
+}
+
 #[derive(Serialize)]
 pub struct Sidecar {
     pub exogen_version: String,
@@ -784,9 +810,13 @@ pub fn export(
     let mut maps = BTreeMap::new();
     let grain_totals = export_grains(out, settings, graph.f64("body.radius"), &mut maps)?;
 
-    // Datum.
-    let datum = graph.str("output.datum").to_string();
-    let datum_offset = if datum == "sea_level" && out.sea_level.is_finite() {
+    // Datum: the mean radius where no sea stands to measure from.
+    let datum = match graph.str("output.datum") {
+        "sea_level" if !out.sea_level.is_finite() => "mean_radius",
+        datum => datum,
+    }
+    .to_string();
+    let datum_offset = if datum == "sea_level" {
         out.sea_level
     } else {
         0.0
@@ -960,15 +990,7 @@ pub fn export(
             ..Default::default()
         },
     );
-    let optics = crate::stages::materials::LiquidOptics::of(working);
-    let liquid = (deepest > 0.0).then(|| LiquidInfo {
-        working_liquid: working.to_string(),
-        sea_level_m: out.sea_level.is_finite().then_some(out.sea_level - datum_offset),
-        deep_reflectance_linear: optics.deep,
-        attenuation_per_m: optics.attenuation,
-        channel_wavelengths_nm: [612.0, 549.0, 464.0],
-        evaluation: "The sea covers mask_liquid's share s of a pixel, its depth there D = H / s, H liquid.exr's mean depth over the pixel, its surface flat; the lakes cover mask_lakes' share l, their depth lakes.exr's mean over l, each lake's surface flat. The liquid shows over its share as water.exr's W, each cell under it its floor of reflectance A under its own depth, R = R_deep + (A - R_deep) exp(-2 K D) in each channel, R_deep the liquid's deep reflectance and K its attenuation (Maritorena, Morel and Gentili 1994); the land's ground over the rest as albedo.exr's G. Each ice lies over its own kind's share: the sea's over s, the land's over 1 - s, over the lakes' water and the land's ground alike. The pixel is s (W under the sea's ice) + (1 - s) (L under the land's ice), L = (l W + (1 - s - l) G) / (1 - s); snapshot.exr is this at the snapshot's phase, composed on the model's cells and read between them. At another sea level, D is that level less height.exr's ground, s 1 where that is above 0, and the floor albedo.exr's: under the open sea the floor's own, nearer the coast the land's ground.".into(),
-    });
+    let liquid = LiquidInfo::of(working, out, &drawn, datum_offset);
 
     // The snapshot (ADR 0007): the surface as it looks at the snapshot's season, the albedo
     // under its liquid and the ices over it at the snapshot's phase as the cryosphere's maps

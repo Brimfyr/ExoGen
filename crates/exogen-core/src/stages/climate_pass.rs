@@ -14,7 +14,7 @@ use super::{caps, hydrosphere_fill, ice, loop_rivers, materials, stress};
 /// A body's coupled climate year over `layers` standing at liquid level `level`, m:
 /// the energy balance, its steady solution, ground column, ocean, sea share on the climate grid,
 /// moisture air, water-cloud sky, the coupled cycle (under its own clouds when `with_own_clouds`),
-/// its coupling, and the cloud-pass means.
+/// its coupling, the cloud-pass means, and the last moisture run, which the next begins from (F494).
 pub(crate) struct CoupledYear {
     pub balance: crate::climate::EnergyBalance,
     pub climate: crate::climate::Climate,
@@ -26,6 +26,7 @@ pub(crate) struct CoupledYear {
     pub cycle: crate::climate::Cycle,
     pub coupling: Option<crate::climate::Coupling>,
     pub cloud_years: Vec<f64>,
+    pub water: Option<crate::moisture::Moisture>,
 }
 
 /// Height of each cell above liquid level `level`, m (clamped at 0 where a sea stands).
@@ -96,13 +97,19 @@ pub(crate) fn coupled_year(
         let above = above_level(grid, &layers.height(), level);
         loop_rivers::place_heights(&cycle, &above, coarse_grid)
     };
-    let drains = water_air
+    let mut drains = water_air
         .as_ref()
         .map(|air| loop_rivers::drains_of(graph, (grid, body_radius), air, layers, &cycle, level));
     let coupling = {
+        // Its first year runs dry over ground as warm as its air, and no lakes would last under it:
+        // its rain is a first guess, whatever liquid the body has (F495).
+        let stock = drains.as_mut().and_then(|d| d.stock.take());
         let first = water_air
             .as_ref()
             .and_then(|air| cycle.moisture_over(air, &over_sea, drains.as_ref()));
+        if let Some(d) = &mut drains {
+            d.stock = stock;
+        }
         cycle.coupling(first.as_ref())
     };
     let sea = ocean.as_ref().zip(share.as_ref());
@@ -111,16 +118,22 @@ pub(crate) fn coupled_year(
         None => cycle,
     };
     // Water's year settles with its rain as it runs under its own clouds. Another liquid's has
-    // none yet, and where its rain may freeze it runs on until its snow and it agree (F487).
-    let snows = balance.snow.is_some_and(|s| s.ice.species != "H2O");
+    // none yet, and it runs on until it and its rain agree (F487). Until M133 only one whose rain
+    // may freeze did, and Titan's ran under a first guess some thirty times too wet.
+    let mut water = None;
     let (cycle, coupling) = match (coupling, water_air.as_ref()) {
-        (Some(coupling), Some(air)) if snows => {
-            let (cycle, coupling) = balance.cycle_under_own_rain(
+        (Some(coupling), Some(air)) if air.vapour.name != "H2O" => {
+            // Its ground freezes and thaws with its climate, and the first year's is a dry one's.
+            let drains = |cycle: &crate::climate::Cycle| {
+                loop_rivers::drains_of(graph, (grid, body_radius), air, layers, cycle, level)
+            };
+            let (cycle, coupling, last) = balance.cycle_under_own_rain(
                 (&climate, &ground),
                 sea,
                 (cycle, coupling),
-                (air, &over_sea, drains.as_ref()),
+                (air, &over_sea, &drains),
             );
+            water = last;
             (cycle, Some(coupling))
         }
         (coupling, _) => (cycle, coupling),
@@ -134,6 +147,7 @@ pub(crate) fn coupled_year(
                     cycle,
                     (sky, air, &over_sea, drains.as_ref()),
                 );
+                water = own.water;
                 (own.cycle, Some(own.coupling.unwrap_or(stated)), own.means)
             }
             (coupling, _, _) => (cycle, coupling, Vec::new()),
@@ -152,6 +166,7 @@ pub(crate) fn coupled_year(
         cycle,
         coupling,
         cloud_years,
+        water,
     })
 }
 
@@ -166,15 +181,27 @@ pub(crate) struct ClimateAndCaps {
     pub cycle: crate::climate::Cycle,
     pub coupling: Option<crate::climate::Coupling>,
     pub cloud_years: Vec<f64>,
+    pub water: Option<crate::moisture::Moisture>,
     pub year: crate::climate::YearMean,
     pub downscale: crate::climate::Downscale,
     pub traps: crate::climate::Traps,
     pub laid: Vec<caps::Cap>,
     pub sea_level: f64,
     pub ocean_fraction: f64,
+    /// Where the sea stood in the year its climate ran, m, if the lakes have since taken from it
+    /// (F495).
+    pub stood: Option<f64>,
     /// The sea's level before the ice took its share, m, and where it stood once the ice was laid.
     pub full_sea: f64,
     pub sea_then: Vec<bool>,
+}
+
+impl ClimateAndCaps {
+    /// The level its climate stands on, m: the sea's in the year it ran. What its lakes hold of its
+    /// liquid takes no warmth from the ground (F495). None over the mean radius.
+    pub fn stands_on(&self) -> f64 {
+        self.stood.unwrap_or(self.sea_level)
+    }
 }
 
 /// The finishing pass's first climate pass, cold traps, caps and sea settling (F235, F236, F240,
@@ -200,6 +227,7 @@ pub(crate) fn run_climate_and_caps(
         cycle,
         coupling,
         cloud_years,
+        water: rained,
     } = coupled_year(graph, (grid, body_radius), layers, full_sea, true, false)
         .expect("require_air is false");
 
@@ -271,7 +299,7 @@ pub(crate) fn run_climate_and_caps(
         let place_h = loop_rivers::place_heights(&cycle, &above, coarse_grid);
         let drains =
             loop_rivers::drains_of(graph, (grid, body_radius), air, layers, &cycle, full_sea);
-        let m = cycle.moisture_over(air, &place_h, Some(&drains))?;
+        let m = cycle.moisture_after(air, &place_h, Some(&drains), rained.as_ref())?;
         let above_sia = if grid == sia_grid {
             above.clone()
         } else {
@@ -426,12 +454,14 @@ pub(crate) fn run_climate_and_caps(
         cycle,
         coupling,
         cloud_years,
+        water: rained,
         year,
         downscale,
         traps,
         laid,
         sea_level,
         ocean_fraction,
+        stood: None,
         full_sea,
         sea_then: layers.liquid.as_slice().iter().map(|&l| l > 0.0).collect(),
     }
@@ -472,6 +502,8 @@ pub(crate) struct HydrologyOut {
     pub coast: Option<crate::cliffs::Coast>,
     pub rivers: Option<crate::rivers::Rivers>,
     pub ground: Option<crate::ground::Brief>,
+    /// What of the body's liquid its lakes hold in its year, m over the body (F495).
+    pub in_lakes: f64,
 }
 
 /// The finishing pass's post-caps climate, wind, moisture, clouds, waves, fluvial erosion,
@@ -535,9 +567,36 @@ pub(crate) fn run_hydrology(
             state.sea_level,
         )
     });
-    let moisture = state
-        .water_air
-        .and_then(|air| state.cycle.moisture_over(&air, &heights, drains.as_ref()));
+    let moisture = state.water_air.and_then(|air| {
+        let last = state.water.take();
+        (state.cycle).moisture_after(&air, &heights, drains.as_ref(), last.as_ref())
+    });
+    // The sea stands where its year keeps it, and the lakes hold the rest of the body's liquid (F495).
+    let [lakes, whole] = (moisture.as_ref().and_then(|m| m.holds)).unwrap_or_default();
+    // A sea of no more than STOCK_SETTLED of it is none.
+    let all = lakes > 0.0 && lakes >= (1.0 - STOCK_SETTLED) * whole;
+    let surface = 4.0 * std::f64::consts::PI * body_radius * body_radius;
+    let in_lakes = (if all { whole } else { lakes }) / surface;
+    let taken = |laid: &[caps::Cap]| {
+        if all {
+            f64::INFINITY
+        } else {
+            taken(laid) + in_lakes
+        }
+    };
+    if in_lakes > 0.0 {
+        let before = state.sea_level;
+        (state.sea_level, state.ocean_fraction) =
+            hydrosphere_fill(graph, layers, taken(&state.laid));
+        state.stood = Some(before);
+        if std::env::var_os("EXOGEN_DEBUG").is_some() {
+            eprintln!(
+                "stock: its lakes hold {in_lakes:.3} m of its liquid; its sea stands at {:.1} m where all of it stood at {before:.1}, over {:.3}% of the body",
+                state.sea_level,
+                100.0 * state.ocean_fraction
+            );
+        }
+    }
     // How well its rain and its climate agree (F487).
     let out_of_place = moisture
         .as_ref()
@@ -912,6 +971,13 @@ pub(crate) fn run_hydrology(
             );
             rivers.leave_the_ice(layers.ice.as_slice(), &sea);
             if std::env::var_os("EXOGEN_DEBUG").is_some() {
+                let areas = grid.face_areas();
+                let lakes = rivers.lakes.as_slice().iter().enumerate();
+                let held: f64 = lakes.map(|(k, &d)| d as f64 * areas[k % areas.len()]).sum();
+                eprintln!(
+                    "lakes: they hold {:.4} m of liquid over the body",
+                    held / (4.0 * std::f64::consts::PI)
+                );
                 let b = table.brief;
                 eprintln!(
                     "ground: {:.0} m³/s soaks in, {:.0} of it from lakes over its table, where the rivers' lakes give it {:.0}; {:.0} seeps out, {:+.0} flows into the lakes and {:.0} into the sea through it; its table at the surface over {:.1}% of the land; {} rounds with the lakes, {} of the active set, {} steps",
@@ -1001,6 +1067,7 @@ pub(crate) fn run_hydrology(
         coast,
         rivers,
         ground,
+        in_lakes,
     }
 }
 
@@ -1030,7 +1097,7 @@ pub(crate) fn run_downscale(
     hydro: &mut HydrologyOut,
 ) -> DownscaleOut {
     let height = &hydro.height;
-    let sea_level = state.sea_level;
+    let sea_level = state.stands_on();
     // The land's shape the grid resolves (F423): at each land cell the mean of the land cells
     // about it, each read as a sample of the ground within it, and the sea's cells their own.
     // The climate brought to this grid reads its height and slope, as the rain (F422) and the
