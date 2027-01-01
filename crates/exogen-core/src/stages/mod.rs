@@ -40,6 +40,8 @@ pub mod rifting;
 pub mod rings;
 pub mod roughness;
 pub mod seafloor;
+pub mod shell_density;
+pub mod shell_shape;
 pub mod strain;
 pub mod stress;
 pub mod tectonics;
@@ -525,7 +527,7 @@ impl Runner {
 }
 
 /// Version of the finishing pass itself, bumped when its behaviour changes.
-pub const FINISH_VERSION: u64 = 289;
+pub const FINISH_VERSION: u64 = 290;
 
 fn trim<T>(cache: &mut HashMap<u64, T>) {
     if cache.len() >= CACHE_ENTRIES {
@@ -1613,7 +1615,13 @@ pub fn finish(
         .filter(|c| c.time_gyr <= present + 1e-9)
         .cloned()
         .collect();
-    let polar = shell_map.has_active_terrain() && present + 1e-9 >= loop_output.polar_start;
+    // The present zones whose break renews the ground over them, each on a map of its own (F502).
+    let zones: Vec<ice::ShellMap> = if present + 1e-9 >= loop_output.polar_start {
+        let each = shell_map.each().into_iter();
+        each.filter(|zone| zone.has_active_terrain()).collect()
+    } else {
+        Vec::new()
+    };
     let polar_time = (present - POLAR_RENEWAL_GYR).max(0.0);
     // The past episodes of focused heating (F53) that ended by this epoch: each terrain's
     // shell map centred where the body left it.
@@ -1666,18 +1674,16 @@ pub fn finish(
         .zip(&episodes)
         .map(|(map, e)| belt_of(map, e.end))
         .collect();
-    let polar_belt = belt_of(&shell_map, polar_time);
+    let polar_belts: Vec<ice_shell::MarginBelt> =
+        zones.iter().map(|zone| belt_of(zone, polar_time)).collect();
     let fossil_edges: Vec<Vec<f32>> = episode_maps
         .iter()
         .zip(&fossil_belts)
         .map(|(map, belt)| ice_shell::polar_edge(&grid, body_radius, map, &lineae, halo, belt))
         .collect();
-    let polar_edge: Vec<f32> = if polar && shell_map.pole.is_some() {
-        ice_shell::polar_edge(&grid, body_radius, &shell_map, &lineae, halo, &polar_belt)
-    } else {
-        Vec::new()
-    };
-    let polar = !polar_edge.is_empty();
+    let polar_edges: Vec<Vec<f32>> = (zones.iter().zip(&polar_belts))
+        .map(|(zone, belt)| ice_shell::polar_edge(&grid, body_radius, zone, &lineae, halo, belt))
+        .collect();
     {
         let lane_hits =
             ice_shell::lane_hits(&grid, body_radius, cell, &lanes, loose_before.as_deref());
@@ -1688,16 +1694,14 @@ pub fn finish(
             .map(|i| (lanes[i].time_gyr, 0u8, i))
             .collect();
         order.extend((0..episodes.len()).map(|k| (episodes[k].end, 1u8, k)));
-        if polar {
-            order.push((polar_time, 2u8, 0));
-        }
+        order.extend((0..zones.len()).map(|k| (polar_time, 2u8, k)));
         order.extend((0..ice_coronae.len()).map(|k| (ice_coronae[k].time_gyr, 3u8, k)));
         order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         for (time, kind, i) in order {
             match kind {
                 0 => renewal.take_lane(&lanes[i], &lane_hits[i], body_radius, cell),
                 1 => renewal.take_polar(&fossil_edges[i], time),
-                2 => renewal.take_polar(&polar_edge, time),
+                2 => renewal.take_polar(&polar_edges[i], time),
                 _ => renewal.take_hits(
                     time,
                     if ice_coronae[i].head.is_some() {
@@ -1720,7 +1724,8 @@ pub fn finish(
     // cells, which that grid could not hold.
     let crust = primordial_crust::PrimordialCrust::new(graph, loop_output.grid);
     let loop_cell = loop_output.grid.delta() * body_radius;
-    let fine_below_loop: Option<Vec<f32>> = (polar || !episode_maps.is_empty()).then(|| {
+    let renews = !zones.is_empty() || !episode_maps.is_empty();
+    let fine_below_loop: Option<Vec<f32>> = renews.then(|| {
         let folds = POLAR_FOLD_SPACING.max(GROOVE_MIN_CELLS * cell);
         crust.below_loop(&grid, folds, body_radius)
     });
@@ -2265,7 +2270,7 @@ pub fn finish(
         Linea(usize),
         Groove(usize),
         IceCorona(usize),
-        PolarTerrain,
+        PolarTerrain(usize),
         FossilTerrain(usize),
         Chaos(usize),
         Fabric(usize),
@@ -2356,8 +2361,9 @@ pub fn finish(
     for (k, c) in ice_coronae.iter().enumerate() {
         events.push((c.time_gyr, 0, c.id ^ 0xC020_1CE0_0000, Event::IceCorona(k)));
     }
-    if polar {
-        events.push((polar_time, 0, 0x5027_0000_0000, Event::PolarTerrain));
+    for k in 0..zones.len() {
+        let id = 0x5027_0000_0000 ^ ((k as u64) << 20);
+        events.push((polar_time, 0, id, Event::PolarTerrain(k)));
     }
     for (k, e) in episodes.iter().enumerate() {
         events.push((
@@ -2516,13 +2522,13 @@ pub fn finish(
                         c.cap_radius(body_radius, cell) + 2.0 * grid.delta(),
                     )
                 }
-                Event::PolarTerrain => (
-                    shell_map.pole.unwrap_or([0.0, 0.0, 1.0]),
-                    shell_map.radius_rad + 2.0 * grid.delta(),
+                Event::PolarTerrain(k) => (
+                    zones[*k].center().unwrap_or([0.0, 0.0, 1.0]),
+                    zones[*k].radius() + 2.0 * grid.delta(),
                 ),
                 Event::FossilTerrain(k) => (
                     episodes[*k].center,
-                    shell_map.radius_rad + 2.0 * grid.delta(),
+                    episode_maps[*k].radius() + 2.0 * grid.delta(),
                 ),
                 // A generation of chaos reads the whole shell's warmth, and a slice of
                 // the fabric crosses the whole body.
@@ -2859,13 +2865,13 @@ pub fn finish(
                         );
                         Some((out, None, None))
                     }
-                    Event::PolarTerrain => {
+                    Event::PolarTerrain(k) => {
                         let out = ice_shell::polar_compute(
                             &layers,
                             &grid,
                             body_radius,
-                            &shell_map,
-                            &polar_edge,
+                            &zones[*k],
+                            &polar_edges[*k],
                             &lineae,
                             polar_time,
                             0.0,
@@ -2874,7 +2880,7 @@ pub fn finish(
                             renewed,
                             &base,
                             fine_below_loop.as_deref(),
-                            &polar_belt,
+                            &polar_belts[*k],
                             stamper,
                         );
                         Some((out, None, None))

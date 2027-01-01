@@ -495,7 +495,7 @@ impl Cracks {
             });
         }
         let amplitude = shell.amplitude();
-        if amplitude <= ICE_CRACK_STRESS {
+        if amplitude <= ICE_CRACK_STRESS && !shell_map.has_active_terrain() {
             return None;
         }
         let episodes = crate::stages::ice::focusing_episodes(graph, &shell_map);
@@ -685,11 +685,13 @@ impl Cracks {
         // lesser fractures.
         if self.vent
             && self.shell_map.has_active_terrain()
-            && let Some(pole) = self.shell_map.pole
+            && let Some(pole) = self.shell_map.center()
         {
-            self.cascade(
-                pole, present, None, 0, spacing, cell, &rng, &mut out, &mut index,
-            );
+            for (vi, zone) in self.vented() {
+                self.cascade(
+                    zone, present, None, vi, spacing, cell, &rng, &mut out, &mut index,
+                );
+            }
             for (vi, e) in self.episodes.iter().enumerate() {
                 self.cascade(
                     pole,
@@ -740,7 +742,7 @@ impl Cracks {
                         (i, tip, outward)
                     });
                 let scale = self.amplitude - ICE_CRACK_STRESS;
-                let thinnest = 1.0 - self.shell_map.thinning;
+                let thinnest = 1.0 - self.shell_map.thinning();
                 let mut start = None;
                 if let Some((_, tip, _)) = branch {
                     let (peak, phase) = self.shell.peak_tension(axis, tip);
@@ -897,11 +899,13 @@ impl Cracks {
         // and each past one.
         if self.vent
             && self.shell_map.has_active_terrain()
-            && let Some(pole) = self.shell_map.pole
+            && let Some(pole) = self.shell_map.center()
         {
-            self.saturate(
-                pole, present, None, 0, spacing, cell, &rng, &mut out, &mut index,
-            );
+            for (vi, zone) in self.vented() {
+                self.saturate(
+                    zone, present, None, vi, spacing, cell, &rng, &mut out, &mut index,
+                );
+            }
             for (vi, e) in self.episodes.iter().enumerate() {
                 self.saturate(
                     pole,
@@ -947,7 +951,7 @@ impl Cracks {
         };
         let axis = mean_axis_at(time, present, self.nsr_period_gyr);
         let l_max = LINEA_LENGTH_RAD.1 * self.body_radius;
-        let reach = self.shell_map.radius_rad;
+        let reach = self.shell_map.radius();
         let (east, north) = local_basis(pole);
         // Candidate sites over the zone, uniform in area, in a random order.
         let tries = POLAR_SATURATION_TRIES;
@@ -1123,7 +1127,7 @@ impl Cracks {
     /// formed.
     fn reorientations(&self, present: f64, spacing: f64, cell: f64, rng: &Rng) -> Vec<Linea> {
         let mut out = Vec::new();
-        let Some(pole) = self.shell_map.pole else {
+        let Some(pole) = self.shell_map.center() else {
             return out;
         };
         if self.episodes.is_empty() || !self.shell_map.has_active_terrain() {
@@ -1284,6 +1288,17 @@ impl Cracks {
         points
     }
 
+    /// Where each zone lies whose break renews its ground, with a number for its draws: the thinnest
+    /// has nought, and the past episodes the numbers after it.
+    fn vented(&self) -> Vec<(u64, [f64; 3])> {
+        let zones = self.shell_map.each().into_iter().enumerate();
+        let of = |(i, zone): (usize, crate::stages::ice::ShellMap)| {
+            let center = zone.center().filter(|_| zone.has_active_terrain())?;
+            Some((if i == 0 { 0 } else { 255 - i as u64 }, center))
+        };
+        zones.filter_map(of).collect()
+    }
+
     /// The fissures of a plume's thinned zone form in a cascade (F57; Hemingway, Rudolph
     /// and Manga 2020): the first opens through the thinnest shell, at the pole; the ice
     /// its eruptions pile along its flanks loads a plate broken at the fissure, whose
@@ -1347,10 +1362,8 @@ impl Cracks {
             pole[1] + off * (east[1] * ang.cos() + north[1] * ang.sin()),
             pole[2] + off * (east[2] * ang.cos() + north[2] * ang.sin()),
         ]);
-        let (peak, phase) = self.shell.peak_tension(axis, p0);
-        if peak <= ICE_CRACK_STRESS {
-            return;
-        }
+        // It is the break that stands open there (F502), whatever the tide pulls.
+        let (_, phase) = self.shell.peak_tension(axis, p0);
         let id_of = |k: u64| (VENT_CASCADE_BIN << 32) | k | (vi << 56);
         let first = {
             let rules = TraceRules {
@@ -2600,8 +2613,8 @@ mod tests {
             nearest / 1e3
         );
         assert!(parallel > 0.6, "parallel {parallel:.2}");
-        // Held open by their neighbours' bending, the stripes run their whole length: a
-        // stop by the tide across their own plane cut half of them short.
+        // Held open by their neighbours' bending, the stripes run their whole length, but for their
+        // forks: a stop by the tide across their own plane cut half of them short.
         let traced = |l: &Linea| {
             l.points
                 .windows(2)
@@ -2609,11 +2622,20 @@ mod tests {
                 .sum::<f64>()
                 * r
         };
-        let whole: Vec<&&Linea> = stripes
-            .iter()
-            .filter(|l| l.length > 150e3 && traced(l) > 0.9 * l.length)
+        let main: Vec<&&Linea> = (stripes.iter())
+            .filter(|l| l.id & 0xFFFF_FFFF < 64)
             .collect();
-        assert!(whole.len() >= 5, "{} stripes run their length", whole.len());
+        let whole: Vec<&&Linea> = (main.iter().copied())
+            .filter(|l| l.length > 100e3 && traced(l) > 0.9 * l.length)
+            .collect();
+        eprintln!(
+            "of {} main stripes {} run their whole length, {:.0?} km",
+            main.len(),
+            whole.len(),
+            (main.iter().map(|l| traced(l) / 1e3)).collect::<Vec<_>>()
+        );
+        assert!((3..=8).contains(&main.len()), "{} main stripes", main.len());
+        assert!(4 * whole.len() >= 3 * main.len(), "{} whole", whole.len());
         // And they keep parallel along their length, steered by their neighbours'
         // bending: each within 50 degrees of the first at each tenth of its length (the
         // shell's heterogeneity, had it bent them, let two converge at 63).
@@ -2790,7 +2812,7 @@ mod tests {
         // A plume at the crack's middle that laid 300 m there before the crack opened.
         let cover = crate::stages::cryo::LooseCover::of_plumes(
             vec![([1.0, 0.0, 0.0], 0.0, 0.5)],
-            600.0,
+            (600.0, crate::stages::cryo::Fall::over(0.113, 252.1e3)),
             1e3,
         );
         let out = crate::crater::with_stamper(&grid, |stamper| {

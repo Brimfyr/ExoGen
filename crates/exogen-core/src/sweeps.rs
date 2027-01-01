@@ -55,42 +55,94 @@ mod tests {
         assert!((europa_now.f64("cratering.retention_age") - 0.1).abs() < 1e-9);
     }
 
-    /// The focusing's episodes and the plumes begin where the thinned shell lets the ocean
-    /// reach the surface, and the plumes' fallout grows from there (audit S5): as
-    /// Enceladus's tides are turned up from a fifth of its own, the cracks' reach passes one
-    /// and the fallout comes in by degrees.
+    /// F500 to F502: as Enceladus's tides are turned up from a fifth of its own to half as much again,
+    /// its shell first holds, for no tide works a break wide enough to keep it from freezing, and then
+    /// stands open at one place or more. Its plumes and the terrain they renew come with that, by as
+    /// much as the shell has thinned there.
     #[test]
     #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
-    fn plumes_begin_where_the_ocean_reaches_the_surface() {
+    fn plumes_begin_where_a_break_stays_open() {
         let (enceladus, _) = preset("Enceladus").unwrap().to_graph();
         let e0 = enceladus.f64("orbit.eccentricity");
-        let mut last_fallout = 0.0;
-        let mut began = false;
-        for k in 0..=16 {
-            let f = 0.2 + 0.05 * k as f64;
+        let mut open = Vec::new();
+        for f in [0.2, 0.4, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.5] {
             let g = swept("Enceladus", "orbit.eccentricity", e0 * f);
-            let reach = g.f64("tectonics.crack_reach");
+            let degree = g.f64("tectonics.vent_degree");
             let fallout = g.f64("volcanism.plume_fallout_rate");
             let period = g.f64("tectonics.focusing_period");
-            eprintln!(
-                "{f:.2}: thinning {:.3}, reach {reach:.3}, fallout {fallout:.0} m/Gyr, focusing every {period:.3} Gyr",
-                g.f64("tectonics.polar_thinning")
+            let zones = crate::stages::ice::ShellMap::new(&g).each();
+            println!(
+                "{f:.2}: shell {:.1} km, thinning {:.3} in {} places at {:?}, fallout {fallout:.0} m/Gyr, focusing every {period:.3} Gyr",
+                g.f64("interior.ice_shell_thickness") / 1e3,
+                g.f64("tectonics.shell_thinning"),
+                zones.len(),
+                (zones.iter().filter_map(|zone| zone.center()))
+                    .map(|d| d[2].asin().to_degrees().round())
+                    .collect::<Vec<_>>()
             );
+            let cracks = g.f64("tectonics.ice_crack_density") > 0.0;
+            assert_eq!(fallout > 0.0, degree > 0.0 && cracks, "{f}");
             assert_eq!(
-                fallout > 0.0,
-                reach > 1.0 && g.f64("tectonics.ice_crack_density") > 0.0
+                period > 0.0,
+                degree > crate::constants::POLAR_ACTIVE_PROFILE,
+                "{f}"
             );
-            assert_eq!(period > 0.0, reach >= 1.0);
-            began |= reach > 1.0;
-            if fallout > 0.0 && last_fallout > 0.0 {
-                assert!(
-                    fallout <= 2.5 * last_fallout + 1.0,
-                    "fallout {last_fallout} to {fallout} at {f}"
-                );
-            }
-            last_fallout = fallout;
+            // An open break is a crack and vents, whatever the tide pulls.
+            assert_eq!(cracks && fallout > 0.0, degree > 0.0, "{f}");
+            open.push(degree > 0.0);
         }
-        assert!(began, "the sweep never let the ocean through");
+        assert!(!open[0] && open[6], "{open:?}");
+        // Once the tide can keep a break open a stronger one can.
+        let first = open.iter().position(|&open| open).unwrap();
+        assert!(open[first..].iter().all(|&open| open), "{open:?}");
+    }
+
+    /// F500. What raises a shell's tides may as well be a star. Europa's like about a dim one, on an
+    /// oval orbit, is pulled and warmed as Europa is by Jupiter. A round orbit does neither, and no
+    /// break stays open there.
+    #[test]
+    fn an_icy_world_locked_to_its_star_has_a_moon_s_tides() {
+        let world = |eccentricity: f64| {
+            let (mut g, _) = preset("Europa").unwrap().to_graph();
+            g.set("orbit.primary", "star").unwrap();
+            for (key, value) in [
+                ("star.mass", 0.09),
+                ("star.luminosity", 1e-4),
+                ("orbit.semi_major_axis", 0.03 * crate::constants::AU),
+                ("orbit.eccentricity", eccentricity),
+            ] {
+                g.set(key, value).unwrap();
+            }
+            g
+        };
+        let (europa, _) = preset("Europa").unwrap().to_graph();
+        let (oval, round) = (world(0.03), world(0.0));
+        let of = |g: &ParamGraph| {
+            [
+                g.f64("tectonics.tidal_stress") / 1e3,
+                g.f64("interior.shell_tidal_flux") * 1e3,
+                g.f64("interior.ice_shell_thickness") / 1e3,
+            ]
+        };
+        for (name, g) in [("Europa", &europa), ("oval", &oval), ("round", &round)] {
+            println!(
+                "{name}: {}, {:.0?} kPa of pull, mW/m2 of tides in the shell and km of it; {} zones",
+                g.str("rotation.mode"),
+                of(g),
+                crate::stages::ice::ShellMap::new(g).each().len()
+            );
+        }
+        assert_eq!(oval.str("rotation.mode"), "locked");
+        let ([pull, warms, _], [like, warm, _]) = (of(&oval), of(&europa));
+        assert!((0.3..3.0).contains(&(pull / like)), "{pull} {like}");
+        assert!(warms > 0.1 * warm, "{warms} {warm}");
+        // The stages read the shell's history from the graph by themselves, and find the same shell.
+        let own = crate::orbital::OrbitalInputs::from_graph(&oval).expect("a star's tides");
+        let history = own.shell_history(oval.curve("orbit.eccentricity_history").unwrap());
+        let (now, node) = (history.now().thickness / 1e3, of(&oval)[2]);
+        assert!((now / node - 1.0).abs() < 0.01, "{now} {node}");
+        assert_eq!(of(&round)[..2], [0.0, 0.0]);
+        assert!(crate::stages::ice::ShellMap::new(&round).each().is_empty());
     }
 
     /// F478 to F482: Mars moved from 1.25 AU to 1.15 is struck by nearly the same craters, great
@@ -288,9 +340,11 @@ mod tests {
         let r0 = pluto.f64("body.radius");
         assert_eq!(pluto.f64("interior.ocean_degree"), 0.0);
         let mut last: Option<[f64; 3]> = None;
+        let mut swells = Vec::new();
         for k in 0..=16 {
             let f = 1.0 + 0.025 * k as f64;
             let g = swept("Pluto", "body.radius", r0 * f);
+            swells.push(g.f64("tectonics.shell_relief"));
             let layer = g.f64("body.ice_layer_thickness");
             let share = ((layer - g.f64("interior.ice_shell_thickness")) / layer).max(0.0);
             let degree = g.f64("interior.ocean_degree");
@@ -320,6 +374,11 @@ mod tests {
         }
         let [_, degree, domes] = last.unwrap();
         assert_eq!((degree, domes), (1.0, 0.0));
+        // And its uneven ice comes to lift and lower its surface (F505).
+        let most = swells.iter().copied().fold(0.0, f64::max);
+        eprintln!("its swells {swells:.0?} m rms");
+        assert!(swells[0] == 0.0 && *swells.last().unwrap() > 20.0);
+        assert!(swells.windows(2).all(|w| (w[1] - w[0]).abs() < 0.4 * most));
     }
 
     /// V1, 5C. Flood the same smooth relief on Earth- and Venus-sized spheres.
@@ -586,7 +645,7 @@ mod tests {
                 g.str("interior.tectonic_regime"),
                 g.f64("tectonics.chaos_fraction"),
                 g.f64("tectonics.ice_resurfaced_fraction"),
-                g.f64("tectonics.polar_thinning"),
+                g.f64("tectonics.shell_thinning"),
                 g.f64("tectonics.focusing_period"),
                 g.f64("volcanism.plume_fallout_rate"),
                 g.f64("tectonics.ice_crack_density"),

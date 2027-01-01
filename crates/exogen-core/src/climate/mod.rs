@@ -2129,7 +2129,7 @@ pub fn bands(f: &Field<f32>) -> (f64, f64, f64) {
 /// Each cell's four neighbours with the weight of the edge between them, its length over
 /// the distance between the centres, so that the sum of weight times difference is the
 /// cell's integral of the Laplacian on the unit sphere.
-fn links(grid: CubeSphere) -> Vec<[(usize, f64); 4]> {
+pub(crate) fn links(grid: CubeSphere) -> Vec<[(usize, f64); 4]> {
     let delta = grid.delta();
     let angle = |a: [f64; 3], b: [f64; 3]| {
         let c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -2233,7 +2233,7 @@ fn conjugate_gradients(slope: &[f64], links: &[[(usize, f64); 4]], d: f64, r: &[
     let diag: Vec<f64> = (0..n)
         .map(|k| slope[k] + d * links[k].iter().map(|l| l.1).sum::<f64>())
         .collect();
-    let dot = |a: &[f64], b: &[f64]| -> f64 { a.par_iter().zip(b).map(|(x, y)| x * y).sum() };
+    let dot = |a: &[f64], b: &[f64]| -> f64 { det_sum(n, |k| a[k] * b[k]) };
     let mut x = vec![0.0; n];
     let mut res = r.to_vec();
     let mut z: Vec<f64> = (0..n).map(|k| res[k] / diag[k]).collect();

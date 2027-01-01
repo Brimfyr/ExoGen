@@ -551,6 +551,10 @@ fn turns_the_wind(grid: CubeSphere, radius: f64, moved: &[f32]) -> bool {
 /// this between grains of sand.
 const SOAKED: f32 = 0.01;
 
+/// Grains that have filled all but this share of a depth have filled it. The wind leaves a full lake
+/// full (F504), and how deep its grains lie is known no closer.
+const BRIM: f32 = 1e-3;
+
 /// Let a floor that has `risen` take up the liquid over it. The level stays and the depth, m,
 /// gives way. It becomes land where the grains stand `clear` of the liquid or reach its surface,
 /// but for a film under a dusting of up to `soaked` m, so that no dusting moves its edge.
@@ -565,7 +569,7 @@ fn fill(
             let left = *l - risen(k);
             *l = if clear(k) {
                 0.0
-            } else if left > 0.0 {
+            } else if left > BRIM * *l {
                 left
             } else if risen(k) <= soaked {
                 l.min(1e-6)
@@ -732,10 +736,10 @@ mod tests {
         let grid = CubeSphere::new(4);
         let mut lakes = Field::filled(grid, 0.0);
         lakes.as_mut_slice()[..4].copy_from_slice(&[2.0, 45e-6, 45e-6, 0.5]);
-        lakes.as_mut_slice()[5..7].copy_from_slice(&[2.0, 2.0]);
+        lakes.as_mut_slice()[5..9].copy_from_slice(&[2.0; 4]);
         let mut sea = lakes.clone();
         let risen = |k: usize| {
-            [0.5, 1e-4, 0.0, 1.0, 1.0, 2.0, 2.005]
+            [0.5, 1e-4, 0.0, 1.0, 1.0, 2.0, 2.005, 1.9995, 1.75]
                 .get(k)
                 .map_or(0.0, |&h| h)
         };
@@ -743,7 +747,9 @@ mod tests {
         let depth = lakes.as_slice();
         assert_eq!((depth[0], depth[2], depth[3]), (1.5, 45e-6, 0.0));
         assert!(depth[1] > 0.0 && depth[1] < 45e-6, "{}", depth[1]);
-        assert!(depth[4..].iter().all(|&d| d == 0.0));
+        // Full but for a hair is full, or a thin line would run round every filled lake.
+        assert!(depth[4..8].iter().chain(&depth[9..]).all(|&d| d == 0.0));
+        assert_eq!(depth[8], 0.25);
         // The third stands at the sea's level by its height, whatever its film says.
         fill(&mut sea, risen, 0.0, |k| k == 2);
         assert_eq!(sea.as_slice()[..5], [1.5, 0.0, 0.0, 0.0, 0.0]);

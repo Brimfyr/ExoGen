@@ -134,6 +134,18 @@ pub struct ShellHistory {
     pub eccentricity: Vec<f64>,
     pub thickness: Vec<f64>,
     pub wet: Vec<bool>,
+    /// The tides' heat, J, and what the orbit and its resonance gave for it, through every stretch in
+    /// which nothing held the eccentricity where it was.
+    pub heat: [f64; 2],
+}
+
+/// What drives the eccentricity through a stretch of time: the square a history gives it, else what
+/// the resonance holds its square up to and the power, W, it supplies.
+#[derive(Clone, Copy)]
+struct Drive {
+    given: Option<f64>,
+    floor: f64,
+    supply: f64,
 }
 
 /// One sample of the history.
@@ -169,6 +181,21 @@ impl ShellHistory {
             Some(k) => (n - 1 - k) as f64 * self.step,
             None => (n - 1) as f64 * self.step,
         }
+    }
+
+    /// When the shell of an H2O layer `layer` m thick, frozen through by then, first comes afloat
+    /// after `from`, Gyr since formation.
+    fn melts_through(&self, from: f64, layer: f64) -> Option<f64> {
+        let shell = self.thickness.iter().enumerate();
+        let mut frozen = false;
+        for (k, &d) in shell.skip((from / self.step) as usize) {
+            if d >= layer - 1.0 {
+                frozen = true;
+            } else if frozen {
+                return Some(k as f64 * self.step);
+            }
+        }
+        None
     }
 
     pub fn now(&self) -> ShellState {
@@ -275,12 +302,12 @@ impl OrbitalInputs {
         }
     }
 
-    /// The eccentricity over the moon's life with its interior, from the forcing: a free
-    /// moon's last resonance lets it go at the latest time that lets its eccentricity decay
-    /// to its present value by the present. The present value does not fall steadily as
-    /// the escape comes earlier: a moon let go before its ice melts keeps the eccentricity
-    /// it was pumped to for a long time, one let go after decays it fast, so the escapes are
-    /// scanned back from the latest before the last is narrowed down.
+    /// The eccentricity over the moon's life with its interior, from the forcing. A free moon's last
+    /// resonance lets it go when that leaves it its present eccentricity, and more than one moment
+    /// may: a moon let go before its ice melts keeps the eccentricity it was pumped to for a long time,
+    /// one let go after loses it fast. Once its ice has melted through a moon dissipates more than its
+    /// resonance supplies, loses its eccentricity and with it the resonance, so the first such moment
+    /// after that is taken (F499). A moon whose ice never melts keeps the latest.
     pub fn eccentricity_history(&self, forcing: &Forcing) -> Curve {
         let mut run = self.run(forcing, None);
         let held = forcing.forced || forcing.cycle.is_some();
@@ -293,22 +320,25 @@ impl OrbitalInputs {
                 episode: Some(Episode { end, ..ep }),
                 ..forcing.clone()
             };
-            let span = ep.end - ep.start;
-            let (mut lo, mut hi) = (ep.start, ep.end);
-            for k in 1..=ESCAPE_SCAN {
-                let end = ep.end - span * k as f64 / ESCAPE_SCAN as f64;
-                if present(&self.run(&ended(end), None)) <= target {
-                    lo = end;
-                    break;
-                }
-                hi = end;
-            }
+            let at = |k: usize| ep.start + (ep.end - ep.start) * k as f64 / ESCAPE_SCAN as f64;
+            let leaves = |end: f64| present(&self.run(&ended(end), None)) <= target;
+            // Between a moment that leaves the present eccentricity or less, and one that leaves more.
+            let melted = run.melts_through(ep.start, self.layer());
+            let first = melted.and_then(|melted| {
+                let k = (1..=ESCAPE_SCAN).find(|&k| at(k) > melted && leaves(at(k)))?;
+                Some((at(k), at(k - 1).max(melted)))
+            });
+            let (mut lo, mut hi) = first.unwrap_or_else(|| {
+                let k = (0..ESCAPE_SCAN).rev().find(|&k| k == 0 || leaves(at(k)));
+                let k = k.unwrap_or(0);
+                (at(k), at(k + 1))
+            });
             for _ in 0..ESCAPE_ITERATIONS {
                 let mid = 0.5 * (lo + hi);
-                if present(&self.run(&ended(mid), None)) > target {
-                    hi = mid;
-                } else {
+                if leaves(mid) {
                     lo = mid;
+                } else {
+                    hi = mid;
                 }
             }
             run = self.run(&ended(lo), None);
@@ -329,14 +359,13 @@ impl OrbitalInputs {
     }
 
     /// The forward integration: the eccentricity from the forcing, or following a history
-    /// when one is given, and the shell and the pores' water.
+    /// when one is given, and the shell and the pores' water. Each step goes in stretches in
+    /// which the shell hardly changes (F498).
     fn run(&self, forcing: &Forcing, follow: Option<&Curve>) -> ShellHistory {
         let age = self.age_gyr.max(1e-6);
         let n = ((age / ORBITAL_STEP_GYR).ceil() as usize).max(1);
         let dt = age / n as f64;
-        let seconds = dt * GYR;
         let layer = self.layer();
-        let latent = DENSITY_CRUST_ICE * ICE_LATENT_HEAT;
         let held = forcing.forced || forcing.cycle.is_some();
         let e_now = forcing.eccentricity_now;
         let baseline = |t: f64| match forcing.cycle {
@@ -374,119 +403,122 @@ impl OrbitalInputs {
             eccentricity: Vec::with_capacity(n + 1),
             thickness: Vec::with_capacity(n + 1),
             wet: Vec::with_capacity(n + 1),
+            heat: [0.0; 2],
         };
         out.eccentricity.push(e0);
         out.thickness.push(d);
         out.wet.push(wet);
+        let mut stretch = dt;
         for k in 0..n {
-            let t = k as f64 * dt;
-            let tm = t + 0.5 * dt;
-            let floating = d < layer - 1.0;
-            if floating {
-                let since = *floating_since.get_or_insert(t);
-                if !wet && t - since >= self.core_thaw {
-                    wet = true;
-                }
-            } else {
-                wet = false;
-                floating_since = None;
-            }
-            let e = match follow {
-                Some(c) => c.eval(t + dt).max(0.0),
-                None => {
-                    let p_hat = self.per_e2(d, wet, floating).max(1e-30);
-                    let decay = (-p_hat / self.energy_per_e2 * seconds).exp();
-                    let supply = forcing.episode.map_or(0.0, |ep| ep.supply_at(tm));
-                    if supply > 0.0 {
-                        let target = (supply / p_hat).min(PUMPED_ECCENTRICITY_MAX.powi(2));
-                        x = target + (x - target) * decay;
-                    } else {
-                        x *= decay;
+            let (mut t, end) = (k as f64 * dt, (k + 1) as f64 * dt);
+            while t < end - 1e-9 * dt {
+                let floating = d < layer - 1.0;
+                if floating {
+                    let since = *floating_since.get_or_insert(t);
+                    if !wet && t - since >= self.core_thaw {
+                        wet = true;
                     }
-                    let floor = if held {
-                        baseline(t + dt).powi(2)
-                    } else if tm >= floor_from {
-                        e_now * e_now
-                    } else {
-                        0.0
-                    };
-                    x = x.max(floor);
-                    x.sqrt()
-                }
-            };
-            // The shell: what reaches its base and what it makes itself, against what it
-            // conducts, the difference freezing or melting it.
-            let below = self.basal_flux(tm)
-                + if wet {
-                    self.core_per_e2 * e * e / self.area
                 } else {
-                    0.0
-                };
-            if floating {
-                d = self.stefan_step(d, e, below, latent, seconds, layer);
-            } else {
-                let excess =
-                    below + self.tides.heating(layer, e, false) - self.tides.conduction / layer;
-                if excess > 0.0 {
-                    d = (layer - excess * seconds / latent).max(ORBITAL_SHELL_MIN);
+                    wet = false;
+                    floating_since = None;
                 }
+                let mut span = stretch.min(end - t);
+                loop {
+                    let tm = t + 0.5 * span;
+                    let drive = Drive {
+                        given: follow.map(|c| c.eval(tm).max(0.0).powi(2)),
+                        floor: if held {
+                            baseline(t + span).powi(2)
+                        } else if tm >= floor_from {
+                            e_now * e_now
+                        } else {
+                            0.0
+                        },
+                        supply: forcing.episode.map_or(0.0, |ep| ep.supply_at(tm)),
+                    };
+                    let (x1, d1, heat) = self.advance((x, d, wet), (tm, span), drive);
+                    let moved = (d1 - d).abs() / d;
+                    if moved > ORBITAL_SHELL_CHANGE && span > ORBITAL_LEAST_STRETCH * dt {
+                        span *= 0.5;
+                        continue;
+                    }
+                    stretch = if moved < 0.3 * ORBITAL_SHELL_CHANGE {
+                        2.0 * span
+                    } else {
+                        span
+                    };
+                    (x, d) = (x1, d1);
+                    for (all, own) in out.heat.iter_mut().zip(heat) {
+                        *all += own;
+                    }
+                    break;
+                }
+                t += span;
             }
-            out.eccentricity.push(e);
+            out.eccentricity
+                .push(follow.map_or_else(|| x.sqrt(), |c| c.eval(end).max(0.0)));
             out.thickness.push(d);
             out.wet.push(wet);
         }
         out
     }
 
-    /// One implicit step of a floating shell's thickness: the root of
-    /// ρ L (d₁ − d) / Δt = k ΔT / d₁ − q − H(d₁) nearest the shell as it is, or frozen
-    /// through when even the whole layer would freeze within the step.
-    fn stefan_step(
+    /// F498. A stretch of `span` Gyr about `tm` from an eccentricity squared of `x` and a shell `d` m
+    /// thick, its porous interior `wet` or not: both at its end, and the tides' heat, J, with what the
+    /// orbit and its resonance gave for it. The tides are those of the shell midway through the
+    /// stretch, and what the ice gets of them is what the orbit gives up, no more and no less.
+    fn advance(
         &self,
-        d: f64,
-        e: f64,
-        below: f64,
-        latent: f64,
-        seconds: f64,
-        layer: f64,
-    ) -> f64 {
-        let k = self.tides.conduction;
-        let g = |d1: f64| {
-            latent * (d1 - d) / seconds - (k / d1 - below - self.tides.heating(d1, e, true))
-        };
-        let (mut lo, mut hi);
-        if g(d) > 0.0 {
-            // Thinning: down until the residual changes sign.
-            hi = d;
-            lo = d / 1.1;
-            while g(lo) > 0.0 {
-                if lo <= ORBITAL_SHELL_MIN {
-                    return ORBITAL_SHELL_MIN;
-                }
-                hi = lo;
-                lo = (lo / 1.1).max(ORBITAL_SHELL_MIN);
-            }
-        } else {
-            // Thickening: up until it changes sign, or frozen through.
-            lo = d;
-            hi = (d * 1.1).min(layer);
-            while g(hi) < 0.0 {
-                if hi >= layer {
-                    return layer;
-                }
-                lo = hi;
-                hi = (hi * 1.1).min(layer);
-            }
-        }
-        for _ in 0..40 {
-            let mid = 0.5 * (lo + hi);
-            if g(mid) > 0.0 {
-                hi = mid;
+        (x, d, wet): (f64, f64, bool),
+        (tm, span): (f64, f64),
+        drive: Drive,
+    ) -> (f64, f64, [f64; 2]) {
+        let (layer, seconds) = (self.layer(), span * GYR);
+        let floating = d < layer - 1.0;
+        let latent = DENSITY_CRUST_ICE * ICE_LATENT_HEAT / seconds;
+        let below = self.basal_flux(tm);
+        let mut found = (x, d, [0.0; 2]);
+        for _ in 0..60 {
+            let power = self.per_e2(0.5 * (d + found.1), wet, floating).max(1e-30);
+            // The eccentricity squared at the end, and in the mean as the heat weighs it. A supply
+            // gives as much as the tides take where nothing caps what it can pump it to.
+            let decay = (-power / self.energy_per_e2 * seconds).exp();
+            let target = (drive.supply / power).min(PUMPED_ECCENTRICITY_MAX.powi(2));
+            let free = target + (x - target) * decay;
+            let spent = self.energy_per_e2 * (x - free) + drive.supply * seconds;
+            let (end, mean, paid) = if let Some(given) = drive.given {
+                (given, given, None)
+            } else if free < drive.floor || target * power < 0.999_999 * drive.supply {
+                let kept = free.max(drive.floor);
+                (kept, kept, None)
             } else {
-                lo = mid;
+                (free, spent / (power * seconds), Some(spent))
+            };
+            let warmth = below + power * mean / self.area;
+            let next = if floating {
+                // The root of rho L (d1 - d) / dt = k dT / d1 - warmth.
+                let lost = latent * d - warmth;
+                let root = lost.hypot(2.0 * (latent * self.tides.conduction).sqrt());
+                ((lost + root) / (2.0 * latent)).clamp(ORBITAL_SHELL_MIN, layer)
+            } else {
+                let excess = (warmth - self.tides.conduction / layer).max(0.0);
+                (layer - excess / latent).max(ORBITAL_SHELL_MIN)
+            };
+            // What the ice got of the tides, by its own books where it floats: what it lost to the surface
+            // less what it froze and what came from below.
+            let got = if floating && next > ORBITAL_SHELL_MIN && next < layer {
+                (self.tides.conduction / next - latent * (next - d) - below) * self.area
+            } else {
+                power * mean
+            };
+            let made = got * seconds;
+            let settled = (next - found.1).abs() <= 1e-9 * d;
+            found = (end, next, paid.map_or([0.0; 2], |paid| [made, paid]));
+            if settled {
+                break;
             }
         }
-        0.5 * (lo + hi)
+        found
     }
 }
 
@@ -604,6 +636,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// F498. The heat in a moon's ice and rock is what its orbit and its resonance gave up, whatever its
+    /// shell does meanwhile, and the histories the maps read follow it. The moons whose eccentricity a
+    /// resonance has let go or raised by its cycle: the others' is held, and pays for nothing.
+    #[test]
+    fn the_ice_gets_the_heat_the_orbit_gives() {
+        for name in ["Ganymede", "Mimas", "Miranda"] {
+            let (g, _) = preset(name).unwrap().to_graph();
+            let o = OrbitalInputs::from_graph(&g).unwrap();
+            let run = o.run(&Forcing::from_graph(&g, &o), None);
+            let [made, paid] = run.heat;
+            let (thin, thick) =
+                (run.thickness.iter()).fold((f64::MAX, 0.0f64), |(a, b), &d| (a.min(d), b.max(d)));
+            println!(
+                "{name}: {made:.4e} J made of {paid:.4e} J given; its shell from {:.1} to {:.1} km",
+                thin / 1e3,
+                thick / 1e3
+            );
+            assert!(paid > 1e25, "{name}: {paid}");
+            assert!((made / paid - 1.0).abs() <= 1e-6, "{name}: {made} {paid}");
+            let curve = compress(run.step, &run.eccentricity);
+            let read = o.shell_history(&curve);
+            let off = (read.now().thickness / run.now().thickness - 1.0).abs();
+            assert!(off < 0.02, "{name}: {off}");
+        }
+    }
+
+    /// F499. Mimas's resonance lets it go once its ice has melted through, 20 to 30 km of ice are left over
+    /// an ocean younger than some 25 million years, as its orbit's drift shows (Lainey et al. 2024), and
+    /// its eccentricity is the measured one.
+    #[test]
+    fn mimas_s_ocean_is_young_under_a_thick_shell() {
+        let (g, o, h) = history("Mimas");
+        let (now, age) = (h.now(), h.ocean_age(o.layer()));
+        let lately = h.thickness.len() - (0.1 / h.step) as usize;
+        let thinnest = (h.thickness[lately..].iter()).fold(f64::MAX, |a, &b| a.min(b));
+        println!(
+            "{:.1} km now, {:.1} at its thinnest, an ocean of {:.1} million years, e {:.4}",
+            now.thickness / 1e3,
+            thinnest / 1e3,
+            1e3 * age,
+            now.eccentricity
+        );
+        assert!((18e3..32e3).contains(&now.thickness), "{}", now.thickness);
+        // Let go late, it would have thinned to 3 km and be thickening fast.
+        assert!(thinnest > 15e3, "{thinnest}");
+        assert!(age > 0.005 && age < 0.05, "{age}");
+        assert!((now.eccentricity / g.f64("orbit.eccentricity") - 1.0).abs() < 0.01);
     }
 
     /// Enceladus, held in its resonance with Dione from its warm start, keeps its porous

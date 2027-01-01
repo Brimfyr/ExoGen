@@ -558,6 +558,7 @@ mod tests {
                 water: deep,
                 laid: laid as f64,
                 filled: 0.0,
+                held: if self.lake[k] { 50.0 } else { 0.0 },
             }
         }
 

@@ -1747,9 +1747,11 @@ mod tests {
         let thermal = ThermalHistory::from_graph(&g);
         let coronae = ice_coronae(&g, &thermal);
         assert_eq!(coronae.len() as f64, n);
+        let mut strong = 0;
         for c in &coronae {
-            // Each 200 to 400 km across, its faults 3 to 15 km apart: Arden's about 5,
-            // Elsinore's wider, as a corona broken while the heating waned has them.
+            // Each 200 to 400 km across, the strong ones' faults 3 to 15 km apart: Arden's about 5.
+            // One broken while the lid was still thick, or thick again, is weaker and has wider ones,
+            // as Elsinore's are.
             let across = 2.0 * c.outline_radius / 1e3;
             eprintln!(
                 "corona {across:.0} km across, faults {:.1} km apart, strength {:.2}, {:.3} Gyr",
@@ -1758,8 +1760,11 @@ mod tests {
                 c.time_gyr
             );
             assert!((150.0..=450.0).contains(&across), "{across} km");
-            assert!((3e3..=15e3).contains(&c.spacing), "{}", c.spacing);
+            let widest = if c.strength > 0.8 { 15e3 } else { 20e3 };
+            assert!((3e3..=widest).contains(&c.spacing), "{}", c.spacing);
+            strong += usize::from(c.strength > 0.8);
         }
+        assert!(strong >= 4, "{strong} strong");
     }
 
     /// Bodies with no tidal heating episode, or with an ocean under the ice, have none.

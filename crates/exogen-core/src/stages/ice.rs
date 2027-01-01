@@ -14,6 +14,8 @@
 use rayon::prelude::*;
 
 use crate::climate::{YearMean, radiative_temperature};
+use std::sync::Arc;
+
 use crate::constants::*;
 use crate::fields::{Field, LayerSet};
 use crate::geom::{angle_between, cross, normalize, rotate};
@@ -21,6 +23,7 @@ use crate::insolation::Sky;
 use crate::noise::GradientNoise;
 use crate::params::ParamGraph;
 use crate::rng::Rng;
+use crate::stages::shell_shape::{Shape, Zone};
 
 /// Whether the body's surface is ice, whatever its bulk is made of.
 pub fn is_ice_surface(graph: &ParamGraph) -> bool {
@@ -406,12 +409,9 @@ impl FocusEpisode {
 /// place of its own, where the overturn happened to start, which the body then turned to
 /// the pole.
 pub fn focusing_episodes(graph: &ParamGraph, shell: &ShellMap) -> Vec<FocusEpisode> {
-    let Some(pole) = shell.pole else {
+    let Some(pole) = shell.center().filter(|_| shell.has_active_terrain()) else {
         return Vec::new();
     };
-    if !shell.has_active_terrain() {
-        return Vec::new();
-    }
     let period = graph.f64("tectonics.focusing_period");
     if period <= 0.0 {
         return Vec::new();
@@ -453,19 +453,18 @@ pub fn focusing_episodes(graph: &ParamGraph, shell: &ShellMap) -> Vec<FocusEpiso
     out
 }
 
-/// The shell's thickness across the body (F43): thinned under one pole where the tidal
-/// heating focuses, as a share of the mean, tapering to the mean away from it; the
-/// terrain over the thinnest part is renewed.
+/// The shell's thickness across the body (F500), and its zones: the places where a break open to the
+/// ocean keeps it thin (F502), none, one or more. The terrain over the thinnest part of a zone is
+/// renewed, as far as its break has opened.
 #[derive(Clone, Debug)]
 pub struct ShellMap {
-    pub pole: Option<[f64; 3]>,
-    pub thinning: f64,
-    /// How far the tides' cracks reach toward the ocean's water at the thinnest shell
-    /// (audit S5).
-    pub reach: f64,
-    pub radius_rad: f64,
-    /// The field that wobbles the thinning's edge round the pole and structures the
-    /// thinning with the shell's convection.
+    /// The zones this map is of: all the shell's, the thinnest first, or one of them, or a past
+    /// episode's.
+    zones: Vec<Zone>,
+    /// The whole shell as it was solved; none for a past episode's map, or where a thinning is stated
+    /// on a body whose shell has no solution.
+    shape: Option<Arc<Shape>>,
+    /// The field that wobbles a zone's edge and structures it with the shell's convection.
     noise: GradientNoise,
     /// The convection's cell scale, in lattice cells per radian.
     structure_frequency: f64,
@@ -473,98 +472,150 @@ pub struct ShellMap {
 
 impl ShellMap {
     pub fn new(graph: &ParamGraph) -> Self {
-        let thinning = graph.f64("tectonics.polar_thinning").clamp(0.0, 0.95);
-        let reach = graph.f64("tectonics.crack_reach");
         let seed = graph.f64("seed.tectonics") as u64;
         let noise = GradientNoise::new(seed ^ 0x5027_B0B1);
         let structure_frequency = graph.f64("body.radius")
             / (CONVECTION_CELL_SHELLS * graph.f64("interior.ice_shell_thickness")).max(1.0);
-        if thinning <= 0.0 {
-            return Self {
-                pole: None,
-                thinning: 0.0,
-                reach,
-                radius_rad: 0.0,
-                noise,
-                structure_frequency,
-            };
+        let stated = graph.f64("tectonics.shell_thinning").clamp(0.0, 0.95);
+        let shape = (graph.str("interior.tectonic_regime") == "ice_shell_ocean")
+            .then(|| Shape::of_body(&crate::params::Ctx::new(graph)))
+            .flatten();
+        let mut zones = shape
+            .as_ref()
+            .map_or_else(Vec::new, |shape| shape.zones.clone());
+        let solved = zones.first().map_or(0.0, |zone| zone.thinning);
+        let mut shape = shape;
+        if stated <= 0.0 {
+            zones.clear();
+        } else if (stated - solved).abs() > 1e-9 {
+            // A thinning stated in place of the solved one: the same places, that much thinner, or one
+            // where the shell is weakest, which on a level one is at a pole or the other.
+            if zones.is_empty() {
+                let south = Rng::new(seed ^ 0x5027_0000).bits(0, 0) & 1 == 0;
+                zones.push(Zone {
+                    center: [0.0, 0.0, if south { -1.0 } else { 1.0 }],
+                    since: 0.0,
+                    thinning: stated,
+                    half: ZONE_STATED_DEG.to_radians(),
+                });
+            } else {
+                for zone in &mut zones {
+                    zone.thinning = (zone.thinning * stated / solved).min(0.95);
+                }
+            }
+            shape = None;
         }
-        // Which pole is a coin the body tossed long ago.
-        let rng = Rng::new(seed ^ 0x5027_0000);
-        let south = rng.bits(0, 0) & 1 == 0;
         Self {
-            pole: Some([0.0, 0.0, if south { -1.0 } else { 1.0 }]),
-            thinning,
-            reach,
-            radius_rad: POLAR_TERRAIN_RADIUS_DEG.to_radians(),
+            zones,
+            shape,
             noise,
             structure_frequency,
         }
     }
 
-    /// The taper's radius in a direction, rad: the mean, wobbled round the pole from two
-    /// cycles down to sixteen, so that the outline drawn from it is neither a circle nor
-    /// an oval.
-    pub fn radius_at(&self, d: [f64; 3]) -> f64 {
-        self.radius_rad
-            * (1.0
-                + POLAR_MARGIN_WOBBLE
-                    * self
-                        .noise
-                        .fbm(d, 2.0 / (2.0 * std::f64::consts::PI), 4, 2.0, 0.5))
+    /// One map for each zone, the whole shell about it.
+    pub fn each(&self) -> Vec<ShellMap> {
+        let of = |zone: &Zone| ShellMap {
+            zones: vec![*zone],
+            ..self.clone()
+        };
+        self.zones.iter().map(of).collect()
     }
 
-    /// The same shell map centred elsewhere: a past episode's, whose terrain the body's
-    /// reorientation has carried from the pole.
+    /// Where its zone lies, the thinnest where it has more than one.
+    pub fn center(&self) -> Option<[f64; 3]> {
+        self.zones.first().map(|zone| zone.center)
+    }
+
+    /// The share of the mean shell gone where it is thinnest.
+    pub fn thinning(&self) -> f64 {
+        self.zones.first().map_or(0.0, |zone| zone.thinning)
+    }
+
+    /// How far its widest zone reaches from its centre, rad: twice as far as half of what it has lost.
+    pub fn radius(&self) -> f64 {
+        self.zones
+            .iter()
+            .map(|zone| 2.0 * zone.half)
+            .fold(0.0, f64::max)
+    }
+
+    /// The same shell with its thinnest zone centred elsewhere: a past episode's, whose terrain the
+    /// body's reorientation has carried from the pole.
     pub fn with_pole(&self, pole: [f64; 3]) -> ShellMap {
+        let moved = |zone: &Zone| Zone {
+            center: pole,
+            ..*zone
+        };
         ShellMap {
-            pole: Some(pole),
+            zones: self.zones.first().map(moved).into_iter().collect(),
+            shape: None,
             ..self.clone()
         }
     }
 
-    /// The focusing profile at a direction: 1 at the pole, 0 beyond the taper, and
-    /// structured in between by the shell's convection, up and down by the structure
-    /// share in cells a couple of shell thicknesses wide, so that nothing drawn from it
-    /// is a circle.
-    pub fn profile(&self, d: [f64; 3]) -> f64 {
-        let Some(pole) = self.pole else {
-            return 0.0;
-        };
-        let x = crate::geom::angle_between(pole, d) / self.radius_at(d).max(1e-9);
+    /// How a zone tapers to the mean shell in a direction: 1 at its centre, 0 beyond its reach, its
+    /// edge wobbled round it from two cycles down to sixteen, so that the outline drawn from it is
+    /// neither a circle nor an oval, and structured in between by the shell's convection, up and down
+    /// by the structure share in cells a couple of shell thicknesses wide.
+    fn taper(&self, zone: &Zone, d: [f64; 3]) -> f64 {
+        let turn = 2.0 / (2.0 * std::f64::consts::PI);
+        let wobble = 1.0 + POLAR_MARGIN_WOBBLE * self.noise.fbm(d, turn, 4, 2.0, 0.5);
+        let x = crate::geom::angle_between(zone.center, d) / (2.0 * zone.half * wobble).max(1e-9);
         if x >= 1.0 {
             return 0.0;
         }
         let taper = 0.5 * (1.0 + (std::f64::consts::PI * x).cos());
         // The cells cluster: from twice their width down to half of it.
-        let structure = self
-            .noise
-            .fbm(d, 0.5 * self.structure_frequency, 3, 2.0, 0.5);
+        let structure = (self.noise).fbm(d, 0.5 * self.structure_frequency, 3, 2.0, 0.5);
         (taper * (1.0 + CONVECTION_STRUCTURE * structure)).clamp(0.0, 1.0)
+    }
+
+    /// How fully the zones renew the ground in a direction, 0 to 1: their taper, as far as their break
+    /// has opened (F502).
+    pub fn profile(&self, d: [f64; 3]) -> f64 {
+        let of = |zone: &Zone| self.taper(zone, d) * Self::degree(zone);
+        self.zones.iter().map(of).fold(0.0, f64::max)
+    }
+
+    fn degree(zone: &Zone) -> f64 {
+        (zone.thinning / VENT_FULL).min(1.0)
     }
 
     /// The local shell thickness over the mean.
     pub fn factor(&self, d: [f64; 3]) -> f64 {
-        1.0 - self.thinning * self.profile(d)
+        match &self.shape {
+            Some(shape) => shape.factor(d),
+            None => {
+                let lost = |zone: &Zone| zone.thinning * self.taper(zone, d);
+                1.0 - self.zones.iter().map(lost).fold(0.0, f64::max)
+            }
+        }
     }
 
-    /// Whether the thinning lets the ocean reach the surface, so that the terrain over it
-    /// renews itself (audit S5).
+    /// Whether a break has thinned the shell enough for the terrain over it to renew itself (F502).
     pub fn has_active_terrain(&self) -> bool {
-        self.pole.is_some() && self.reach >= 1.0
+        self.zones
+            .iter()
+            .any(|zone| Self::degree(zone) > POLAR_ACTIVE_PROFILE)
     }
 
-    /// Whether the shell at a direction is in the thinned zone whose fissures renew the
-    /// terrain: the taper above the active share.
+    /// Whether the shell at a direction is in a thinned zone whose fissures renew the terrain: the
+    /// taper above the active share.
     pub fn thin(&self, d: [f64; 3]) -> bool {
         self.has_active_terrain() && self.profile(d) > POLAR_ACTIVE_PROFILE
     }
 
-    /// How far below the mean surface the thinner shell floats, m: the isostatic
-    /// depression of the thinning, less what the lid holds up.
+    /// How far below the mean surface the shell floats, m, for it is thinner than the mean there, or
+    /// above it where it is thicker: the isostatic depression, less what the lid holds up.
     pub fn depression(&self, d: [f64; 3], mean_thickness: f64) -> f64 {
-        let thinned = mean_thickness * self.thinning * self.profile(d);
+        let thinned = mean_thickness * (1.0 - self.factor(d));
         POLAR_DEPRESSION_FRACTION * (DENSITY_ICE - DENSITY_CRUST_ICE) / DENSITY_ICE * thinned
+    }
+
+    /// Whether the shell is anywhere else than at its mean.
+    pub fn is_uneven(&self) -> bool {
+        self.shape.is_some() || !self.zones.is_empty()
     }
 }
 

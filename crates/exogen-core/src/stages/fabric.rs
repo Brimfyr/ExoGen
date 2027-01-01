@@ -155,7 +155,7 @@ impl FabricSlice {
         let step = FABRIC_STEP_CELLS * cell;
         let (l_lo, l_hi) = (LINEA_LENGTH_RAD.0 * radius, LINEA_LENGTH_RAD.1 * radius);
         let scale = cracks.amplitude - ICE_CRACK_STRESS;
-        let thinnest = 1.0 - cracks.shell_map.thinning;
+        let thinnest = 1.0 - cracks.shell_map.thinning();
         let draw = |j: u64| -> Option<FabricRidge> {
             let time = self.start + (self.end - self.start) * rng.uniform(j, 0);
             let axis = mean_axis_at(time, present, cracks.nsr_period_gyr);

@@ -173,6 +173,9 @@ pub struct LidStrain {
     pub shortening: Vec<f64>,
     /// The body's change in radius since it formed at those times, m.
     pub radius_change: Vec<f64>,
+    /// Whether the lid is then pushed as hard as it can be: it gives way to the push, or its ocean has
+    /// lost all pressure and room stands open under it (F501).
+    pub pushed: Vec<bool>,
 }
 
 /// What the lid's strain reads of the body: its radius, m, its ice layer, m, its age and
@@ -236,6 +239,19 @@ impl LidStrain {
             (upper, shell(h) - upper + shell(ice) - shell(floor))
         };
         let (v0, w0) = frozen(0.0);
+        // How hard an ocean that has lost all its pressure pushes the lid over it together, Pa: a
+        // shell's own weight, borne by its cold part alone (Rudolph et al. 2026; F501). None where no
+        // water is left to lose it.
+        let weight = |t: f64| {
+            let now = thermal.at(t);
+            let h = now.lithosphere.clamp(0.0, ice);
+            if ice > 0.0 && ocean_floor(h, gravity) > h && h < ice {
+                let cold = now.elastic.clamp(0.1 * h, h).max(1.0);
+                DENSITY_CRUST_ICE * gravity * h * r / (2.0 * cold)
+            } else {
+                f64::INFINITY
+            }
+        };
         let area = 4.0 * std::f64::consts::PI * r * r;
         let stiffness = material.biaxial();
         let mut out = Self::default();
@@ -249,9 +265,14 @@ impl LidStrain {
             let change = (ICE_FREEZING_EXPANSION * (v - v0) + ICE_HP_FREEZING_CHANGE * (w - w0))
                 / area
                 - thermal.at(t).contraction;
-            let strain = change / r;
+            // Past that room opens over the water, and the body shrinks no more.
+            let least = relaxed - weight(t) / stiffness;
+            let strain = (change / r).max(least);
+            let room = change / r < least;
             let layer = deepest.min(thermal.at(t).elastic.min(within(ice, r)).max(1e3));
-            let (tension, compression) = material.breaking(material.density * gravity * layer);
+            let (tension, friction) = material.breaking(material.density * gravity * layer);
+            // Ice gives way to a push once it is crushed, and its broken blocks can slide.
+            let compression = friction + if ice > 0.0 { ICE_COMPRESSION } else { 0.0 };
             let recorded = t >= start;
             let stretch = strain - relaxed - tension / stiffness;
             if stretch > 0.0 {
@@ -271,7 +292,8 @@ impl LidStrain {
                 out.times.push(t);
                 out.extension.push(extension);
                 out.shortening.push(shortening);
-                out.radius_change.push(change);
+                out.radius_change.push(strain * r);
+                out.pushed.push(room || squeeze > 0.0);
             }
         }
         out
@@ -485,6 +507,35 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0].start_gyr <= w[1].start_gyr + 1e-12)
         );
+    }
+
+    /// F501. Mimas and Miranda have both melted by their tides and frozen again, in whole or in part. Their
+    /// oceans lose all pressure before the lids give way, so nothing thrusts, nothing tears, and no lane
+    /// opens on Mimas, whose lid still stands over empty room. Ganymede's is large enough to be borne by
+    /// its ocean through its episode, and keeps its lanes.
+    #[test]
+    fn small_moons_that_melted_and_froze_again_show_no_rift() {
+        for (name, now) in [("Mimas", true), ("Miranda", false), ("Ganymede", false)] {
+            let (g, _) = crate::presets::preset(name).unwrap().to_graph();
+            let strain = LidStrain::from_graph(&g, &ThermalHistory::from_graph(&g));
+            let last = |v: &[f64]| v.last().copied().unwrap_or(0.0);
+            let (stretched, crushed) = (last(&strain.extension), last(&strain.shortening));
+            let pushed = strain.pushed.iter().filter(|&&p| p).count();
+            let lanes = g.f64("tectonics.ice_resurfaced_fraction");
+            println!(
+                "{name}: stretched {:.3}% and crushed {:.3}% since its record began, pushed as hard as it can be in {pushed} of {} times, {:.1}% under lanes",
+                100.0 * stretched,
+                100.0 * crushed,
+                strain.pushed.len(),
+                100.0 * lanes
+            );
+            assert!(stretched < 1e-4 && crushed < 1e-4, "{name}");
+            assert_eq!(strain.pushed.last(), Some(&now), "{name}");
+            match name {
+                "Ganymede" => assert!((0.5..0.8).contains(&lanes) && pushed == 0, "{lanes}"),
+                _ => assert!(lanes < 0.01 && pushed > 0, "{name}: {lanes}"),
+            }
+        }
     }
 
     /// A shell melted a little and refrozen to where it was breaks nothing; one melted

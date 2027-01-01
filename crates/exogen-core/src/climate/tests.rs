@@ -3953,6 +3953,28 @@ fn print_locked_frost() {
     }
 }
 
+/// The balance's solver adds up in one order, whatever the number of threads (ADR 0004). Until M135 it
+/// added as the threads happened to share the work, and one program could give a world two climates that
+/// differed in their last digits.
+#[test]
+fn threads_do_not_change_the_balance() {
+    let grid = CubeSphere::new(128);
+    let (n, links) = (grid.cell_count(), links(grid));
+    let over = |k: usize, by: f64| (by * grid.center(grid.cell(k))[0]).sin();
+    let slope: Vec<f64> = (0..n).map(|k| 1e-4 * (2.0 + over(k, 7.0))).collect();
+    let uneven: Vec<f64> = (0..n).map(|k| 1e-2 * (over(k, 3.0) + 0.1 / 3.0)).collect();
+    let run = |threads| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+        let solve = || conjugate_gradients(&slope, &links, 0.6, &uneven);
+        pool.unwrap().install(solve)
+    };
+    let one = run(1);
+    assert!(one.iter().any(|x| x.abs() > 1.0));
+    for threads in [3, 5, 8] {
+        assert!(run(threads) == one, "{threads} threads");
+    }
+}
+
 /// Prints the transport's local response, D sum(w) / area, W/m²/K, against the
 /// radiation's slope, at the equator and the pole of each body.
 #[test]

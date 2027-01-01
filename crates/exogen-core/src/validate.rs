@@ -568,9 +568,9 @@ pub fn reference_checks() -> Vec<Check> {
         ),
         range(
             "Enceladus",
-            "tectonics.polar_thinning",
-            0.5,
-            0.8,
+            "tectonics.shell_thinning",
+            0.45,
+            0.85,
             "a shell a few kilometres thick under the south pole against twenty elsewhere",
         ),
         range(

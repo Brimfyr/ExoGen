@@ -103,6 +103,56 @@ impl PaddedField {
     }
 }
 
+/// A coarse field read between its cells by a quadratic B-spline, whose value and slope pass smoothly
+/// from cell to cell, so that a finer grid shows none of them.
+#[derive(Clone, Debug)]
+pub struct SmoothField {
+    grid: CubeSphere,
+    values: PaddedField,
+}
+
+impl SmoothField {
+    /// It is first laid on cells a quarter as wide. A spline blurs over its own cells, and those of two
+    /// faces lie askew to one another where the faces meet, so that the wide ones would show an edge.
+    pub fn new(grid: CubeSphere, values: &[f32]) -> Self {
+        let wide = PaddedField::cubic(&grid, values);
+        let fine = CubeSphere::new(4 * grid.face_size());
+        let laid: Vec<f32> = (0..fine.cell_count())
+            .map(|k| {
+                let d = fine.center(fine.cell(k));
+                cubic(&grid, 1, &|face, i, j| wide.get(face, i, j), d) as f32
+            })
+            .collect();
+        Self {
+            grid: fine,
+            values: PaddedField::cubic(&fine, &laid),
+        }
+    }
+
+    /// The field in a direction.
+    pub fn at(&self, d: [f64; 3]) -> f64 {
+        let (c, x, y) = self.grid.locate(d);
+        let part = |x: f64| -> (i64, [f64; 3]) {
+            let i = x.floor().clamp(0.0, self.values.f as f64 - 1.0);
+            let t = x - i - 0.5;
+            let near = 0.75 - t * t;
+            (
+                i as i64,
+                [0.5 * (0.5 - t).powi(2), near, 0.5 * (0.5 + t).powi(2)],
+            )
+        };
+        let ((i, across), (j, down)) = (part(x), part(y));
+        let mut sum = 0.0;
+        for (n, down) in down.iter().enumerate() {
+            for (m, across) in across.iter().enumerate() {
+                let v = self.values.get(c.face, i + m as i64 - 1, j + n as i64 - 1);
+                sum += down * across * v as f64;
+            }
+        }
+        sum
+    }
+}
+
 /// The ring `PaddedField::new` gives each face, but for its corners, worked out once for a grid
 /// so that many fields can take theirs quickly.
 pub(crate) struct Ring {
@@ -419,6 +469,44 @@ pub fn test_field(d: [f64; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A coarse field read smoothly: an even one stays even, a broad one keeps its shape but for what a
+    /// cell's width blurs, and from one cell or face to the next neither its value nor its slope jumps.
+    #[test]
+    fn a_coarse_field_reads_without_showing_its_cells() {
+        let grid = CubeSphere::new(16);
+        let n = grid.cell_count();
+        let even = SmoothField::new(grid, &vec![0.7; n]);
+        let broad = |d: [f64; 3]| 1.0 + 0.4 * (1.5 * d[2] * d[2] - 0.5) + 0.2 * d[0] * d[1];
+        let values: Vec<f32> = (0..n)
+            .map(|k| broad(grid.center(grid.cell(k))) as f32)
+            .collect();
+        let read = SmoothField::new(grid, &values);
+        let (mut off, mut jump) = (0.0f64, 0.0f64);
+        // Along circles that cross every kind of edge and pass by the corners.
+        for tilt in [0.0, 0.3, 0.61, 1.0, std::f64::consts::FRAC_PI_2] {
+            let at = |a: f64| {
+                let (y, z) = (a.sin() * f64::cos(tilt), a.sin() * f64::sin(tilt));
+                [a.cos(), y, z]
+            };
+            let step = 0.002;
+            let along: Vec<f64> = (0..3142).map(|k| read.at(at(k as f64 * step))).collect();
+            for (k, v) in along.iter().enumerate() {
+                let d = at(k as f64 * step);
+                assert!((even.at(d) - 0.7).abs() < 1e-6);
+                off = off.max((v - broad(d)).abs());
+            }
+            for w in along.windows(3) {
+                jump = jump.max((w[0] - 2.0 * w[1] + w[2]).abs());
+            }
+        }
+        println!("off by {off:.4} at most, and it jumps by {jump:.1e} at most");
+        assert!(off < 0.01, "{off}");
+        // Over so short a step a jump in the value shows whole here, and one in the slope as so much of
+        // it. Read straight between the cells the slope would jump by a tenth, which is 2.4e-4. Read by
+        // a spline over the wide cells alone the value jumps by 1e-3 where two faces meet.
+        assert!(jump < 1e-4, "{jump}");
+    }
 
     /// A ring worked out once gives every field what a padded field finds for itself.
     #[test]

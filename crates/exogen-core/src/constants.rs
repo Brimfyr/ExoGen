@@ -4415,22 +4415,18 @@ pub const FABRIC_WIDTH_MIN: f64 = 500.0;
 pub const FABRIC_UNRENEWED: f64 = 0.05;
 pub const FABRIC_WINDOW_SLICES: usize = 8;
 pub const FABRIC_STEP_CELLS: f64 = 4.0;
-/// Focused heating (F43): a shell over an ocean thins under one pole where the tidal
-/// dissipation concentrates, by up to this share of its thickness, in proportion to the
-/// tidal flux over this flux, W/m², rising with the shell's thickness over the radius
-/// over this ratio (a thin shell like Europa's cracks everywhere instead); the thinning
-/// tapers to nothing this far from the pole; the terrain within the inner half of the
-/// taper is active once the thinning passes this share: renewed on this timescale, Gyr,
-/// and lying this share of its isostatic depression low (Enceladus's south polar terrain
-/// lies about a kilometre low over a shell a few kilometres thick under a mean of
-/// twenty); its folds between the cracks, m and m; the margin ridge where the spreading
-/// terrain meets the old, m and m; and the wobble of the thinning's edge round the pole
-/// as a share of its radius, by a field from two cycles round the pole down to sixteen
-/// (F198).
-pub const POLAR_THINNING_MAX: f64 = 0.8;
-pub const POLAR_FOCUS_FLUX: f64 = 0.02;
-pub const POLAR_FOCUS_SHELL_RATIO: f64 = 0.03;
-pub const POLAR_TERRAIN_RADIUS_DEG: f64 = 70.0;
+/// F502: a break open to the ocean does all it can for the ground about it once this share of the
+/// mean shell is gone there (stated; Enceladus's south pole keeps some 5 km of 21 to 25).
+pub const VENT_FULL: f64 = 0.5;
+/// How far from its centre half of a thinning is gone where it is stated and the shell's own solution
+/// has no zone, degrees.
+pub const ZONE_STATED_DEG: f64 = 35.0;
+/// The terrain over a zone of thin shell is active where its taper stands over this share: renewed
+/// on this timescale, Gyr, and lying this share of its isostatic depression low (Enceladus's south
+/// polar terrain lies about a kilometre low over a shell a few kilometres thick under a mean of
+/// twenty); its folds between the cracks, m and m; the margin ridge where the spreading terrain
+/// meets the old, m and m; and the wobble of the zone's edge as a share of its reach, by a field from
+/// two cycles round it down to sixteen (F198).
 pub const POLAR_ACTIVE_PROFILE: f64 = 0.5;
 /// The renewed terrain is the thinned shell's core, the taper above this, and the ground
 /// round the fissures that opened in the thinned zone: within this distance, m, of them
@@ -4444,14 +4440,6 @@ pub const POLAR_SPREAD_WIDTH: f64 = 30e3;
 pub const POLAR_OUTER_PROFILE: f64 = 0.5;
 pub const POLAR_FOLD_TAPER: f64 = 10e3;
 pub const CRACK_STOP_PROFILE: f64 = 0.3;
-/// The ocean reaches the surface through the thinned shell (audit S5): the water a crack
-/// from the ocean holds stands below the surface by the shell's thickness there times one
-/// less the ice's density over the water's, and the tides open cracks from above to the
-/// depth their stress at the thinned shell bears against the ice's weight (Crawford and
-/// Stevenson 1988); where the second reaches the first, ocean water erupts. The focusing's
-/// episodes and the plumes begin there, the plumes' fallout growing over this much more of
-/// the reach (a stated width).
-pub const CRACK_REACH_WIDTH: f64 = 0.5;
 /// The focusing comes and goes (F53; O'Neill and Nimmo 2010: overturns every 0.1 to 1
 /// Gyr, each active about 10 Myr): episodes recur every this many conductive times of
 /// the shell, d² / κ (a fit in their range, so that Enceladus's come about 0.5 Gyr apart
@@ -4904,6 +4892,11 @@ pub const THERMAL_SAMPLES_MAX: usize = 2048;
 /// The thermal-orbital history of an icy moon (F138). Its step, Gyr: fine enough for the
 /// shell to follow the melting a resonance drives and the eccentricity its decay after.
 pub const ORBITAL_STEP_GYR: f64 = 0.0005;
+/// F498 (numerical). The most a shell may thicken or thin within a stretch of its history, as a share of
+/// itself, and the shortest a stretch may be, as a share of a step. Mimas's thins from 73 to 3 km within
+/// ten million years, and in whole steps half of the heat that melted it came from nothing.
+pub const ORBITAL_SHELL_CHANGE: f64 = 0.01;
+pub const ORBITAL_LEAST_STRETCH: f64 = 1e-5;
 /// The latent heat of fusion of water ice, J/kg.
 pub const ICE_LATENT_HEAT: f64 = 3.34e5;
 /// The thinnest shell the history keeps, m.
@@ -4991,18 +4984,20 @@ pub const FACULA_BRINE_DEPTH: f64 = 3e3;
 pub const FACULA_FLOOR_SHARE: f64 = 0.35;
 pub const FACULA_PATCH_SCALE: f64 = 4e3;
 pub const FACULA_FADE_GYR: f64 = 0.15;
-/// Plume fallout (F47): the fresh ice a polar plume lays down at its pole, m/Gyr, when
-/// the tidal flux focuses fully (Enceladus about 0.1 mm/yr near the stripes), falling
-/// off over this angle, deg, to this share of it far away; the depth that buries a lag or
-/// a salt, m; and the rate that keeps a full frost cover, m/Gyr.
-pub const PLUME_FALLOUT_RATE: f64 = 1e5;
-pub const PLUME_FALLOUT_ANGLE_DEG: f64 = 25.0;
+/// Plume fallout (F47, F503): the ice that plumes lay on the ground from a break that does all it
+/// can, kg/s, and the speed of their grains, m/s, of which the share exp(-v² / this²) leaves faster
+/// than v (Hedman et al. 2009: 80 to 160 m/s for grains a micrometre across). Between them they lay
+/// 0.1 mm a year about Enceladus's stripes (Kempf et al. 2010), e times less every 25 degrees and a
+/// hundredth of it far away. That is some four times the grains its plume is seen to bring up.
+pub const PLUME_OUTPUT: f64 = 205.0;
+pub const PLUME_GRAIN_SPEED: f64 = 111.0;
 /// The fallout mantles the ground (F74): the deposit creeps down the slopes of what it
 /// covers, filling hollows and thinning on crests, and evens the ground out over this many
 /// times its thickness (a stated choice), burying relief smaller than the deposit and
 /// rounding what stands larger by no more than it.
 pub const MANTLE_SPREAD: f64 = 2.0;
-pub const PLUME_FALLOUT_FAR: f64 = 0.01;
+/// The depth of fallout that buries a lag or a salt, m, and the rate that keeps a full frost cover,
+/// m/Gyr (F47).
 pub const PLUME_BURIAL_DEPTH: f64 = 1e-3;
 pub const PLUME_FROST_RATE: f64 = 1e3;
 /// The fissures under a plume are widened and deepened by the venting: troughs this deep,
@@ -5444,3 +5439,94 @@ pub const ROCK_HOLD_RADIUS_FRACTION: f64 = std::f64::consts::FRAC_PI_2;
 
 pub const LOOP_FACE_SIZE: [u32; 3] = [128, 256, 512];
 pub const FINISHING_FACE_SIZE: [u32; 3] = [512, 1024, 2048];
+
+/// F500: how much a shell's thickness and its strength differ from place to place of themselves, a
+/// share of the whole (a stated choice; Kang and Flierl 2020 start from 2.5 per cent). It decides
+/// which of two like places breaks first, and nothing else.
+pub const SHELL_UNEVEN: f64 = 0.025;
+
+/// F500: a shell is stepped through its history by this share of the time it takes to answer.
+pub const SHAPE_STEP: f64 = 0.15;
+
+/// F500: what a shell's thickness may change by in a step, a share, before the steps grow shorter,
+/// and how many moments of its history it is told apart by in each e-fold of time before the present.
+pub const SHAPE_MOVES: f64 = 0.02;
+
+pub const SHAPE_MOMENTS: f64 = 30.0;
+
+/// F500: the thinnest a shell is followed to, m.
+pub const SHELL_LEAST: f64 = 1_000.0;
+
+/// F500: how much colder water freezes for each pascal over it, K (Kang 2022: 7.61e-4 K per dbar).
+pub const OCEAN_MELTING_PER_PASCAL: f64 = 7.61e-8;
+
+/// F500: what an ocean under ice is taken for. How much it swells with warmth near its freezing
+/// point, 1/K, at no pressure and more for each pascal: seawater of 20 g of salt a kg by the UNESCO
+/// equation of state (Fofonoff and Millard 1983), -8e-6 under Enceladus's shell, 5e-5 under
+/// Europa's and 2e-4 under Titan's. Then (Kang 2022) its eddies' share, how fast it mixes upright,
+/// m²/s, and its heat capacity, J/kg/K.
+pub const OCEAN_EXPANSION: (f64, f64) = (-1.2e-5, 2.2e-12);
+
+pub const OCEAN_EDDIES: f64 = 0.25;
+
+pub const OCEAN_DIFFUSIVITY: f64 = 1e-3;
+
+pub const OCEAN_HEAT_CAPACITY: f64 = 4_000.0;
+
+/// F501: the tension cold ice that has cracked before breaks at, Pa (Hemingway et al. 2020: 1 MPa
+/// whole, 0.1 once weakened; a shell billions of years old has cracked before). To part a whole shell
+/// the pull must beat its weight besides.
+pub const ICE_BREAKS: f64 = 1e5;
+
+/// F502: slots open to the ocean, after Kite and Rubin (2016): four of 100 km, 35 km apart, let out
+/// 8 GW through a shell of 35 km on Enceladus, for so much ice sinks into them and is melted back.
+/// That is this much over the ground they cut, W/m², under a weight of this much, m²/s², its gravity
+/// times that thickness; it goes as the weight. It is taken to warm the shell round them, out to
+/// SLOT_REACH, m, as a stated choice.
+pub const SLOT_HEAT: f64 = 0.57;
+
+pub const SLOT_HEAT_WEIGHT: f64 = 0.113 * 35e3;
+
+pub const SLOT_REACH: f64 = 70e3;
+
+/// F502: how wide a slot stands, m, the longest it runs, m, and the least the tide must work its walls,
+/// m, or it freezes (their half-widths of 1 ± 0.5 m; narrower ones freeze shut).
+pub const SLOT_WIDTH: f64 = 2.0;
+
+pub const SLOT_LENGTH: f64 = 130e3;
+
+pub const SLOT_LEAST_WORK: f64 = 0.25;
+
+/// F500: how much of the pattern of the core's tidal heat an ocean leaves at the shell's foot, a share
+/// (a stated choice between none, for an ocean that stirs it all, and all of it; Choblet et al. 2017
+/// have Enceladus's rise in narrow plumes, the strongest at the poles).
+pub const CORE_SHOWS: f64 = 0.5;
+
+/// F501: how hard the cold half of a shell may be pushed together before it gives way, Pa: the
+/// strength of whole ice under no other load (Rudolph et al. 2026, 40 MPa). On bodies under some
+/// 300 km in radius an ocean loses all its pressure first.
+pub const ICE_COMPRESSION: f64 = 4e7;
+
+/// F505: the density of ice by its temperature T, K, in kg/m³: a + b T + c T² (Carnahan et al. 2021,
+/// equation 4 of their supplement, after Feistel and Wagner 2006, whose own equation it meets within
+/// 0.2 from 30 K to melting).
+pub const ICE_DENSITY_BY_COLD: (f64, f64, f64) = (932.7, 3.977e-2, -3.621e-4);
+
+/// F505: the warmest ice that holds its dirt through a body's age, K: a crust of rock and ice over clean
+/// ice overturns only where it is warmer than some 150 K (Rubin, Desch and Neveu 2014).
+pub const ICE_HOLDS_DIRT: f64 = 150.0;
+
+/// F505: how much the density of such ice differs from place to place, rms, a share of it, and the
+/// degree of the pattern that carries most of that. Both are set on Titan's heights (Corlies et al.
+/// 2017), whose degrees 2 to 15 come to 200 m rms without their zonal parts: 82 m in degrees 2 and 3,
+/// 150 in 4 to 7 and 103 in 8 to 15, and 67 more in 16 to 24, where its craters and dunes add their
+/// own. So much density is one part in three hundred more rock by volume.
+pub const ICE_UNEVEN: f64 = 0.006;
+pub const UNEVEN_DEGREE: f64 = 4.0;
+
+/// F505: the finest degree of it drawn. Finer ones carry a fifth of the rest, and a lid holds most of them
+/// up.
+pub const UNEVEN_FINEST: usize = 64;
+
+/// How many shells' shapes are kept at hand (F500).
+pub const SHAPES_KEPT: usize = 32;

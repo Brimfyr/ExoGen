@@ -44,7 +44,7 @@ filter = '''
     | test(=stages::caps::tests::a_working_liquid_s_ice_stands_where_its_own_ground_keeps_it_frozen)
     | test(=stages::ice_shell::tests::lanes_come_in_by_degrees_as_the_lid_thins_against_the_body)
     | test(=sweeps::tests::a_shell_renews_itself_by_degrees_between_europa_and_ganymede)
-    | test(=sweeps::tests::plumes_begin_where_the_ocean_reaches_the_surface)
+    | test(=sweeps::tests::plumes_begin_where_a_break_stays_open)
     | test(=stages::tests::mars_s_water_gathers_at_both_its_poles)
     | test(=sweeps::tests::a_lid_turns_episodic_by_degrees)
 '''

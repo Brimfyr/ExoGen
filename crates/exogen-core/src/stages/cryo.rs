@@ -27,32 +27,65 @@ use crate::params::ParamGraph;
 use crate::rng::Rng;
 use crate::units::*;
 
-pub const VERSION: u64 = 5;
+pub const VERSION: u64 = 6;
 
-/// A polar plume's fallout of fresh ice.
-pub struct Fallout {
-    pole: [f64; 3],
-    /// The rate at the pole, m/Gyr.
-    rate: f64,
+/// How a plume's ice comes down over a body, by the angle from its vent (F503): a grain that leaves at
+/// a speed v lands some v² / g away, and the share exp(-v² / PLUME_GRAIN_SPEED²) of them leaves faster.
+/// Those that outrun the body come down anywhere.
+#[derive(Clone, Copy, Debug)]
+pub struct Fall {
+    /// The angle over which it lessens by e, rad.
     angle: f64,
+    /// What comes down far away of what does at the vent.
+    far: f64,
 }
 
-/// The share of the body a plume's fallout keeps under frost (F47, F52): the frost cover
-/// at each distance from the pole, integrated over the sphere.
-pub fn mean_frost_share(rate_pole: f64) -> f64 {
-    if rate_pole <= 0.0 {
-        return 0.0;
+impl Fall {
+    /// On a body of this gravity, m/s², and radius, m.
+    pub fn over(gravity: f64, radius: f64) -> Self {
+        let angle = PLUME_GRAIN_SPEED.powi(2) / (gravity * radius).max(1e-9);
+        Self {
+            angle,
+            far: (-2.0 / angle).exp(),
+        }
     }
-    let angle = PLUME_FALLOUT_ANGLE_DEG.to_radians();
-    let n = 360;
-    let mut sum = 0.0;
-    for k in 0..n {
-        let theta = (k as f64 + 0.5) / n as f64 * std::f64::consts::PI;
-        let rate =
-            rate_pole * (PLUME_FALLOUT_FAR + (1.0 - PLUME_FALLOUT_FAR) * (-theta / angle).exp());
-        sum += (1.0 - (-rate / PLUME_FROST_RATE).exp()) * theta.sin();
+
+    /// What comes down at an angle from the vent, rad, of what does at it.
+    pub fn at(&self, angle: f64) -> f64 {
+        self.far + (1.0 - self.far) * (-angle / self.angle).exp()
     }
-    0.5 * sum * std::f64::consts::PI / n as f64
+
+    /// The mean over the body of what `of` makes of that, in steps that widen with the distance, for
+    /// all of it may come down close to the vent.
+    fn mean(&self, of: impl Fn(f64) -> f64) -> f64 {
+        let steps = 360;
+        let long = (1.0 + std::f64::consts::PI / self.angle).ln();
+        let sum: f64 = (0..steps)
+            .map(|k| {
+                let theta = self.angle * (long * (k as f64 + 0.5) / steps as f64).exp_m1();
+                of(self.at(theta)) * theta.sin() * (self.angle + theta)
+            })
+            .sum();
+        0.5 * sum * long / steps as f64
+    }
+
+    /// The rate at its vent, m/Gyr, at which `output` kg/s come down on a body of this radius, m.
+    pub fn rate(&self, output: f64, radius: f64) -> f64 {
+        let area = 4.0 * std::f64::consts::PI * radius * radius * self.mean(|share| share);
+        output * SECONDS_PER_GYR / (DENSITY_CRUST_ICE * area)
+    }
+
+    /// The share of the body that a fall of `rate` m/Gyr at its vent keeps under frost (F47, F52).
+    pub fn frosts(&self, rate: f64) -> f64 {
+        self.mean(|share| 1.0 - (-rate * share / PLUME_FROST_RATE).exp())
+    }
+}
+
+/// The plumes' fallout of fresh ice.
+pub struct Fallout {
+    /// Where each zone vents, with its rate there, m/Gyr.
+    vents: Vec<([f64; 3], f64)>,
+    fall: Fall,
 }
 
 impl Fallout {
@@ -61,18 +94,23 @@ impl Fallout {
         if rate <= 0.0 {
             return None;
         }
-        let pole = crate::stages::ice::ShellMap::new(graph).pole?;
-        Some(Self {
-            pole,
-            rate,
-            angle: PLUME_FALLOUT_ANGLE_DEG.to_radians(),
+        let shell = crate::stages::ice::ShellMap::new(graph);
+        // Each vents as much as the shell over it is thinner, the thinnest at the body's rate.
+        let of = |zone: &crate::stages::ice::ShellMap| {
+            let share = (zone.thinning() / shell.thinning()).min(1.0);
+            zone.center().map(|center| (center, rate * share))
+        };
+        let vents: Vec<_> = shell.each().iter().filter_map(of).collect();
+        (!vents.is_empty()).then(|| Self {
+            vents,
+            fall: Fall::over(graph.f64("body.gravity"), graph.f64("body.radius")),
         })
     }
 
     /// The fallout rate at a direction, m/Gyr.
     pub fn rate_at(&self, d: [f64; 3]) -> f64 {
-        let x = angle_between(self.pole, d) / self.angle;
-        self.rate * (PLUME_FALLOUT_FAR + (1.0 - PLUME_FALLOUT_FAR) * (-x).exp())
+        let of = |&(vent, rate): &([f64; 3], f64)| rate * self.fall.at(angle_between(vent, d));
+        self.vents.iter().map(of).sum()
     }
 
     /// How long the fallout takes to bury a lag or a salt at a direction, Gyr.
@@ -85,11 +123,6 @@ impl Fallout {
         // A soft saturation: the fallout wins against the lag and the gardening by
         // degrees, so the far side keeps some of its own contrast under a thinner frost.
         1.0 - (-self.rate_at(d) / PLUME_FROST_RATE).exp()
-    }
-
-    /// How much a fissure at a direction is one of the plume's warm vents, 0 to 1.
-    pub fn vent_weight(&self, d: [f64; 3]) -> f64 {
-        (-angle_between(self.pole, d) / self.angle).exp()
     }
 }
 
@@ -160,9 +193,9 @@ pub fn mantle(layers: &mut LayerSet, body_radius: f64, cover: &[f32]) {
 pub struct LooseCover {
     /// Each plume's pole in the present frame, and when it ran, Gyr.
     plumes: Vec<([f64; 3], f64, f64)>,
-    /// The rate at a plume's pole, m/Gyr.
+    /// The rate at a plume's pole, m/Gyr, and how it comes down about it.
     rate: f64,
-    angle: f64,
+    fall: Fall,
     /// The depth a crack stays open to, m: what it can drain.
     crack_depth: f64,
 }
@@ -180,30 +213,39 @@ impl LooseCover {
             return None;
         }
         let shell = crate::stages::ice::ShellMap::new(graph);
-        let pole = shell.pole?;
+        shell.center()?;
         let mut plumes: Vec<([f64; 3], f64, f64)> = episodes
             .iter()
             .filter(|e| e.start < present)
             .map(|e| (e.center, e.start, e.end.min(present)))
             .collect();
         let start = (graph.f64("body.age") - FOCUSING_EPISODE_DURATION_GYR).max(0.0);
-        if shell.has_active_terrain() && present > start {
-            plumes.push((pole, start, present));
+        if present > start {
+            let vents = shell
+                .each()
+                .into_iter()
+                .filter(|zone| zone.has_active_terrain());
+            plumes.extend(vents.filter_map(|zone| Some((zone.center()?, start, present))));
         }
         // A crack stays open down to where the weight of the ice matches the tension
         // that opened it.
         let crack_depth =
             ICE_CRACK_STRESS / (DENSITY_CRUST_ICE * graph.f64("body.gravity").max(1e-6));
-        Some(Self::of_plumes(plumes, rate, crack_depth))
+        let fall = Fall::over(graph.f64("body.gravity"), graph.f64("body.radius"));
+        Some(Self::of_plumes(plumes, (rate, fall), crack_depth))
     }
 
     /// The cover of given plumes: each one's pole and the times it ran between, Gyr, all
-    /// at one rate at the pole, m/Gyr; and the depth a crack can drain, m.
-    pub fn of_plumes(plumes: Vec<([f64; 3], f64, f64)>, rate: f64, crack_depth: f64) -> Self {
+    /// at one rate at the pole, m/Gyr, and with one fall; and the depth a crack can drain, m.
+    pub fn of_plumes(
+        plumes: Vec<([f64; 3], f64, f64)>,
+        (rate, fall): (f64, Fall),
+        crack_depth: f64,
+    ) -> Self {
         Self {
             plumes,
             rate,
-            angle: PLUME_FALLOUT_ANGLE_DEG.to_radians(),
+            fall,
             crack_depth,
         }
     }
@@ -242,8 +284,7 @@ impl LooseCover {
                 if span <= 0.0 {
                     return 0.0;
                 }
-                let x = angle_between(pole, d) / self.angle;
-                self.rate * (PLUME_FALLOUT_FAR + (1.0 - PLUME_FALLOUT_FAR) * (-x).exp()) * span
+                self.rate * self.fall.at(angle_between(pole, d)) * span
             })
             .sum()
     }
@@ -1049,9 +1090,8 @@ mod tests {
     #[test]
     fn fallout_falls_off_from_the_pole_and_buries_quickly() {
         let f = Fallout {
-            pole: [0.0, 0.0, -1.0],
-            rate: 1e5,
-            angle: 25f64.to_radians(),
+            vents: vec![([0.0, 0.0, -1.0], 1e5)],
+            fall: Fall::over(0.113, 252.1e3),
         };
         assert!((f.rate_at([0.0, 0.0, -1.0]) - 1e5).abs() < 1.0);
         let equator = f.rate_at([1.0, 0.0, 0.0]);
@@ -1064,6 +1104,42 @@ mod tests {
         assert!(far > 0.5 && far < 0.75, "{far}");
     }
 
+    /// F503. One speed of its grains gives a plume's fall on any body. On Enceladus it lays 0.1 mm a year
+    /// at its vents, e times less every 25 degrees and a hundredth far away. As much ice on Europa,
+    /// from which no grain gets away, stays within some 50 km of its vent.
+    #[test]
+    fn a_plume_s_ice_comes_down_as_far_as_its_grains_fly() {
+        let shown = |name: &str, gravity: f64, radius: f64| {
+            let fall = Fall::over(gravity, radius);
+            let rate = fall.rate(PLUME_OUTPUT, radius);
+            // What comes down in all, summed in a million even steps.
+            let n = 1_000_000;
+            let step = std::f64::consts::PI / n as f64;
+            let all: f64 = (0..n)
+                .map(|k| (k as f64 + 0.5) * step)
+                .map(|theta| fall.at(theta) * theta.sin() * step)
+                .sum();
+            let ice = rate * all * std::f64::consts::TAU * radius * radius * DENSITY_CRUST_ICE;
+            let output = ice / SECONDS_PER_GYR;
+            println!(
+                "{name}: {rate:.2e} m/Gyr at the vent, e times less every {:.2} degrees or {:.0} km, {:.1e} of it far away; {output:.1} kg/s in all, {:.3} of the body under frost",
+                fall.angle.to_degrees(),
+                fall.angle * radius / 1e3,
+                fall.far,
+                fall.frosts(rate)
+            );
+            assert!((output / PLUME_OUTPUT - 1.0).abs() < 0.01, "{output}");
+            (fall, rate)
+        };
+        let (fall, rate) = shown("Enceladus", 0.113, 252.1e3);
+        assert!((rate / 1e5 - 1.0).abs() < 0.05, "{rate}");
+        assert!((fall.angle.to_degrees() - 25.0).abs() < 1.0 && (fall.far - 0.01).abs() < 1e-3);
+        let (fall, rate) = shown("Europa", 1.314, 1560.8e3);
+        assert!(rate * fall.at(50e3 / 1560.8e3) < 0.01 * rate && fall.far < 1e-100);
+        assert!(fall.frosts(rate) < 0.01);
+        shown("Mimas", 0.0637, 198.2e3);
+    }
+
     /// The loose cover is the fallout of every plume that has run (F64): the present
     /// episode's at the present pole at least, the far share of every episode's far
     /// from the poles, and nothing on a surface that has only just formed.
@@ -1074,14 +1150,14 @@ mod tests {
         let episodes = crate::stages::ice::focusing_episodes(&g, &shell);
         let present = g.f64("body.age");
         let cover = LooseCover::new(&g, &episodes, present).unwrap();
-        let pole = shell.pole.unwrap();
+        let pole = shell.center().unwrap();
         let rate = g.f64("volcanism.plume_fallout_rate");
         let one = rate * FOCUSING_EPISODE_DURATION_GYR;
         let at_pole = cover.thickness_between(pole, 0.0, present);
         assert!(at_pole >= 0.999 * one, "{at_pole} against {one}");
         assert_eq!(cover.thickness_between(pole, present, present), 0.0);
         // The least any old surface carries: the far share of every plume.
-        let floor = PLUME_FALLOUT_FAR * one * (episodes.len() + 1) as f64;
+        let floor = cover.fall.far * one * (episodes.len() + 1) as f64;
         let mut least = f64::INFINITY;
         let mut most: f64 = 0.0;
         for k in 0..2000u64 {

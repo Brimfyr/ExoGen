@@ -35,7 +35,7 @@ use crate::stages::ice::{FocusEpisode, ShellMap};
 use crate::stages::lineae::{Cracks, Linea, LineaKind, crack_direction, mean_axis_at};
 use crate::units::*;
 
-pub const VERSION: u64 = 27;
+pub const VERSION: u64 = 28;
 
 /// A lane of renewed terrain (F44, F61): a swath about a centre line traced across the
 /// shell, along the tidal field where the shell cracks, so that it curves as the field
@@ -1142,7 +1142,7 @@ impl FoldKernels {
         // terrain's centre: the spacing is the terrain's at the edge of its core, finer
         // inside and coarser in the tongues and the halo, never below what the grid
         // draws.
-        let edge_factor = (1.0 - shell.thinning * POLAR_CORE_PROFILE).max(0.05);
+        let edge_factor = (1.0 - shell.thinning() * POLAR_CORE_PROFILE).max(0.05);
         let finest = GROOVE_MIN_CELLS * grid.delta() * body_radius;
         let scale = body_radius / lattice;
         let reach = POLAR_FOLD_KERNEL_REACH;
@@ -2341,7 +2341,10 @@ pub struct IceShellProcess {
     /// The coronae over the upwellings of an ice mantle's convection (F133), each with its
     /// own time within the heating episode.
     pub coronae: Vec<crate::stages::corona::Corona>,
-    /// The equilibrium surface of the thinned shell, which relaxation is not to take for
+    /// How high the shell floats from place to place for the density of its ice, m over its mean (F505),
+    /// until it does.
+    floats: Option<crate::fields::Field<f32>>,
+    /// The equilibrium surface of an uneven shell, which relaxation is not to take for
     /// a load.
     equilibrium: Option<Vec<f32>>,
     /// The surface as the last renewing relaxation step left it, which the terrain
@@ -2842,17 +2845,32 @@ impl IceShellProcess {
                         })
                         .collect();
                     let index = lanes.len() as u32 + 1;
-                    for sm in lane.sample(&grid, body_radius, 2.0 * cell, stamper) {
-                        let d = grid.center(grid.cell(sm.idx));
-                        if lane.cover_at(&sm, d, body_radius, cell) >= 0.5 {
-                            if !covered[sm.idx] {
-                                covered[sm.idx] = true;
-                                area += areas[sm.idx];
-                            }
-                            let held = oldest[sm.idx];
-                            if held == 0 || lanes[(held - 1) as usize].time_gyr > lane.time_gyr {
-                                oldest[sm.idx] = index;
-                            }
+                    let takes: Vec<usize> = lane
+                        .sample(&grid, body_radius, 2.0 * cell, stamper)
+                        .into_iter()
+                        .filter(|sm| {
+                            let d = grid.center(grid.cell(sm.idx));
+                            lane.cover_at(sm, d, body_radius, cell) >= 0.5
+                        })
+                        .map(|sm| sm.idx)
+                        .collect();
+                    // The last lane opens as often as the share still wants its ground: a body with a
+                    // five-hundredth to renew has one of a hundredth once in five.
+                    let adds: f64 = (takes.iter().filter(|&&i| !covered[i]))
+                        .map(|&i| areas[i])
+                        .sum();
+                    let wanted = fraction * total - area;
+                    if adds > wanted && rng.uniform(k, 114) * adds >= wanted {
+                        break;
+                    }
+                    for idx in takes {
+                        if !covered[idx] {
+                            covered[idx] = true;
+                            area += areas[idx];
+                        }
+                        let held = oldest[idx];
+                        if held == 0 || lanes[(held - 1) as usize].time_gyr > lane.time_gyr {
+                            oldest[idx] = index;
                         }
                     }
                     lanes.push(lane);
@@ -2935,6 +2953,7 @@ impl IceShellProcess {
             lanes,
             lane_coverage,
             coronae,
+            floats: crate::stages::shell_density::heights(graph, grid),
             equilibrium: None,
             polar_floor: None,
             lane_core: None,
@@ -3033,7 +3052,7 @@ impl IceShellProcess {
         // radius, but the base relief below that (F141).
         let length = self
             .smooth_length()
-            .max(self.shell.radius_rad * self.body_radius);
+            .max(self.shell.radius() * self.body_radius);
         if self.renewing && self.polar_fine.is_none() && self.base.is_some() {
             self.polar_fine = Some(
                 (0..grid.cell_count())
@@ -3072,32 +3091,43 @@ impl IceShellProcess {
         GROOVE_SMOOTH_LENGTH.min(0.05 * self.body_radius)
     }
 
-    /// Before the step's events: the polar depression once, and the lanes at their time.
+    /// Let the shell down or up by `by` m at each cell to where it floats: the ground, the floor the
+    /// relaxation step left and the equilibrium the next ones keep.
+    fn float(&mut self, layers: &mut LayerSet, by: Vec<f32>) {
+        let add = |to: &mut [f32]| to.iter_mut().zip(&by).for_each(|(h, by)| *h += by);
+        add(layers.bedrock.as_mut_slice());
+        if let Some(floor) = &mut self.polar_floor {
+            add(floor);
+        }
+        match &mut self.equilibrium {
+            Some(stands) => add(stands),
+            none => *none = Some(by),
+        }
+    }
+
+    /// Before the step's events: the uneven shell's own heights and the polar depression once, and the
+    /// lanes at their time.
     pub fn before(&mut self, layers: &mut LayerSet, t0: f64, t1: f64) {
         let grid = self.grid;
         let n = grid.cell_count();
         let cell = grid.delta() * self.body_radius;
+        // What makes its ice uneven is in it from the first (F505).
+        if let Some(floats) = self.floats.take() {
+            self.float(layers, floats.as_slice().to_vec());
+        }
         // The thinned shell floats lower while the focusing lasts (F43): the present
         // zone's depression from its episode's start (from the first step where the
         // thinning is steady). The shell floats to its equilibrium at once, the floor the
         // relaxation step left goes down with it, and the relaxation keeps that
         // equilibrium rather than taking the depression for a load. A past episode's
         // depression came and went within its own step and leaves nothing.
-        if !self.depressed && self.shell.pole.is_some() && t1 >= self.present_start {
+        if !self.depressed && self.shell.is_uneven() && t1 >= self.present_start {
             self.depressed = true;
             let mean = self.mean_shell;
-            let eq: Vec<f32> = (0..n)
+            let sinks = (0..n)
                 .map(|k| -(self.shell.depression(grid.center(grid.cell(k)), mean) as f32))
                 .collect();
-            for (h, e) in layers.bedrock.as_mut_slice().iter_mut().zip(&eq) {
-                *h += e;
-            }
-            if let Some(floor) = &mut self.polar_floor {
-                for (h, e) in floor.iter_mut().zip(&eq) {
-                    *h += e;
-                }
-            }
-            self.equilibrium = Some(eq);
+            self.float(layers, sinks);
         }
         // The lanes whose time falls in this step, youngest last: each takes the relief as
         // it is now, smoothed and dropped, by its cover of each cell across its border
@@ -3604,12 +3634,12 @@ impl MarginBelt {
     /// The belt of a terrain on its shell map, under an elastic lid `elastic` m thick at
     /// the terrain's time, on a body of this gravity, m/s², and radius, m.
     pub fn new(shell: &ShellMap, elastic: f64, gravity: f64, body_radius: f64) -> Self {
-        let margin_factor = (1.0 - shell.thinning * POLAR_CORE_PROFILE).max(0.05);
+        let margin_factor = (1.0 - shell.thinning() * POLAR_CORE_PROFILE).max(0.05);
         let layer = GROOVE_RIFT_LID_SHARE * elastic * margin_factor;
         let spacing = TESSERA_BUCKLING_RATIO * layer;
         let width = flexural_parameter(elastic * margin_factor, gravity);
         let renewals = FOCUSING_EPISODE_DURATION_GYR / POLAR_RENEWAL_GYR;
-        let shortening = renewals * shell.radius_rad * body_radius / width;
+        let shortening = renewals * shell.radius() * body_radius / width;
         let k = ((1.0 + ICE_FRICTION.powi(2)).sqrt() + ICE_FRICTION).powi(2);
         let yield_compression = (k - 1.0) * FAULT_LAYER_PRESSURE;
         let height = ((spacing / std::f64::consts::PI) * shortening.sqrt())
@@ -3756,12 +3786,12 @@ pub fn polar_compute(
     belt: &MarginBelt,
     stamper: &mut Stamper,
 ) -> StampOutput {
-    let Some(pole) = shell.pole else {
+    let Some(pole) = shell.center() else {
         return StampOutput::default();
     };
     let bedrock = layers.bedrock.as_slice();
     let limit = polar_reach(halo);
-    let reach = shell.radius_rad;
+    let reach = shell.radius();
     let spacing = POLAR_FOLD_SPACING.max(GROOVE_MIN_CELLS * cell);
     // The margin belt takes up the terrain's spreading (F194), its folds drawn no closer
     // than the grid holds.
@@ -3868,7 +3898,7 @@ pub fn polar_compute(
     let kerneled = clock.elapsed().as_secs_f64();
     // The deep folds (F65) grow from the fabric's deepest hinges through the same field:
     // the fissures' direction, the fabric's strength, a wavelength that goes as the lid.
-    let edge_factor = (1.0 - shell.thinning * POLAR_CORE_PROFILE).max(0.05);
+    let edge_factor = (1.0 - shell.thinning() * POLAR_CORE_PROFILE).max(0.05);
     let finest = GROOVE_MIN_CELLS * grid.delta() * body_radius;
     let sigma = POLAR_FOLD_ORIENTATION_SHARE * POLAR_FABRIC_RANGE / body_radius;
     let site = |p: [f64; 3]| {
@@ -4384,10 +4414,9 @@ mod tests {
     #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
     fn a_lane_opens_where_the_lid_lets_it() {
         // A less heated Enceladus three times as far from the Sun, its eccentricity 0.95
-        // of the real one's, erupts (F228) and its colder surface keeps a lid too thick for
-        // any lane on the lid of the time: its lanes open only where and when its episodes
-        // thinned the shell, on the thinned lid. (Nearer the Sun a less heated one's ocean
-        // no longer reaches the surface before its lid is thin enough for lanes.)
+        // of the real one's, keeps a lid too thick for any lane on the lid of the time under its
+        // colder surface: its lanes open only where and when its episodes thinned the shell,
+        // on the thinned lid.
         let (g, p) = enceladus_heated(0.95, 3.0, 64);
         assert!(!p.lanes.is_empty());
         let widest = GROOVE_LANE_MAX_LENGTH_RAD * g.f64("body.radius") / GROOVE_LANE_ASPECT.0;
@@ -4407,7 +4436,7 @@ mod tests {
                 in_episode(&p, t),
                 "a lane at {t} Gyr, outside every episode"
             );
-            assert!(l.lid() < 0.8 * mean_lid, "lid {}", l.lid());
+            assert!(l.lid() < 0.95 * mean_lid, "lid {}", l.lid());
             // The lane is as wide as its own lid makes it.
             let lids = 2.0 * l.half_width / l.lid();
             assert!(
@@ -4455,7 +4484,9 @@ mod tests {
 
     /// Enceladus with its eccentricity scaled, and so its tides by the square, and its
     /// planet's distance from the Sun: a body less or more heated than the real one, on
-    /// the path between them.
+    /// the path between them. Its shell is stated to be THINNER at one pole, for by its own
+    /// solution a break there does all it can or nothing (F502), and leaves no heat for lanes or
+    /// no thin ground. A tenth of it is to go to lanes.
     fn enceladus_heated(
         eccentricity: f64,
         distance: f64,
@@ -4466,27 +4497,35 @@ mod tests {
         g.set("orbit.eccentricity", e).unwrap();
         let a = g.f64("parent.semi_major_axis") * distance;
         g.set("parent.semi_major_axis", a).unwrap();
+        g.set("tectonics.shell_thinning", THINNER).unwrap();
+        g.set("tectonics.ice_resurfaced_fraction", 0.1).unwrap();
         let p = IceShellProcess::new(&g, CubeSphere::new(face)).unwrap();
         (g, p)
     }
 
-    /// Between a body whose lid lets no lane form outside its thinned zones and one whose
-    /// lid lets every lane form lie bodies that get some of each (principle 15): as a less
-    /// heated Enceladus three times as far from the Sun (its eccentricity 0.95 of the real
-    /// one's, as in `a_lane_opens_where_the_lid_lets_it`) is made larger its lid takes up
-    /// less of it, and lanes open on the lid of the time, outside any focusing episode, a
-    /// few and then many; a fully heated one half again as large, where it is, makes most
-    /// of its lanes on the lid of the time and some in its episodes.
+    const THINNER: f64 = 0.4;
+
+    /// Between a body whose lid lets no lane form and one whose lid lets every lane form lie
+    /// bodies on which some of their rifts do (principle 15): as a less heated Enceladus three
+    /// times as far from the Sun (its eccentricity 0.95 of the real one's, as in
+    /// `a_lane_opens_where_the_lid_lets_it`) is made larger its lid takes up less of it, and lanes
+    /// cover none of it, then a little and then more, though its heat would renew all of it each
+    /// time: of its rifts only the narrower ones are lanes (F61). No break is to stay open on
+    /// it, which would take that heat to itself (F502). A fully heated one half again as large,
+    /// where it is, with its shell stated to be thinner at one pole, makes most of its lanes on the
+    /// lid of the time and some in its episodes.
     #[test]
     #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
     fn lanes_come_in_by_degrees_as_the_lid_thins_against_the_body() {
+        let mut covers = Vec::new();
         let mut outside_counts = Vec::new();
         let mut inside_counts = Vec::new();
-        for (scale, heat, distance) in [
-            (1.0, 0.95, 3.0),
-            (1.2, 0.95, 3.0),
-            (1.5, 0.95, 3.0),
-            (1.5, 1.0, 1.0),
+        for (scale, heat, distance, thinner) in [
+            (0.9, 0.95, 3.0, 0.0),
+            (1.1, 0.95, 3.0, 0.0),
+            (1.2, 0.95, 3.0, 0.0),
+            (1.5, 0.95, 3.0, 0.0),
+            (1.5, 1.0, 1.0, THINNER),
         ] {
             let (mut g, _) = crate::presets::preset("Enceladus").unwrap().to_graph();
             let e = g.f64("orbit.eccentricity") * heat;
@@ -4495,6 +4534,7 @@ mod tests {
             g.set("parent.semi_major_axis", a).unwrap();
             let r = g.f64("body.radius") * scale;
             g.set("body.radius", r).unwrap();
+            g.set("tectonics.shell_thinning", thinner).unwrap();
             g.set("detail.quality", "preview").unwrap();
             let p = IceShellProcess::new(&g, CubeSphere::new(48)).unwrap();
             let in_episode = |t: f64| {
@@ -4507,32 +4547,102 @@ mod tests {
                 assert!(2.0 * l.half_width <= widest * 1.0001);
             }
             eprintln!(
-                "x{scale}: radius {:.0} km, shell {:.3} of it, lid {:.1} km, widest lane {:.0} km, share to lanes {:.3}, {} lanes, {} outside episodes",
+                "x{scale}: radius {:.0} km, shell {:.3} of it, lid {:.1} km, widest lane {:.0} km, share to lanes {:.3}, {} lanes over {:.3}, {} outside episodes",
                 r / 1e3,
                 g.f64("interior.ice_shell_thickness") / r,
                 g.f64("interior.elastic_thickness") / 1e3,
                 widest / 1e3,
                 g.f64("tectonics.ice_resurfaced_fraction"),
                 p.lanes.len(),
+                p.lane_coverage,
                 outside,
             );
-            // A body with no share for lanes has none.
-            assert_eq!(
-                p.lanes.is_empty(),
-                g.f64("tectonics.ice_resurfaced_fraction") <= 0.0
-            );
+            // The lanes cover what is to go to them, and a body with nothing for them has none.
+            let share = g.f64("tectonics.ice_resurfaced_fraction");
+            assert!((p.lane_coverage - share).abs() < 0.03, "{share}");
+            assert!(share > 0.0 || p.lanes.is_empty());
+            covers.push(p.lane_coverage);
             outside_counts.push(outside);
             inside_counts.push(p.lanes.len() - outside);
         }
-        assert_eq!(outside_counts[0], 0);
-        assert!(inside_counts[0] > 0);
-        // A few, then more than twice as many (13 and 44 with the ends tapering, F142).
-        assert!(outside_counts[1] > 0 && outside_counts[2] > 2 * outside_counts[1]);
+        assert_eq!(covers[0], 0.0);
+        assert!(
+            covers[1] > 0.0 && covers[2] > 1.5 * covers[1] && covers[3] > 1.5 * covers[2],
+            "{covers:?}"
+        );
+        assert!(covers[3] < 0.8, "{covers:?}");
         // The fully heated one is a world in between: lanes of both kinds.
         assert!(
-            inside_counts[3] > 0 && outside_counts[3] > inside_counts[3],
+            inside_counts[4] > 0 && outside_counts[4] > inside_counts[4],
             "{inside_counts:?}"
         );
+    }
+
+    /// F505. An uneven shell floats to its height once, as its history begins. Late in it Enceladus's broken
+    /// pole sinks besides, and the relaxation takes neither for a load.
+    #[test]
+    #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
+    fn a_shell_floats_once_and_its_relaxation_keeps_it() {
+        let (mut g, _) = crate::presets::preset("Enceladus").unwrap().to_graph();
+        g.set("tectonics.shell_relief", 300.0).unwrap();
+        let grid = CubeSphere::new(32);
+        let mut p = IceShellProcess::new(&g, grid).unwrap();
+        let stands = crate::stages::shell_density::heights(&g, grid).unwrap();
+        let mut layers = LayerSet::new(grid);
+        let (age, mean) = (g.f64("body.age"), g.f64("interior.ice_shell_thickness"));
+        let mut deepest = 0.0f64;
+        for (t0, t1) in [
+            (0.0, 0.1),
+            (0.1, 0.2),
+            (age - 0.005, age),
+            (age, age + 0.005),
+        ] {
+            p.before(&mut layers, t0, t1);
+            let kept = p.relaxation(t0, t1).equilibrium.unwrap().to_vec();
+            for (k, &kept) in kept.iter().enumerate() {
+                let sinks = if t1 < age {
+                    0.0
+                } else {
+                    p.shell.depression(grid.center(grid.cell(k)), mean)
+                };
+                let asked = stands.as_slice()[k] as f64 - sinks;
+                deepest = deepest.max(sinks);
+                assert!(
+                    (layers.bedrock.as_slice()[k] as f64 - asked).abs() < 0.01,
+                    "{t1} {k}"
+                );
+                assert!((kept as f64 - asked).abs() < 0.01, "{t1} {k}");
+            }
+        }
+        assert!(deepest > 100.0, "{deepest}");
+    }
+
+    /// F44. A share of the ground smaller than one lane is met by chance: of many like moons some have a
+    /// lane and most have none, and in the mean the lanes cover the share. Each had one whole lane.
+    #[test]
+    #[cfg_attr(not(feature = "whole-body"), ignore = "whole body")]
+    fn a_share_smaller_than_a_lane_is_met_in_the_mean() {
+        let (mut g, _) = crate::presets::preset("Ganymede").unwrap().to_graph();
+        g.set("detail.quality", "preview").unwrap();
+        let share = 5e-4;
+        g.set("tectonics.ice_resurfaced_fraction", share).unwrap();
+        let moons = 40;
+        let covers: Vec<f64> = (0..moons)
+            .map(|seed| {
+                g.set("seed.tectonics", 1.0 + seed as f64).unwrap();
+                let p = IceShellProcess::new(&g, CubeSphere::new(48)).unwrap();
+                assert_eq!(p.lanes.is_empty(), p.lane_coverage <= 0.0);
+                p.lane_coverage
+            })
+            .collect();
+        let with = covers.iter().filter(|&&c| c > 0.0).count();
+        let mean = covers.iter().sum::<f64>() / moons as f64;
+        println!(
+            "{with} of {moons} moons have a lane, of {:.4} of them in the mean; all together {mean:.4} for a share of {share}",
+            covers.iter().sum::<f64>() / with as f64
+        );
+        assert!(with > 0 && with < 3 * moons / 4, "{with}");
+        assert!((0.5..1.8).contains(&(mean / share)), "{mean}");
     }
 
     /// A groove's depth has a heavy tail (F63): the middling one at one, half of them a

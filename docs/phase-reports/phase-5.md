@@ -28,10 +28,90 @@ The findings continue Phase 4F's numbering from F234.
 | **[M132 · Craters in a thin sea](#the-hundred-and-thirty-second-milestone-craters-in-a-thin-sea) · Complete** | Mend what the user doubted on a made-up cold methane world: a rugged strip of land, thin strands off its shore, and craters too fresh for its rain. | The strip and the strands are gone, and 29 of 55 craters from 50 to 100 km wide can still be made out there, where 48 of 52 could. On every world ground with few craters is smooth between the ones the maps draw. At full size that world's rain still piles up on a few places. |
 | **[M133 · Rain that spreads](#the-hundred-and-thirty-third-milestone-rain-that-spreads) · Complete** | Find why half of the methane world's rain fell on a thousandth of it at full size, and mend it for any air. | How much vapour rising air draws in for its heat had been fitted on the Earth and was up to four and a half times too much in other airs. Half of that world's rain now falls on a third of it, and the Earth-like's is as it was. Titan's rain comes to its balance for the first time, and a body's lakes and sea hold the liquid it has. |
 | **[M134 · A wind found again in part](#the-hundred-and-thirty-fourth-milestone-a-wind-found-again-in-part) · Complete** | Make a windy world's maps sooner, and mend three small faults that M133 left. | Only the ground that the sand has changed meets the year's winds again, and the table of the liquid in the ground is found in a twentieth of its steps. That saves a fifth of the processor time on Titan and the cold methane world, a seventh on an ammonia world, 7% on TRAPPIST-1e and 3% on the Earth-like. The wind blows over the poles, snow lies on lakes that sand has filled, and small islands no longer whiten squares of the sea floor. |
+| **[M135 · Ice shells that take their own shape](#the-hundred-and-thirty-fifth-milestone-ice-shells-that-take-their-own-shape) · Complete** | Let each icy body's shell find its own thickness from place to place, with no rule for one moon. | Enceladus breaks at one pole and keeps its stripes and plumes there. Large shells come out equally thick all over, and stand high and low by the density of their ice, which gives Titan deep seas near one pole. Mimas keeps 27 km of ice over a young ocean and loses 600 false canyons. Miranda loses its rifts too, whose cause is open again. |
 
 M123 added the effect of terrain on the wind to this plan, which nothing in the engine had until then, and left the planets to M124. The supply estimates depend on a provisional distribution of fragment sizes.
 
 Once transport is verified, use deposit thickness, composition and exposure to drive surface colour, roughness and masks. The 5D gate compares Mars's dust and albedo with topography and wind, and checks whether dark dunes gather near Titan's equator. Use one model across bodies. Titan's methane calibration stays parked and the coordinated noise pass remains in 6N.
+
+## The hundred-and-thirty-fifth milestone. Ice shells that take their own shape
+
+**1 January 2027 · F498 to F505.** One pole of every heated ice shell was thinned by a fit to Enceladus (F43), and a coin chose which. The user: "I don't mind if the tiger stripes appear on either pole, or both. But I don't think we should have an explicit rule like that for one world, since these outcomes should be emergent." The rule is gone. Each icy body's shell now finds its own thickness from place to place, breaks where it must, and stands open where its tide keeps it so. The finish advances to version 290.
+
+**What a shell does (F500).** It conducts to a surface that is colder at the poles. Its tides warm it most where it bends most, 1.9 times the mean at the poles and 0.4 under the planet. Its core's tides warm the ocean's floor in the same pattern. Warm ice at its foot flows from thick places to thin, and the ocean carries heat to the thick. All that is followed through the body's own history on a coarse sphere, in an eighth of a second.
+
+**When it breaks (F501, F502).** Water that freezes takes more room as ice, so a shell that thickens squeezes its ocean, and that pulls the lid apart. It parts where it is weakest, once the pull beats the ice's strength and its weight, which presses a crack shut. The first break lets the pressure go. The tide keeps it open if it works the walls far enough and brings the heat that melts back the ice which sinks in. Then the warmth thins the shell about it, and plumes and young terrain come with that by degrees.
+
+| Moon | In the mean | North pole | Equator | South pole | Breaks |
+|---|---|---|---|---|---|
+| Enceladus | 22.4 km | 10.8 | 23.9 | 22.0 | one at 86° N, open for 4.3 billion years |
+| Mimas | 27.3 | 19.5 | 29.6 | 19.5 | none |
+| Europa | 28.6 | 28.5 | 28.7 | 28.5 | five, each closed at once |
+| Titan | 87.5 | 87.5 | 87.5 | 87.5 | five, each closed at once |
+| Ganymede, Callisto, Triton | 86, 96, 260 | level | level | level | a few, each closed at once |
+
+Nothing is fitted to any of them. The real Enceladus has some 5 km at its broken pole, 14 at the other, 30 at the equator and 21 to 25 in the mean. Mimas has 24 to 31 in the mean. Over twelve seeds a moon like Enceladus breaks five times in the north and seven in the south. It breaks at one place only, for an open break lets go of the pressure that would open another. As its eccentricity is turned up from a fifth of its own, it stays shut up to 0.8 of it and stands open from 0.9 on. Its four main stripes lie 37 km apart, where the real ones lie 35. The fitted pole had 26 of them, 22 km apart.
+
+**Two faults in the moons' orbits, found on the way (F498, F499).** Half of the heat that melted Mimas came from nothing: the orbit paid for the tides of the thicker shell at a step's start, and the ice was warmed by those of the thinner one at its end. Now the ice gets what the orbit gives, to a part in a million. And a resonance lets a moon go at the first moment after its ice has melted through that leaves it today's eccentricity, for a melted moon loses its eccentricity fast. Mimas comes out with 27.3 km of ice over an ocean 33 million years old, where 24 to 31 km are measured and its orbit's drift asks for an ocean under 25 million years old (Lainey et al. 2024).
+
+**Moons that melt and freeze again show no rifts (F501).** A shell that melts leaves its ocean too small. On moons under some 300 km in radius the ocean then loses all its pressure and boils before the ice gives way ([Rudolph et al. 2026](https://doi.org/10.1038/s41550-025-02713-5)). Room opens under the ice, and what freezes later fills it first. Until now such a lid was crushed by 4.8% of Mimas and 4.6% of Miranda, which no map showed, and then torn by as much, which gave Mimas 600 canyons that the real one lacks. They are gone, and with them the lanes on it.
+
+**Miranda pays for it.** All its great rifts, up to 9.4 km deep, had opened as its ocean froze again. A moon that melts and freezes ends as large as it began, so that was never sound. But the real Miranda has such rifts. What opens them is in PLAN's open items.
+
+**A plume's ice falls as far as its grains fly (F503).** The fallout lessened by e every 25°, to a hundredth of it far away, on any body. Grains of one speed, 111 m/s, give both numbers on Enceladus and the right ones elsewhere. On a moon with twice its pull the snow falls half as far about.
+
+**Lanes by their share (F44, F61).** A moon with a five-hundredth of its ground to renew got one whole lane, and rifts too wide for a small moon were drawn again until one fitted. Now the last lane opens only as often as its ground is wanted, and only the rifts that fit count towards the share. Ganymede keeps its 69%.
+
+**Europa's north stood 200 m low** for the fitted pole, on the height map alone. It is level now.
+
+**No wind digs a full lake out (F504).** Titan came out with a net of long thin dark lines about both poles. The user: "the long interconnected rivers seem strange to me." They were no rivers. The wind had filled wide lakes with sand, and once it was found again over them it dug their edges out below the liquid's own level, which wet sand does not let it. Sand below that level is ground to the wind now.
+
+**A star will do as well.** The tides of ice shells asked for a planet as the host. An icy world locked to its star on an oval orbit now has them too.
+
+**Ice that is denser floats lower (F505).** The fitted pole had sunk Titan's north by 100 m too, and all of its lakes ran there. On the level shell that F500 gives it, both poles had only shallow hollows, and sand filled them. So the user had the shell's uneven density, agreed for 5E, brought forward. A shell floats, and stands lower where its ice is denser. Cold ice is denser than warm by a known law: Ganymede's poles now stand 135 m under its equator. And ice too cold to let its rock and salts sink holds more of them in one place than in another. How much, and over what distances, is set on the heights measured on Titan ([Corlies et al. 2017](https://doi.org/10.1002/2017GL075518)), with one pair of numbers for every body. Chance says where. A stiff lid holds up part of it, nearly all on a small moon.
+
+**Titan gets its seas.** Nothing was set to make them.
+
+| | M134, its north pole sunk | now | the real one |
+|---|---|---|---|
+| Liquid in all | 0.56 m over the moon | 0.92 | 0.84 |
+| Liquid beyond 50° north | 20.9% of the ground | 7.5 | 12 |
+| Liquid beyond 50° south | 0.2% | 0.0 | 0.3 |
+| Mean depth | 23 m | 103 | 75 |
+| The two largest seas | one of 2.2 million km² | 706,000 and 120,000 | some 500,000 and 130,000 |
+
+Its southern basins are full of sand and dry. The real ones lie dry too, as large as the northern seas ([Birch et al. 2017](https://arxiv.org/abs/1608.01340)). Its lakes hold 0.92 m and not the 0.84 it has, for the finest map's basins hold a little more than the year's. It rains 0.67 kg/m² a year where it had 1.33, for deep seas show the air less liquid, and climate models have 5 to 45. That gap has grown, and its storms with it: they move 0.022 m² of sand a year where they moved 0.047 and a climate model's move 0.15.
+
+**And its rivers get slopes.** Through its history they cut 1.38 million km³ of ice, where they had cut 0.1 million, and laid nearly all of it in basins that are dry today.
+
+**A cold world of methane gets land.** A film had covered 93% of it. Now a sea covers 30%, in basins between highlands that its rivers have cut.
+
+**Tried, not kept.** More heat at Titan's poles does not lower them: 30 to 100% more thins the ice by 0.1 km, for its flow and the ocean even that out. Nor does the rock of the comets that struck it, some 3 m in all. The first law of breaking had one strength for every body. Europa and Titan then stood open at the equator, and Europa had a white disc of snow 100 km wide. By their weight such shells close at once, as cracks on Europa are not thought to reach its ocean ([Rudolph et al. 2022](https://doi.org/10.1029/2021GL094421)).
+
+**Not in it.**
+- The body does not turn its thin place to its pole, as Enceladus is thought to have done. The breaks come within some 30° of one anyway.
+- Enceladus's past terrains still come every half a billion years at places of their own (F53), as if the thin place had moved. The shell's own history has one break that stays open. Real ones are thought to be left by the body's turning.
+- Its thin zone reaches 51° from its centre, where the fitted one reached 70 and the real one's terrain ends some 35° from its pole. Each past terrain takes the same size, so 36% of the moon is renewed, where it was 58 and the real one has 57.
+- Titan's poles both lie some 350 m under its equator, and nothing here has them so. Why is disputed.
+- What put the dirt in the ice is not followed, and the shell's colour, its stiffness and what craters dig up do not read its pattern yet.
+- Enceladus's plume lays down four times the ice it is seen to bring up. That is as before, for it decides how white and how muted the moon is.
+
+**One sum had no fixed order.** A solver in the climate has added its numbers in whatever order the threads finished since October, where ADR 0004 asks for one order. So two runs of one program could give a world two climates that differed in their last digits. In 2,000 tries on ten worlds they never did, for what is read of them is rounded further than that. It adds in one order now, and a test compares one, three, five and eight threads bit by bit.
+
+**Checks.** All 774 fast tests pass, and all 59 long ones. The strictest lint is clean in its three setups. 33 mistakes were planted, and each is caught by the check meant for it.
+
+Some checks ask something else than before, for the worlds they read have changed:
+- **Titan's rivers** are asked how far they lowered its land, and no longer how much of what they cut left it, for nearly all of it ends in dry basins on that land. They lowered it by 28 m, 6.3% of its height, within the first limits (0.5 to 50%). The shortfall that M133 had accepted is gone.
+- **The width of Titan's lakes** is back within its first limit too: 10% of the ground beyond 50° north before the sand, where M133 had 34 and the real one has 12. New is the user's own measure, that one pole clearly leads once the sand has come: eight to one here, and three to one at least.
+- **Titan's young craters** were to keep 1.3 times what the old ones do. That hung on the one crater in the small test world that is under 0.5 billion years old, and on rain that falls evenly through time. It does not: as the rivers fill the basins the lakes spread, and it rains three to four times as hard in the later wet ages as in the first. Now each crater struck since the rain began must stand as the rain of its own life leaves it, to a hundredth, and deeper than if it had been there all along.
+- **The liquid in Titan's lakes** is counted with what the sand in them holds between its grains, two fifths of its room. Together they hold 74% of what it has, and at least 60% is asked.
+- **Enceladus's stripes:** three to eight main ones, three in four of them whole. The fitted pole was asked for five whole ones, and had 26.
+- **Miranda's weaker coronae** may have faults up to 20 km apart. The limit was 15 for all of them, and still is for the strong ones.
+- **A lane that opens in an episode of heating** may have a lid of up to 0.95 of the mean. It was 0.8, under a pole that was thinner by the fit than the test now states it.
+
+Two limits were eased, and stand as `KNOWN (M135)` until Titan's rain is taken up. Both come of how little falls. On the small test world its storms move 0.028 m² of sand a year, a fifth of the published 0.15, where 0.035 was the least and 0.02 is now. And the rims of its 25 widest old craters keep 41% of their height, where 40 was the most and 50 is now. They kept 5% in M127, under far more rain, and 35% in M133.
+
+That small world is touchy. With 0.56% in place of 0.6 for how uneven its ice is, its rivers wore a fifth less, and its lakes kept 83% of their liquid once the sand had come, where they keep 57% now.
 
 ## The hundred-and-thirty-fourth milestone. A wind found again in part
 

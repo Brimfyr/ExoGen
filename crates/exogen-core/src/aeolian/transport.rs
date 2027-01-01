@@ -511,6 +511,8 @@ pub struct Floor {
     /// Sand on it when the wind is found, m, and how much of that only filled its hollows.
     pub laid: f64,
     pub filled: f64,
+    /// Sand up to here, m, lies in the lake or sea it has filled and is wet (F504).
+    pub held: f64,
 }
 
 impl Floor {
@@ -522,6 +524,7 @@ impl Floor {
             water: 0.0,
             laid: 0.0,
             filled: 0.0,
+            held: 0.0,
         }
     }
 }
@@ -549,6 +552,8 @@ pub struct Winds {
     /// shares.
     full: Vec<f32>,
     stirred: Vec<[f32; 2]>,
+    /// F504. Sand in each cell up to here, m, lies wet in its lake or sea, and is ground to the wind.
+    held: Vec<f32>,
     /// Magnitude of the same flux inside the cell, kg/m/s, and the share free to move.
     moving: [Vec<f32>; SAND.len()],
     /// m²/s of wind out through each side, which carries a column's dust with it. The air above
@@ -676,6 +681,7 @@ impl Winds {
             room,
             full,
             stirred: vec![[0.0; 2]; n],
+            held: (0..n).map(|k| floor(k).held as f32).collect(),
             moving: std::array::from_fn(|_| vec![0.0; n]),
             air: vec![[0.0; 4]; 2 * n],
             swap: vec![0.0; 2 * n],
@@ -892,6 +898,12 @@ impl Winds {
                 + self.layer[class]
         };
         let start = load.bed.clone();
+        // The share of a cell's grains that lies wet in its lake or sea.
+        let wet = |k: usize| -> f64 {
+            let depth = |c: usize| start[c][k] / self.grains[c].density_kg_m3;
+            let deep: f64 = (0..CLASSES).map(depth).sum();
+            (self.held[k] as f64 / deep.max(f64::MIN_POSITIVE)).min(1.0)
+        };
         let mut lifted = vec![0.0f64; n];
         for (m, &class) in SAND.iter().enumerate() {
             if start[class].par_iter().all(|&kg| kg == 0.0) {
@@ -910,7 +922,8 @@ impl Winds {
                     others(&start, class, k),
                 ]
             };
-            let law = Sands::new(self, rate, &start[class], cover, brim, dt);
+            let held = |k: usize| start[class][k] * wet(k);
+            let law = Sands::new(self, rate, (&start[class], held), cover, brim, dt);
             let (levels, sweeps, short) = self.mesh.ladder.settle((rate, &[]), &law, until);
             let all = self.share_out(n, |k| {
                 let out: f64 = rate[k].iter().map(|&r| r as f64).sum();
@@ -1089,7 +1102,7 @@ impl Sands {
     fn new(
         winds: &Winds,
         rate: &[[f32; 4]],
-        start: &[f64],
+        (start, held): (&[f64], impl Fn(usize) -> f64 + Sync),
         cover: impl Fn(usize) -> [f64; 2] + Sync,
         brim: impl Fn(usize) -> Brim + Sync,
         dt: f64,
@@ -1100,9 +1113,11 @@ impl Sands {
                 let each = winds.mesh.area(k) / dt;
                 let out: f64 = rate[k].iter().map(|&r| r as f64).sum();
                 let [other, cover] = cover(k);
+                // Its own sand that lies wet is all else to the wind (F504).
+                let held = held(k);
                 Sandy {
-                    start: start[k],
-                    other: other.max(0.0),
+                    start: start[k] - held,
+                    other: other.max(0.0) + held,
                     cover,
                     reach: out / each,
                     each,
@@ -2213,6 +2228,7 @@ pub(crate) mod tests {
                     water: depth,
                     laid: 0.0,
                     filled: 0.0,
+                    held: depth,
                 },
                 false => Floor::land(1.0),
             };
@@ -2261,6 +2277,67 @@ pub(crate) mod tests {
         assert!(light.1 < 15.0, "{light:?}");
         let deep = held(1000.0, 12.0);
         assert!(deep.0 > 10.0 * shallow.0 && deep.1 < 1120.0, "{deep:?}");
+    }
+
+    /// F504. Sand that has filled a lake lies wet up to the lake's level, and no wind takes it from there.
+    /// Found again over the full lake, a wind that brings no more sand, for a deep lake across the
+    /// world keeps all of it, wears off what stands clear and leaves the lake full to its edge. It dug
+    /// that edge out before, and a thin wet line was left round every lake that sand had filled.
+    #[test]
+    fn no_wind_digs_a_full_lake_out() {
+        let grid = CubeSphere::new(32);
+        let n = grid.cell_count();
+        let level = Relief::new(&Field::filled(grid, 0.0), R);
+        let turn = around([0.0, 0.0, 1.0]);
+        let wind = |d: [f64; 3]| turn(d).map(|v| 12.0 * v);
+        let sky = under(earth());
+        let along = |k: usize| angle_between(grid.center(grid.cell(k)), [1.0, 0.0, 0.0]);
+        let lake: Vec<usize> = (0..n).filter(|&k| along(k) < 0.3).collect();
+        let full = |k: usize| match along(k) {
+            a if a < 0.3 => Floor {
+                laid: 4.0,
+                filled: 3.3,
+                held: 3.0,
+                ..Floor::land(1.0)
+            },
+            a if a > 0.5 * TAU - 0.5 => Floor {
+                free: 0.0,
+                water: 1e3,
+                held: 1e3,
+                ..Floor::land(1.0)
+            },
+            _ => Floor::land(1.0),
+        };
+        let breeze = Breeze {
+            share: 1.0,
+            often: None,
+            time: YEAR,
+            spell: 0.0,
+            velocity: &wind,
+            centres: &|_, d| wind(d),
+            sky: &sky,
+        };
+        let drag = drag_of(LAND_ROUGHNESS);
+        let winds = Winds::found(&level, R, sandy(), &[breeze], drag, &full);
+        // Two sands lie mixed in it, 4 m of them where its liquid stood 3 m deep.
+        let mut load = Load::empty(n);
+        for &k in &lake {
+            (load.bed[1][k], load.bed[2][k]) = (3.0 * 2650.0, 2650.0);
+        }
+        let start = load.total(winds.mesh());
+        for years in [1e3, 1e4, 1e5] {
+            winds.step(&mut load, years * YEAR, WHOLE);
+        }
+        sound(&load);
+        unchanged(start, load.total(winds.mesh()));
+        let depths: Vec<f64> = (lake.iter())
+            .map(|&k| (load.bed[1][k] + load.bed[2][k]) / 2650.0)
+            .collect();
+        let least = depths.iter().copied().fold(f64::INFINITY, f64::min);
+        let mean = depths.iter().sum::<f64>() / depths.len() as f64;
+        println!("a lake 3 m deep under 4 m of sand keeps {mean:.3} m, and {least:.3} at least");
+        assert!(least > 2.999, "{least}");
+        assert!(mean < 3.05, "{mean}");
     }
 
     /// F470. Winds that meet bring sand together. It stands in dunes there, passes more of itself

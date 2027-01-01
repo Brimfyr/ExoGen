@@ -561,15 +561,6 @@ pub mod physics {
             .sqrt()
     }
 
-    /// F249: the warmest place's year-mean surface temperature, K, from the body's
-    /// zero-dimensional `mean`: raised by the pattern of the year's sunlight over the body
-    /// (`sunlight_pattern`).
-    pub fn warmest_temperature(mean: f64, held: (f64, f64), absorbed: impl Fn(f64) -> f64) -> f64 {
-        mean + sunlight_pattern(held, absorbed)
-            .into_iter()
-            .fold(f64::MIN, f64::max)
-    }
-
     /// F249, F251: the pattern of the year's sunlight over the body, `absorbed` W/m² at the
     /// cosine of the angle from the pattern's axis: the temperature it raises above the mean
     /// at WARMEST_SAMPLES cosines from -1 to 1, as a diffusive energy balance holds each
@@ -1231,13 +1222,10 @@ pub fn interior_love_number_h2(c: &Ctx) -> Value {
     .into()
 }
 
-/// The tides an icy moon's shell dissipates (F75), from its orbit and its interior, for a
-/// locked moon of a planet; none otherwise.
+/// The tides an icy body's shell dissipates (F75), from its orbit and its interior, where it is
+/// locked to what it goes round; none otherwise.
 pub fn shell_tides(c: &Ctx) -> Option<crate::stages::tidal::ShellTides> {
-    if !is_icy(c.str("body.composition_class"))
-        || c.str("orbit.primary") != "planet"
-        || c.str("rotation.mode") != "locked"
-    {
+    if !is_icy(c.str("body.composition_class")) || c.str("rotation.mode") != "locked" {
         return None;
     }
     let radius = c.f64("body.radius");
@@ -1256,7 +1244,9 @@ pub fn shell_tides(c: &Ctx) -> Option<crate::stages::tidal::ShellTides> {
 
 /// F138: an icy moon's shell and porous interior through its life under its eccentricity
 /// history.
-fn shell_history(c: &Ctx) -> Option<(crate::orbital::OrbitalInputs, crate::orbital::ShellHistory)> {
+pub(crate) fn shell_history(
+    c: &Ctx,
+) -> Option<(crate::orbital::OrbitalInputs, crate::orbital::ShellHistory)> {
     let o = crate::orbital::OrbitalInputs::from_ctx(c)?;
     let h = o.shell_history(c.curve("orbit.eccentricity_history"));
     Some((o, h))
@@ -1289,15 +1279,18 @@ pub fn tectonics_ice_crack_density(c: &Ctx) -> Value {
         return 0.0.into();
     }
     // The shell cracks where it is stressed past the cracking stress: a hard shell most
-    // where the focusing thins it (F76).
+    // where it is thinnest (F76).
     let love = crate::stages::tidal::ShellLove::new(
         c.f64("body.radius"),
         c.f64("body.gravity"),
         c.f64("body.density"),
     );
-    let thinnest = 1.0 - c.f64("tectonics.polar_thinning");
+    let thinnest = 1.0 - c.f64("tectonics.shell_thinning");
     let peak = stress * love.local_amplification(c.f64("interior.ice_shell_thickness"), thinnest);
-    if peak <= ICE_CRACK_STRESS {
+    // A break that stands open is a crack whatever the tide pulls, and others open beside it where its
+    // flanks bend (Hemingway et al. 2020).
+    let broken = c.f64("tectonics.vent_degree") > POLAR_ACTIVE_PROFILE;
+    if peak <= ICE_CRACK_STRESS && !broken {
         return 0.0.into();
     }
     (CRACK_DENSITY_FACTOR * (stress / ICE_TENSILE_STRENGTH)
@@ -1318,58 +1311,36 @@ pub fn interior_ocean_age(c: &Ctx) -> Value {
     }
 }
 
-pub fn tectonics_polar_thinning(c: &Ctx) -> Value {
+/// F502: the share of its mean thickness a shell has lost where a break open to its ocean keeps it
+/// thinnest.
+pub fn tectonics_shell_thinning(c: &Ctx) -> Value {
     if c.str("interior.tectonic_regime") != "ice_shell_ocean" {
         return 0.0.into();
     }
-    let d = c.f64("interior.ice_shell_thickness");
-    let ratio = d / c.f64("body.radius").max(1.0);
-    let focus = 1.0 - (-ratio / POLAR_FOCUS_SHELL_RATIO).exp();
-    // F140: the focusing thins the shell where its tides meet its conduction, in a steady
-    // state; a shell that conducts more than is made in it is freezing, and thins by the
-    // share made. The thinning grows over the shell's conductive time from its ocean's
-    // forming.
-    let made = c.f64("interior.radiogenic_flux")
-        * (1.0 + c.f64("interior.secular_cooling_fraction"))
-        + c.f64("interior.tidal_flux");
-    let balance = (made / c.f64("interior.surface_heat_flux").max(1e-9)).min(1.0);
-    let grown = 1.0
-        - (-c.f64("interior.ocean_age") * SECONDS_PER_GYR * ICE_THERMAL_DIFFUSIVITY
-            / (d * d).max(1.0))
-        .exp();
-    (POLAR_THINNING_MAX
-        * (c.f64("interior.tidal_flux") / POLAR_FOCUS_FLUX).min(1.0)
-        * focus
-        * balance
-        * grown)
+    crate::stages::shell_shape::Shape::of_body(c)
+        .and_then(|shape| shape.zones.first().map(|zone| zone.thinning))
+        .unwrap_or(0.0)
+        .clamp(0.0, 0.95)
         .into()
 }
 
-/// Audit S5: how far the cracks the tides open from above at the thinnest shell reach
-/// toward the water a crack from the ocean holds there, which stands below the surface by
-/// the share of the shell the ice's buoyancy leaves dry (CRACK_REACH_WIDTH): ocean water
-/// reaches the surface past one.
-pub fn tectonics_crack_reach(c: &Ctx) -> Value {
-    if c.str("interior.tectonic_regime") != "ice_shell_ocean" {
-        return 0.0.into();
-    }
-    let d = c.f64("interior.ice_shell_thickness");
-    let thinnest = 1.0 - c.f64("tectonics.polar_thinning");
-    let love = crate::stages::tidal::ShellLove::new(
-        c.f64("body.radius"),
-        c.f64("body.gravity"),
-        c.f64("body.density"),
-    );
-    let stress = c.f64("tectonics.tidal_stress") * love.local_amplification(d, thinnest);
-    let opened = stress / (DENSITY_CRUST_ICE * c.f64("body.gravity").max(1e-3));
-    let standing = d * thinnest * (1.0 - DENSITY_CRUST_ICE / DENSITY_OCEAN);
-    (opened / standing.max(1.0)).into()
+/// F502: how far a break open to the ocean has thinned the shell about it, so that the ocean's water
+/// reaches the surface there and renews the ground: wholly once VENT_FULL of the mean shell is gone.
+pub fn tectonics_vent_degree(c: &Ctx) -> Value {
+    (c.f64("tectonics.shell_thinning") / VENT_FULL)
+        .clamp(0.0, 1.0)
+        .into()
+}
+
+/// F505: how far an ice shell's surface rises and falls for its uneven density, rms, m.
+pub fn tectonics_shell_relief(c: &Ctx) -> Value {
+    crate::stages::shell_density::swells(c).into()
 }
 
 /// F53: the focused heating returns every so many conductive times of the shell, where
-/// it thins the shell enough for the ocean to reach the surface (audit S5).
+/// it has thinned the shell enough about a break for the ocean's water to renew the ground (F502).
 pub fn tectonics_focusing_period(c: &Ctx) -> Value {
-    if c.f64("tectonics.crack_reach") < 1.0 {
+    if c.f64("tectonics.vent_degree") <= POLAR_ACTIVE_PROFILE {
         return 0.0.into();
     }
     let d = c.f64("interior.ice_shell_thickness");
@@ -1396,29 +1367,51 @@ pub fn tectonics_ice_resurfaced_fraction(c: &Ctx) -> Value {
     if thick <= 0.0 {
         return 0.0.into();
     }
-    // What the focusing takes to the pole does not spread as lanes.
-    let diffuse = (1.0 - c.f64("tectonics.polar_thinning") / POLAR_THINNING_MAX).max(0.0);
+    // What a break takes to itself does not spread as lanes.
+    let diffuse = 1.0 - c.f64("tectonics.vent_degree");
     // The tidal heat its lid carried above the floor over its life (F140): the pulse of a
     // resonance episode (F50), or the steady flux, for as long as it lasted, against the
     // heat F44 was calibrated on, Ganymede's two thirds renewed over its episode. A shell
     // renews itself at most once over: the renewal share saturates at one, and the
     // focusing's share is taken from that.
-    // A lane is a rift, which the lid breaks in tension: while the body's change of radius
-    // has the lid yielding in compression, its thrusts taking up the shortening (F147), as
-    // a melting ocean's shrinking does, the heat opens no lane.
+    // A lane is a rift, which the lid breaks in tension: while a melting ocean's shrinking pushes
+    // the lid as hard as it can, so that it gives way (F147) or room stands open under it (F501),
+    // the heat opens no lane.
     let excess = renewing_excess(c);
     let lid = lid_strain(c);
     let squeezed = |t: f64| -> bool {
         let i = lid.times.partition_point(|&x| x < t);
-        i > 0 && i < lid.times.len() && lid.shortening[i] > lid.shortening[i - 1]
+        i > 0 && i < lid.times.len() && (lid.pushed[i] || lid.pushed[i - 1])
     };
-    let carried: f64 = excess
-        .windows(2)
-        .filter(|w| !squeezed(0.5 * (w[0].0 + w[1].0)))
-        .map(|w| 0.5 * (w[0].1 + w[1].1) * (w[1].0 - w[0].0))
-        .sum();
+    // And of the rifts it opens only those that a lane can be as wide as, on the lid of their time.
+    let thermal = crate::thermal::ThermalHistory::new(&thermal_inputs(c));
+    let radius = c.f64("body.radius");
+    let (mut carried, mut fitting) = (0.0, 0.0);
+    for w in excess.windows(2) {
+        let t = 0.5 * (w[0].0 + w[1].0);
+        if !squeezed(t) {
+            let heat = 0.5 * (w[0].1 + w[1].1) * (w[1].0 - w[0].0);
+            carried += heat;
+            fitting += heat * lanes_fit(thermal.at(t).elastic, radius);
+        }
+    }
+    if carried <= 0.0 {
+        return 0.0.into();
+    }
     let renewal = (carried / (ICE_RESURFACING_FLUX * LANE_RENEWAL_GYR)).clamp(0.0, 1.0);
-    (renewal * diffuse * thick).clamp(0.0, 0.95).into()
+    (renewal * fitting / carried * diffuse * thick)
+        .clamp(0.0, 0.95)
+        .into()
+}
+
+/// F61: of the rifts in a lid `lid` m thick, the share that can be lanes on a body `radius` m in radius.
+/// Their widths run evenly in the logarithm between so many lids, and one whose shortest length would
+/// not fit on the body is no lane. So lanes come in by degrees as a lid thins against its body.
+fn lanes_fit(lid: f64, radius: f64) -> f64 {
+    let widest = GROOVE_LANE_MAX_LENGTH_RAD * radius / GROOVE_LANE_ASPECT.0;
+    let (narrow, wide) = GROOVE_LANE_WIDTH_ELASTIC;
+    let fits = (widest / (narrow * lid.max(1e3))).ln() / (wide / narrow).ln();
+    fits.clamp(0.0, 1.0)
 }
 
 /// How far a shell over an ocean is thin against its body (audit S4): wholly below
@@ -1486,16 +1479,18 @@ pub fn volcanism_cryodome_count(c: &Ctx) -> Value {
 }
 
 pub fn volcanism_plume_fallout_rate(c: &Ctx) -> Value {
-    // The plumes erupt where the ocean reaches the surface, the more the farther the
-    // cracks reach past it (audit S5).
-    let reach = c.f64("tectonics.crack_reach");
-    if reach < 1.0 || c.f64("tectonics.ice_crack_density") <= 0.0 {
+    // The plumes erupt where a break stands open to the ocean, the more the thinner it has made
+    // the shell about it (F502), and their ice comes down as far as its grains fly (F503). The water
+    // boils in the open only under less air than its own vapour weighs.
+    let boils = 1.0 - c.f64("atmosphere.surface_pressure") / ICE_IH_TRIPLE.1;
+    let degree = c.f64("tectonics.vent_degree") * boils.max(0.0);
+    if c.f64("tectonics.ice_crack_density") <= 0.0 || degree <= 0.0 {
         return 0.0.into();
     }
-    (PLUME_FALLOUT_RATE
-        * (c.f64("interior.tidal_flux") / POLAR_FOCUS_FLUX).min(1.0)
-        * ((reach - 1.0) / CRACK_REACH_WIDTH).min(1.0))
-    .into()
+    let radius = c.f64("body.radius");
+    crate::stages::cryo::Fall::over(c.f64("body.gravity"), radius)
+        .rate(PLUME_OUTPUT * degree, radius)
+        .into()
 }
 
 pub fn materials_salt(c: &Ctx) -> Value {
@@ -2153,7 +2148,8 @@ pub fn atmosphere_bond_albedo(c: &Ctx) -> Value {
         mature
     };
     // A plume's fallout is fresh frost.
-    let frosted = crate::stages::cryo::mean_frost_share(c.f64("volcanism.plume_fallout_rate"));
+    let fall = crate::stages::cryo::Fall::over(c.f64("body.gravity"), c.f64("body.radius"));
+    let frosted = fall.frosts(c.f64("volcanism.plume_fallout_rate"));
     let ground = mature + (lum(ice.fresh) - mature) * frosted;
     if share > 0.0 {
         (ground + share * (air() - ground)).into()
@@ -2902,6 +2898,27 @@ pub fn atmosphere_pressure_history(c: &Ctx) -> Value {
 /// the sun's height falls (F235), and damped by the radiation's slope at the mean, its water
 /// vapour's with it, and the transport.
 pub fn atmosphere_surface_temperature_warmest(c: &Ctx) -> Value {
+    let (pattern, _) = sunlit(c);
+    let most = pattern.into_iter().fold(f64::MIN, f64::max);
+    (c.f64("atmosphere.surface_temperature_mean") + most).into()
+}
+
+/// F500: the surface's yearly mean in a direction, K, by the pattern its warmest place comes of.
+pub(crate) fn surface_over(c: &Ctx) -> impl Fn([f64; 3]) -> f64 + use<> {
+    let mean = c.f64("atmosphere.surface_temperature_mean");
+    let (pattern, locked) = sunlit(c);
+    move |d| {
+        let mu = if locked { d[0] } else { d[2] };
+        let x = 0.5 * (mu + 1.0) * pattern.len() as f64 - 0.5;
+        let i = x.clamp(0.0, pattern.len() as f64 - 1.001) as usize;
+        let t = (x - i as f64).clamp(0.0, 1.0);
+        mean + pattern[i] + t * (pattern[i + 1] - pattern[i])
+    }
+}
+
+/// How the year's sunlight warms a body's places over its mean, K, at WARMEST_SAMPLES cosines from -1
+/// to 1 of the angle from its spin's axis, or from under its star where it is locked to it, and which.
+fn sunlit(c: &Ctx) -> (Vec<f64>, bool) {
     let mean = c.f64("atmosphere.surface_temperature_mean");
     let outgoing =
         crate::radiation::Outgoing::from_points(&c.curve("atmosphere.outgoing_share").points);
@@ -2930,11 +2947,11 @@ pub fn atmosphere_surface_temperature_warmest(c: &Ctx) -> Value {
         LOW_SUN_ALBEDO * (c.f64("atmosphere.column_mass") / LOW_SUN_COLUMN).clamp(0.0, 1.0);
     let bond = c.f64("atmosphere.bond_albedo");
     let held = (slope, c.f64("climate.transport_coefficient"));
-    warmest_temperature(mean, held, |mu| {
+    let pattern = sunlight_pattern(held, |mu| {
         let (q, height) = sun(mu);
         (1.0 - (bond + low_sun * (mean_height - height)).clamp(0.0, 1.0)) * q
-    })
-    .into()
+    });
+    (pattern, locked)
 }
 
 pub fn atmosphere_greenhouse_optical_depth(c: &Ctx) -> Value {

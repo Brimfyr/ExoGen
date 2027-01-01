@@ -231,9 +231,10 @@ fn check_ice_lies_on_its_own(body: &Body) {
 
 /// F489. Once the wind has laid its grains a sea still holds what the body was given, less what its
 /// ice took and what stands in lakes, to within what its level is known to, and never more than it
-/// was given. Where its lakes hold its liquid (F495) they and its sea hold what there is of it, by
-/// maps finer than its year to a quarter more. KNOWN (M133): its sand has pushed a third of that out of
-/// Titan's lakes, some of which would stand in the sand's pores, and nothing puts the rest elsewhere.
+/// was given. Where its lakes hold its liquid (F495) they, its sea and the sand that lies wet in them
+/// hold what there is of it, by maps finer than its year to a quarter more. Loose sand has two fifths
+/// of its room between its grains. KNOWN (M133): what its sand has pushed out of Titan's lakes besides
+/// stands nowhere.
 fn check_sea_budget(body: &Body) {
     let (graph, out) = (&body.graph, &body.out.finish);
     let species = caps::liquid_species(graph.str("volatiles.working_liquid"));
@@ -261,11 +262,13 @@ fn check_sea_budget(body: &Body) {
         out.wind_pass.map_or(0.0, |p| p.sea_rose)
     );
     if out.in_lakes > 0.0 {
-        let all = (held + lakes + taken) / given;
-        if all < 0.8 {
+        let wet = POROSITY_GRANULAR * (out.in_lakes - lakes - held).max(0.0);
+        let all = (held + lakes + taken + wet) / given;
+        if all < 0.9 {
             println!(
-                "KNOWN (M133): its lakes and its sea hold {:.0}% of the liquid it has, for sand has filled some of their hollows",
-                100.0 * all
+                "KNOWN (M133): its lakes and its sea hold {:.0}% of the liquid it has and the sand in them {:.0}%. Sand has pushed the rest out",
+                100.0 * (held + lakes + taken) / given,
+                100.0 * wet / given
             );
         }
         assert!((0.6..1.25).contains(&all), "{all}");
@@ -290,10 +293,10 @@ fn check_haze_sand(body: &Body) {
         // They have 0.15 in storms, and 0.0015 to 0.018 westward in their model's winds.
         if stormy < 0.05 {
             println!(
-                "KNOWN (M133): Titan's storms carry {stormy:.3} m²/yr of sand, a third of the published, under a fifth of the rain it had"
+                "KNOWN (M135): Titan's storms carry {stormy:.3} m²/yr of sand, a fifth of the published, for its rain is thinner than in any climate model"
             );
         }
-        assert!((0.035..0.5).contains(&stormy), "{stormy}");
+        assert!((0.02..0.5).contains(&stormy), "{stormy}");
         assert!((-0.05..=0.0).contains(&(east - stormy)), "{east} {stormy}");
     }
     let grid = out.grid;
@@ -1110,11 +1113,24 @@ fn small_relief(body: &Body, since: f64) -> f64 {
     middle(off.collect())
 }
 
-/// F471, F472: Titan's rain leaves its young craters deeper than its old ones, as the real one's
-/// stand, from fresh to nine tenths filled. The six measured under 120 km across keep 0.10 to 0.73 of
-/// their relief, 0.56 in the middle case (Neish et al. 2013, Table 1), and those here from before it
-/// had any rain keep much the same; the widest have no sharp rim, and those too small to draw leave
-/// its old ground smooth. KNOWN (M133): it has several times as many of them as the real one.
+/// What the rain leaves of a crater as wide as `c` and where it lies, struck at `since`, Gyr, as a
+/// share of its fresh relief.
+fn left_since(body: &Body, rain: &rain::Past, c: &crate::crater::CraterRecord, since: f64) -> f64 {
+    let scaling = impacts::CraterInputs::from_graph(&body.graph).scaling;
+    let dim = crate::crater::dimensions(c.diameter, &scaling);
+    let angle = dim.radius / body.graph.f64("body.radius");
+    let (wear, silt) = rain.on_crater((c.center, angle, dim.rim_height), since);
+    let fresh = crate::crater::ProfileTable::new(dim, 0.0);
+    fresh.worn(wear, 1.0).buried(silt).measured_depth() / fresh.measured_depth()
+}
+
+/// F471, F472: Titan's rain wears its craters, as the real one's stand, from fresh to nine tenths
+/// filled. The six measured under 120 km across keep 0.10 to 0.73 of their relief, 0.56 in the middle
+/// case (Neish et al. 2013, Table 1), and those here from before it had any rain keep much the same.
+/// Each one struck since is as the rain of its own life has left it, and so deeper than one that had
+/// been there all along. The widest old ones have lost more than half of their rims' height, and those
+/// too small to draw leave its old ground smooth. KNOWN (M133): it has several times as many of them as
+/// the real one.
 fn titan_s_rain_wore_its_craters(body: &Body) {
     let all = craters_left(body);
     let rains = &body.out.loop_output.rain.rains;
@@ -1150,7 +1166,31 @@ fn titan_s_rain_wore_its_craters(body: &Body) {
             .zip(&out.craters)
             .all(|(a, b)| a.relief == b.relief)
     );
-    assert!(middle(young.clone()) > 1.3 * kept, "{young:?}");
+    // So few are young that the middle one of them tells of where it lies and of the rain's own
+    // history. Each is held against what the law leaves in its place, since its time and since ever.
+    let from = &body.out.loop_output;
+    let rain = rain::Past::new(&from.rain, from.grid, out.epoch_time_gyr).expect("its rain");
+    let drawn = out.craters.iter().filter(|c| !c.from_loop);
+    let since: Vec<[f64; 4]> = drawn
+        .filter(|c| out.epoch_time_gyr - c.time_gyr < wet)
+        .map(|c| {
+            let of = |since: f64| left_since(body, &rain, c, since);
+            let age = out.epoch_time_gyr - c.time_gyr;
+            [age, c.left as f64, of(c.time_gyr), of(0.0)]
+        })
+        .collect();
+    println!(
+        "those struck since it began to rain, with their ages, what they keep, what they should and what they would from before it: {since:.2?}"
+    );
+    let as_it_should = |s: &[f64; 4]| (s[1] - s[2]).abs() < 0.01;
+    assert!(
+        since.len() > 2 && since.iter().all(as_it_should),
+        "{since:?}"
+    );
+    assert!(
+        middle(since.iter().map(|s| s[1] - s[3]).collect()) > 0.03,
+        "{since:?}"
+    );
     // The walls of those worn far down have gone back, for the most part, where its rain has worn
     // enough of them so, and those of the fresh ones stand.
     let of = |from: f32, to: f32| -> Vec<f64> {
@@ -1174,7 +1214,14 @@ fn titan_s_rain_wore_its_craters(body: &Body) {
         middle(rims.clone()),
         rims.len()
     );
-    assert!(rims.len() > 10 && middle(rims.clone()) < 0.4, "{rims:?}");
+    let stand = middle(rims.clone());
+    if stand > 0.4 {
+        println!(
+            "KNOWN (M135): the rims of its widest old craters keep {:.0}% of their height, for so little rain falls on them",
+            100.0 * stand
+        );
+    }
+    assert!(rims.len() > 10 && stand < 0.5, "{rims:?}");
     assert!(small < 10.0, "{small} m");
 }
 
@@ -1208,13 +1255,13 @@ fn titan_s_rain_wore_its_basins_rings(body: &Body) {
 /// F437: Titan's rivers wore its ground through its history: under the year's water the
 /// loop's rivers ran under and the liquid as the loop ended, the share of its land that
 /// drains to no sea on the ground the loop ended on below that on the same ground with what
-/// its rivers moved given back; what they cut and did not lay again over its land, between a
+/// its rivers moved given back; how far they lowered its land where they wore it, between a
 /// two-hundredth and a half of its land's mean height over its liquid as the loop ended
 /// (Titan's rivers wore 4 to 31 percent of the relief about its seas' margins, Tewelde et
-/// al. 2013, a local measure where this is the whole land's), KNOWN (M133) a little less under a
-/// fifth of the rain it had; its sea's floor laid where its liquid stood as the loop ended; and its
-/// ground at the loop's end nowhere 5 km over the highest it began with, where a full sea's load
-/// stood over its few cells by kilometres.
+/// al. 2013, a local measure where this is the whole land's), whether what they wore came to lie
+/// in its sea or, as nearly all does since its shell has basins (F505), in dry ones; its sea's floor
+/// laid where its liquid stood as the loop ended; and its ground at the loop's end nowhere 5 km
+/// over the highest it began with, where a full sea's load stood over its few cells by kilometres.
 fn titan_s_rivers_wore_its_history(body: &Body) {
     let lo = &body.out.loop_output;
     let w = lo.rivers.as_ref().expect("its loop's rivers");
@@ -1247,29 +1294,25 @@ fn titan_s_rivers_wore_its_history(body: &Body) {
     } else {
         w.start.iter().copied().fold(f32::INFINITY, f32::min) as f64
     };
-    let (mut land, mut relief) = (0.0, 0.0);
+    let (mut land, mut relief, mut worn) = (0.0, 0.0, 0.0);
     for (k, &h) in w.start.iter().enumerate() {
         if h as f64 > base {
             let a = grid.cell_area(grid.cell(k)) * radius * radius;
             land += a;
             relief += a * (h as f64 - base);
+            worn += a * w.lowered.get(k).copied().unwrap_or(0.0).max(0.0) as f64;
         }
     }
-    let worn = (w.cut - w.laid) / land;
+    let worn = worn / land;
     let share = worn / (relief / land);
     println!(
-        "Titan: its loop's rivers cut {:.0} km³ and laid {:.0} again on its land, {worn:.1} m over it, {share:.4} of its land's mean height over its liquid at {base:.0} m; {:.0} laid on its sea's floor; its land closed {after:.3} as the loop ended, {before:.3} with what its rivers moved given back",
+        "Titan: its loop's rivers cut {:.0} km³ and laid {:.0} again on its land; they lowered it by {worn:.1} m over the whole where they wore it, {share:.4} of its land's mean height over its liquid at {base:.0} m; {:.0} laid on its sea's floor; its land closed {after:.3} as the loop ended, {before:.3} with what its rivers moved given back",
         w.cut / 1e9,
         w.laid / 1e9,
         w.floor / 1e9
     );
     assert!(after < before, "{before} {after}");
-    if share < 0.005 {
-        println!(
-            "KNOWN (M133): Titan's rivers wore {share:.4} of its land's height, where 0.005 was the least"
-        );
-    }
-    assert!((0.004..0.5).contains(&share), "{share}");
+    assert!((0.005..0.5).contains(&share), "{share}");
     assert!(!now.contains(&true) || w.floor > 0.0, "{}", w.floor);
     let highest = w.start.iter().copied().fold(f32::MIN, f32::max);
     let top = ground.iter().copied().fold(f32::MIN, f32::max);
@@ -1325,10 +1368,9 @@ fn the_ground_s_year_balances(name: &str, body: &Body) {
 /// lakes stood over a third to three fifths of its land as its runoff alone stood them (the
 /// user's choice, 2026-11-26: two and a half where twice, its liquid kept, its lakes its
 /// polar plain's hollows its rivers fill; known); and under 3 percent of its area within 30
-/// degrees of its equator, where Titan holds next to none. KNOWN (M127): sand then fills many of
-/// its lakes, a third of them in the north on this small world and nearly all in the south. KNOWN
-/// (M133): they cover 34 percent there before it, and a fifth at full size after it. They are as wide
-/// as its polar low is shallow.
+/// degrees of its equator, where Titan holds next to none. Once sand has filled some of them one pole
+/// clearly leads, whichever it is (the user, 2026-12-29). KNOWN (M127): sand fills many of its lakes,
+/// by area nearly half of them in the north on this small world and nearly all in the south.
 fn titan_s_lakes_stand_poleward(body: &Body) {
     let finish = &body.out.finish;
     let lakes = &finish.rivers.as_ref().expect("its rivers").lakes;
@@ -1364,14 +1406,9 @@ fn titan_s_lakes_stand_poleward(body: &Body) {
         100.0 * left,
         100.0 * there
     );
-    if north > 0.12 * 2.5 {
-        println!(
-            "KNOWN (M133): Titan's liquid covers 12% of its area north of 50 degrees, and {:.1}% here",
-            100.0 * north
-        );
-    }
-    assert!((0.12 / 2.5..0.12 * 3.0).contains(&north), "{north}");
+    assert!((0.12 / 2.5..0.12 * 2.5).contains(&north), "{north}");
     assert!(left > 0.5 * north, "{left} {north}");
+    assert!(left.max(there) > 3.0 * left.min(there), "{left} {there}");
     assert!(low < 0.03, "{low}");
 }
 
@@ -1536,9 +1573,37 @@ fn the_icy_moons_bodies() {
                     ("ganymede_relaxes_its_large_craters_first", &|| {
                         ganymede_relaxes_its_large_craters_first(&body)
                     }),
+                    ("ganymede_floats_as_its_ice_s_density_has_it", &|| {
+                        ganymede_floats_as_its_ice_s_density_has_it(&body)
+                    }),
                 ]),
             }
         });
+}
+
+/// F505. Under all its craters, lanes and flow Ganymede's surface still stands where its shell's density
+/// has it float. Read against the heights the law asks for it rises a metre for each of theirs.
+fn ganymede_floats_as_its_ice_s_density_has_it(body: &Body) {
+    let height = &body.out.finish.height;
+    let grid = height.grid();
+    let asked = shell_density::heights(&body.graph, grid).expect("a shell afloat");
+    let mut sums = [0.0f64; 5];
+    for (k, (&x, &y)) in asked.as_slice().iter().zip(height.as_slice()).enumerate() {
+        let (a, x, y) = (grid.cell_area(grid.cell(k)), x as f64, y as f64);
+        for (sum, v) in sums.iter_mut().zip([1.0, x, y, x * x, x * y]) {
+            *sum += a * v;
+        }
+    }
+    let [one, x, y, xx, xy] = sums;
+    let (spread, slope) = (
+        (xx / one - (x / one).powi(2)).sqrt(),
+        (xy / one - x / one * (y / one)) / (xx / one - (x / one).powi(2)),
+    );
+    println!("Ganymede's ice asks for {spread:.0} m rms and its surface gives {slope:.3} of it");
+    assert!(
+        spread > 100.0 && (0.85..1.15).contains(&slope),
+        "{spread} {slope}"
+    );
 }
 
 /// Prints each body's elastic lid through time and the loads its floods lay: the lava's

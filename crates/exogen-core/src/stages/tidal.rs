@@ -214,15 +214,14 @@ pub struct LocalShell {
 }
 
 impl TidalShell {
-    /// The shell of a locked moon from the graph, or none for a body without a planet
-    /// to raise a tide or one that is not locked to it.
+    /// The shell of a body locked to what it goes round, a planet or a star, from the graph; none
+    /// for any other.
     pub fn new(graph: &ParamGraph) -> Option<Self> {
         Self::build(
-            graph.str("orbit.primary"),
             graph.str("rotation.mode"),
             graph.f64("body.radius"),
             graph.f64("body.mass"),
-            graph.f64("parent.mass"),
+            graph.f64("orbit.primary_mass"),
             graph.f64("orbit.semi_major_axis"),
             graph.f64("orbit.eccentricity"),
             graph.f64("interior.love_number_h2"),
@@ -232,20 +231,17 @@ impl TidalShell {
     /// The same from a derivation context.
     pub fn from_ctx(c: &crate::params::Ctx) -> Option<Self> {
         Self::build(
-            c.str("orbit.primary"),
             c.str("rotation.mode"),
             c.f64("body.radius"),
             c.f64("body.mass"),
-            c.f64("parent.mass"),
+            c.f64("orbit.primary_mass"),
             c.f64("orbit.semi_major_axis"),
             c.f64("orbit.eccentricity"),
             c.f64("interior.love_number_h2"),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build(
-        primary: &str,
         rotation: &str,
         radius: f64,
         mass: f64,
@@ -254,7 +250,7 @@ impl TidalShell {
         eccentricity: f64,
         h2: f64,
     ) -> Option<Self> {
-        if primary != "planet" || rotation != "locked" {
+        if rotation != "locked" {
             return None;
         }
         if mass <= 0.0 || parent <= 0.0 || a <= 0.0 || radius <= 0.0 {
@@ -271,6 +267,20 @@ impl TidalShell {
             nsr_shift: 0.0,
             local: None,
         })
+    }
+
+    /// A shell of unit radius and bulge on an orbit of eccentricity `e`: the field's own pattern.
+    pub fn of_unit(e: f64) -> Self {
+        Self {
+            radius: 1.0,
+            bulge: 1.0,
+            l2_over_h2: L2_OVER_H2,
+            eccentricity: e,
+            stiffness: 1.0,
+            poisson: ICE_POISSON,
+            nsr_shift: 0.0,
+            local: None,
+        }
     }
 
     /// The membrane strains, meridional and azimuthal about the bulge axis, at the cosine
@@ -582,6 +592,8 @@ pub struct ShellTides {
     /// The H2O layer, m: a floating shell is thinner.
     pub layer: f64,
     pub radius: f64,
+    /// The point its foot melts at, K.
+    pub melting: f64,
 }
 
 /// A shell in equilibrium: its thickness, m, the tides it dissipates, W/m², and whether
@@ -622,18 +634,18 @@ impl ShellTides {
                 / (ICE_CREEP_ACTIVATION * dt),
             layer,
             radius,
+            melting: melting_point,
         }
     }
 
-    /// The shell of an icy moon locked to its planet, from the graph, mirroring
-    /// `derive::shell_tides`; none for any other body.
+    /// The shell of an icy body locked to what it goes round, from the graph, mirroring
+    /// `derive::shell_tides`; none for any other.
     pub fn from_graph(graph: &ParamGraph) -> Option<Self> {
         let icy = matches!(
             graph.str("body.composition_class"),
             "rock_ice" | "ice_dominated"
         );
-        if !icy || graph.str("orbit.primary") != "planet" || graph.str("rotation.mode") != "locked"
-        {
+        if !icy || graph.str("rotation.mode") != "locked" {
             return None;
         }
         let ammonia = graph

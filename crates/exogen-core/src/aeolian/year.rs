@@ -351,11 +351,12 @@ impl<'a> Year<'a> {
     fn floor(&self, k: usize, laid: f32, filled: f32) -> Floor {
         let cover = &self.covers[k];
         let (free, risen) = (cover.dry(), cover.risen());
-        let over = if cover.submerged() {
+        let held = if cover.submerged() {
             self.water[k] as f64
         } else {
-            DAMP
-        } - laid as f64;
+            0.0
+        };
+        let over = if cover.submerged() { held } else { DAMP } - laid as f64;
         let under = over > 0.0;
         Floor {
             free: if under { free } else { risen },
@@ -363,6 +364,7 @@ impl<'a> Year<'a> {
             water: over.max(0.0),
             laid: laid as f64,
             filled: filled as f64,
+            held,
         }
     }
 
